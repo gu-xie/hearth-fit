@@ -131,12 +131,16 @@ class SleepReportDeviceTest {
         ))
         ui.setContent {
             HearthFitTheme(darkTheme = true) {
-                SleepDetail(current, "Health", null, {}, {}, {})
+                val outage = SyncFailure(clock.millis() - QUIET_MS, vault = true, retries = 1)
+                val status = syncStatus(HistoryState(failure = outage), clock.millis())
+                CompositionLocalProvider(LocalSyncStatus provides status) {
+                    SleepDetail(current, "Health", null, {}, {}, {})
+                }
             }
         }
         ui.onNodeWithText("Last night hasn't synced yet").assertIsDisplayed()
         ui.onNodeWithText("Thu, May 14").assertIsDisplayed()
-        ui.onNodeWithText("Offline · Cached sleep · Last synced", substring = true).assertIsDisplayed()
+        ui.onNodeWithText(SyncCopy.vault).assertIsDisplayed()
         ui.onNodeWithText("Update the vault to see the full sleep report").assertIsDisplayed()
         ui.onNodeWithText("Stages not recorded").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Estimated from session length").assertIsDisplayed()
@@ -166,7 +170,7 @@ class SleepReportDeviceTest {
         }
         fun checkEntry(tag: String, entry: String, date: String = "Fri, May 15") {
             ui.onNodeWithTag(tag).performScrollTo().performClick()
-            ui.onNodeWithText(date).assertIsDisplayed()
+            ui.onNode(hasText(date) and hasAnyAncestor(hasTestTag("sleep.report"))).assertIsDisplayed()
             ui.onNodeWithContentDescription("Back to $entry").performClick()
         }
         ui.onNodeWithTag("today.ring.sleep").performClick()

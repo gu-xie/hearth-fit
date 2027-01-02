@@ -442,6 +442,8 @@ object TodayTimelinePresentationBuilder {
     fun assemblePresentation(
         cards: List<TodayPastFeedCardModel>,
         hasStepsSignal: Boolean,
+        canonical: Boolean = false,
+        canonicalStrain: Double? = null,
         historicalStrain: Pair<Double, String>? = null,
         wakeTime: String? = null,
         recoveryState: TodayRingState,
@@ -465,7 +467,7 @@ object TodayTimelinePresentationBuilder {
         // 1. Exact strain sum invariant: strainRingTotal == sum(pastFeedItems.strainPoints).
         val hasStrainActivity = cards.any { it.strainPoints > 0.0 } || hasStepsSignal
         val rawCardSum = cards.sumOf { TodayStrainFormatter.roundTenth(it.strainPoints) }
-        val strainRingTotal = if (hasStrainActivity) TodayStrainFormatter.roundTenth(rawCardSum) else null
+        val strainRingTotal = if (canonical) canonicalStrain?.let(TodayStrainFormatter::roundTenth) else if (hasStrainActivity) TodayStrainFormatter.roundTenth(rawCardSum) else null
 
         fun emptyNightRing(kind: TodayRingKind) = TodayRingDisplayModel(
             kind = kind, title = kind.title, centerValue = "–", subtitle = MISSING_LAST_NIGHT,
@@ -531,7 +533,7 @@ object TodayTimelinePresentationBuilder {
             recoveryRing = TodayRingDisplayModel(
                 kind = TodayRingKind.Recovery,
                 title = "Recovery",
-                centerValue = "—",
+                centerValue = if (canonical) "–" else "—",
                 subtitle = "Connect Health",
                 progress = 0.0,
                 isDashed = true,
@@ -553,7 +555,7 @@ object TodayTimelinePresentationBuilder {
             recoveryRing = TodayRingDisplayModel(
                 kind = TodayRingKind.Recovery,
                 title = "Recovery",
-                centerValue = "—",
+                centerValue = if (canonical) "–" else "—",
                 subtitle = sub,
                 progress = 0.0,
                 isDashed = true,
@@ -601,7 +603,7 @@ object TodayTimelinePresentationBuilder {
             TodayRingDisplayModel(
                 kind = TodayRingKind.Strain,
                 title = "Strain",
-                centerValue = "—",
+                centerValue = if (canonical) "–" else "—",
                 subtitle = "No activity yet",
                 progress = 0.0,
                 isDashed = true,
@@ -662,7 +664,7 @@ object TodayTimelinePresentationBuilder {
             TodayRingDisplayModel(
                 kind = TodayRingKind.Sleep,
                 title = "Sleep",
-                centerValue = "—",
+                centerValue = if (canonical) "–" else "—",
                 subtitle = "Connect Health",
                 progress = 0.0,
                 isDashed = true,
@@ -675,7 +677,7 @@ object TodayTimelinePresentationBuilder {
             TodayRingDisplayModel(
                 kind = TodayRingKind.Sleep,
                 title = "Sleep",
-                centerValue = "—",
+                centerValue = if (canonical) "–" else "—",
                 subtitle = "No reading",
                 progress = 0.0,
                 isDashed = true,

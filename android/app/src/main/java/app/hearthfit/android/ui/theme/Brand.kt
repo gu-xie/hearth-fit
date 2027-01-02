@@ -997,6 +997,7 @@ fun DuoSplitPane(
     spacing: Dp = 14.dp,
     leadingFraction: Float = 0.45f,
     bottomPadding: Dp = 14.dp,
+    leadingScrollEnabled: Boolean = true,
     header: @Composable (isWide: Boolean) -> Unit,
     leading: @Composable (isWide: Boolean) -> Unit,
     trailing: @Composable (isWide: Boolean) -> Unit,
@@ -1039,7 +1040,7 @@ fun DuoSplitPane(
                         modifier = Modifier
                             .weight(clampedFraction)
                             .fillMaxHeight()
-                            .verticalScroll(leadingScroll)
+                            .then(if (leadingScrollEnabled) Modifier.verticalScroll(leadingScroll) else Modifier)
                             .padding(bottom = maxOf(18.dp, bottomPadding)),
                         contentAlignment = Alignment.TopStart,
                     ) {

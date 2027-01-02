@@ -149,6 +149,7 @@ class HearthFitApplication : Application() {
     internal fun persistHealthPage(batch: HealthConnectVaultSyncBatch) {
         val key = vaultCredentialsStore.loadOrNull()?.takeIf { it.isValid }?.vaultPublicKeyHex
         localHealthStore.ingest(batch, pairedVaultPubkeyHex = key)
+        if (key != null) history.localHealth(key, batch)
     }
 
     internal suspend fun syncPendingLocalHealthToVault(): Result<LocalHealthSyncOutcome>? {
@@ -169,7 +170,10 @@ class HearthFitApplication : Application() {
                     check(vaultCredentialsStore.loadOrNull() == creds && localHealthStore.allowsUpload(key))
                     client.uploadHealthBatch(part)
                 },
-            ).onSuccess { history.pending(key, emptySet(), outsideGrant = it.outsideGrant) }
+            ).onSuccess {
+                history.pending(key, emptySet(), outsideGrant = it.outsideGrant)
+                if (it.uploadedRecordCount > 0) history.uploaded(creds)
+            }
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             if (error is VaultSyncRevokedException && vaultCredentialsStore.loadOrNull() == creds) {
@@ -233,6 +237,13 @@ class HearthFitApplication : Application() {
         )
         val initialCreds = VaultDebugLaunchConfig.resolveAndPersist(null, activeLogFile)
             ?: vaultCredentialsStore.loadOrNull()
+        // Account restoration opens its own Keystore entries and creates the HTTP
+        // client. Start it alongside local history instead of doing both in Compose.
+        applicationScope.launch { accountConnectionManager }
+        wireTrainingSync(
+            credentials = initialCreds,
+            queueFile = defaultSyncQueueFile(),
+        )
         val hasExistingTraining = store.log.gym != null ||
             store.log.selectedGymID != null ||
             store.log.setupGymID != null ||
@@ -244,10 +255,6 @@ class HearthFitApplication : Application() {
             isPaired = initialCreds != null && initialCreds.isValid,
             isAccountLinked = !savedSession?.linkedVaultId.isNullOrBlank(),
             isSignedIn = savedSession != null,
-        )
-        wireTrainingSync(
-            credentials = initialCreds,
-            queueFile = defaultSyncQueueFile(),
         )
         applicationScope.launch {
             for (request in foregroundRequests) {
@@ -470,6 +477,8 @@ class HearthFitApplication : Application() {
             if (::trainingSyncController.isInitialized) {
                 trainingSyncController.close()
             }
+            // Open local history in parallel with the independent upload transports.
+            history.configure(credentials)
             trainingSyncController = AndroidTrainingSyncController.fromCredentials(
                 store = target,
                 queueFile = queueFile,
@@ -496,7 +505,11 @@ class HearthFitApplication : Application() {
                     }
                 },
             )
-            history.configure(credentials)
+            if (credentials != null) {
+                trainingSyncController.onUploaded = { history.uploaded(credentials) }
+                trainingSyncController.onQueued = { history.localTraining(credentials) }
+                history.localTraining(credentials)
+            }
             _trainingSyncControllerFlow.value = trainingSyncController
             trainingSyncController.triggerSyncAsync(trigger)
         }

@@ -523,6 +523,7 @@ internal data class HealthV5UiState(
     }
 
     fun emptyReadinessReason(): String {
+        if (core.day?.canonical == true && core.day.mainSleep == null) return NO_LAST_NIGHT
         healthConnectDetailReason(Metric.Readiness)?.let { return it }
         if (core.missingPermission) return HealthV5Copy.VITALS_PERMISSION_REQUIRED
         if (firstWeek != null && effectiveBaselineNights < 7) return firstWeek.subtitle
@@ -564,6 +565,7 @@ internal data class HealthV5UiState(
     }
 
     fun emptySleepReason(): String {
+        if (core.day?.canonical == true && core.day.mainSleep == null) return NO_LAST_NIGHT
         healthConnectDetailReason(Metric.Sleep)?.let { return it }
         if (core.missingPermission) return HealthV5Copy.VITALS_PERMISSION_REQUIRED
         if (isVaultUnreachable && core.day?.mainSleep == null) return HealthV5Copy.VAULT_UNREACHABLE

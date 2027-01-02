@@ -71,6 +71,7 @@ data class WeekDayReadings(
     val sleepMinutes: Int? = null,
     val recovery: Int? = null,
     val planned: Boolean = false,
+    val canonicalStrain: Double? = null,
 )
 
 data class WeekSession(
@@ -93,7 +94,7 @@ data class WeekActivityDay(
     val strength = sessions.filter { it.activity.isStrength }.sumOf { it.strain }
     val nonStrength = sessions.filterNot { it.activity.isStrength }.sumOf { it.strain } +
         (readings.steps ?: 0).coerceAtLeast(0) / 1000.0
-    val total = strength + nonStrength
+    val total = readings.canonicalStrain ?: (strength + nonStrength)
     val target = TodayScorecardConfig.strainTarget(readings.recovery)
     val minutes = maxOf(readings.activeMinutes ?: 0, sessions.sumOf { it.minutes })
     val active = minutes > 0 || sets > 0 || total > 0
@@ -158,6 +159,8 @@ class WeekActivitySummary(
     zone: ZoneId = ZoneId.systemDefault(),
     weekFields: WeekFields = WeekFields.of(Locale.getDefault()),
     distanceUnit: DistanceUnit = DistanceUnit.miles,
+    canonical: Boolean = false,
+    setsByDay: Map<LocalDate, Int> = emptyMap(),
 ) {
     val days: List<WeekActivityDay>
     val suggestion: WeekActivity?
@@ -175,7 +178,7 @@ class WeekActivitySummary(
             else emptyList()
         val all = sessions + listOfNotNull(active)
         val byDay = all.groupBy { (it.finishedAt ?: it.startedAt).atZone(zone).toLocalDate() }
-        val standalone = HealthMatches(all, HealthWorkout.visible(imports, now)).standalone
+        val standalone = if (canonical) imports else HealthMatches(all, HealthWorkout.visible(imports, now)).standalone
         val byStart = standalone.groupBy { it.startedAt.atZone(zone).toLocalDate() }
         val result = (dates + recent).distinct().associateWith { day ->
             val future = day > today
@@ -186,7 +189,10 @@ class WeekActivitySummary(
                 now = if (day == today) now else day.atStartOfDay(zone).toInstant(),
                 sessions = local, importedWorkouts = workouts, stepsToday = signals.steps, zone = zone, unit = distanceUnit,
             )
-            val entries = timeline.pastItems.mapNotNull { item ->
+            val entries = if (canonical) workouts.map { w ->
+                WeekSession(WeekActivity.from(w), w.title, (w.duration / 60).roundToInt(),
+                    w.duration / 60 * requireNotNull(w.effortScore) / 5)
+            }.toMutableList() else timeline.pastItems.mapNotNull { item ->
                 val type = item.activity ?: return@mapNotNull null
                 val session = local.firstOrNull { it.id == item.sessionId }
                 if (session != null) {
@@ -207,7 +213,7 @@ class WeekActivitySummary(
                 val type = WeekActivity.from(active.plan.split)
                 entries.add(WeekSession(type, type.title, 0, 0.0))
             }
-            WeekActivityDay(day, timeline, signals, entries, local.sumOf { it.workingSets.size }, running, future, workouts)
+            WeekActivityDay(day, timeline, signals, entries, (setsByDay[day] ?: 0) + local.sumOf { it.workingSets.size }, running, future, workouts)
         }
         days = dates.map(result::getValue)
         selectedDate = days.lastOrNull { it.active || it.inProgress }?.date ?: if (current) today else dates.last()

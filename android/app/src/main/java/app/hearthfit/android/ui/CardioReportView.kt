@@ -29,6 +29,15 @@ import androidx.health.connect.client.records.ExerciseRouteResult
 import app.hearthfit.android.BuildConfig
 import app.hearthfit.android.HearthFitApplication
 import app.hearthfit.android.ui.health.HealthV5UiState
+import app.hearthfit.android.ui.health.LocalReplica
+import app.hearthfit.android.ui.health.LocalHistory
+import app.hearthfit.android.ui.health.ReplicaWorkout
+import app.hearthfit.android.ui.health.asHealthWorkout
+import app.hearthfit.android.ui.health.detail
+import app.hearthfit.android.ui.health.uuid
+import app.hearthfit.android.ui.journal.ReplicaFacts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import app.hearthfit.android.ui.theme.Brand
 import app.hearthfit.core.*
 import kotlinx.coroutines.CancellationException
@@ -40,6 +49,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 internal class CardioNavigation {
+    var canonical by mutableStateOf<ReplicaWorkout?>(null)
     var selection by mutableStateOf<HealthWorkout?>(null)
     var origin by mutableStateOf("today")
     var deleted by mutableStateOf<HealthWorkout?>(null)
@@ -56,10 +66,15 @@ internal val LocalCardio = staticCompositionLocalOf { CardioNavigation() }
 internal fun CardioEntries(date: LocalDate, origin: String) {
     val state by LocalWorkoutStore.current.health.state.collectAsState()
     val navigation = LocalCardio.current
-    val zone = ZoneId.systemDefault()
-    for (w in state.workouts.filter { WeekActivity.from(it) == WeekActivity.Cardio && it.startedAt.atZone(zone).toLocalDate() == date }) {
+    val replica = LocalReplica.current
+    val zone = replica?.zone ?: ZoneId.systemDefault()
+    val workouts = replica?.workouts?.map { it.asHealthWorkout() } ?: state.workouts
+    for (w in workouts.filter { WeekActivity.from(it) == WeekActivity.Cardio && it.startedAt.atZone(zone).toLocalDate() == date }) {
         Row(Modifier.fillMaxWidth().background(Brand.surface, RoundedCornerShape(14.dp))
-            .clickable(role = Role.Button) { navigation.open(w, origin) }.padding(12.dp),
+            .clickable(role = Role.Button) {
+                if (replica == null) navigation.open(w, origin)
+                else navigation.canonical = replica.workouts.find { it.uuid == w.id }
+            }.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text("♥  ", color = Brand.danger)
             Column(Modifier.weight(1f)) {
@@ -79,7 +94,27 @@ internal fun CardioFixture(fixture: String) {
 
 @Composable
 internal fun CardioHost(store: WorkoutStore, healthUi: HealthV5UiState, content: @Composable () -> Unit) {
-    val nav = remember(store) { CardioNavigation() }
+    val history = LocalHistory.current
+    val nav = remember(store, history?.replica) { CardioNavigation() }
+    nav.canonical?.let { selected ->
+        var detail by remember(selected) { mutableStateOf<ReplicaWorkout?>(selected) }
+        LaunchedEffect(selected, history?.publication) {
+            val replica = history?.replica ?: return@LaunchedEffect
+            if (!selected.pending) detail = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                replica.detail(selected.id)
+            }
+        }
+        ModalBottomSheet(onDismissRequest = { nav.canonical = null }, containerColor = Brand.canvas) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                detail?.let {
+                    Text(it.asHealthWorkout().title, style = MaterialTheme.typography.titleLarge, color = Brand.text)
+                    ReplicaFacts(it)
+                } ?: Text("Workout removed", color = Brand.secondary)
+                TextButton(onClick = { nav.canonical = null }) { Text("Done") }
+            }
+        }
+    }
     val easing = CubicBezierEasing(.2f, 0f, 0f, 1f)
     Box(Modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalCardio provides nav) {

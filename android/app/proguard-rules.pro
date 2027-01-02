@@ -39,3 +39,6 @@
 -keep class androidx.health.connect.client.time.** { *; }
 -keep class androidx.health.connect.client.units.** { *; }
 -keep class androidx.health.platform.client.** { *; }
+
+# SQLCipher JNI looks up Java classes and members by name.
+-keep class net.zetetic.database.** { *; }

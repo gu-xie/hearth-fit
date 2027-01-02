@@ -730,7 +730,6 @@ class HealthConnectAdapter(
         require(start.isBefore(end)) { "start ($start) must be before end ($end)" }
         val mapped = ArrayList<R>()
         var pageToken: String? = null
-        var pages = 0
         do {
             imports.awaitScreen()
             val response = client.readRecords(
@@ -742,8 +741,7 @@ class HealthConnectAdapter(
             )
             for (record in response.records) mapped.add(transform(record))
             pageToken = response.pageToken
-            pages += 1
-        } while (pageToken != null && pages < MAX_PAGES)
+        } while (pageToken != null)
         return mapped
     }
 
@@ -768,7 +766,6 @@ class HealthConnectAdapter(
 
     companion object {
         private const val DEFAULT_LOOKBACK_DAYS = 90L
-        private const val MAX_PAGES = 20
 
         val PERMISSION_READ_EXERCISE: String = HealthConnectReadSet.READ_EXERCISE
         val PERMISSION_READ_SLEEP: String = HealthConnectReadSet.READ_SLEEP

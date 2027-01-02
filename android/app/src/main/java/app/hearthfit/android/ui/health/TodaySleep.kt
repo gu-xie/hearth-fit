@@ -51,7 +51,9 @@ internal fun HealthV5UiState.forToday(now: Instant, zone: ZoneId): HealthV5UiSta
     val night = TodaySleep.select(mains, now, zone)
     val wake = night?.session?.let { Instant.ofEpochMilli(it.endMs).atZone(zone) }
     val minute = wake?.toLocalTime()?.toSecondOfDay()?.div(60)
-    val score = if (night == null) null else sleepNights?.readiness?.get(date)
+    val score = if (night == null) null
+    else if (core.day?.canonical == true) core.metrics?.readiness?.takeIf { scoreDate == date }
+    else sleepNights?.readiness?.get(date)
         ?: trendPoints.firstOrNull { it.date == date }?.day?.readiness
         ?: core.metrics?.readiness?.takeIf { scoreDate == date }
     return copy(overnight = TodaySleep(night, score, minute), wakeMinuteOfDay = minute,

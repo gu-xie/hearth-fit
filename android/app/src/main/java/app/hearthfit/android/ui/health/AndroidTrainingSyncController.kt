@@ -165,7 +165,11 @@ internal class AndroidTrainingSyncController(
         }
     }
 
+    var onUploaded: (() -> Unit)? = null
+    var onQueued: (() -> Unit)? = null
+
     private fun onLocalMutationQueued() {
+        onQueued?.invoke()
         val qStore = coordinator?.queueStore
         _pendingMutationCount.value = qStore?.totalQueuedCount ?: 0
         qStore?.queueError?.let { err ->
@@ -232,10 +236,12 @@ internal class AndroidTrainingSyncController(
             while (true) {
                 lastResult = runLock.withLock {
                     _lastTrigger.value = activeTrigger
+                    val hadEdits = activeCoordinator.queueStore.totalQueuedCount > 0
                     val syncOutcome = runCatching { activeCoordinator.sync() }
                     _pendingMutationCount.value = activeCoordinator.queueStore.totalQueuedCount
 
                     syncOutcome.onSuccess { rev ->
+                        if (hadEdits) onUploaded?.invoke()
                         _lastSyncedRevision.value = rev
                         _lastSyncedAt.value = now()
                         _failure.value = null

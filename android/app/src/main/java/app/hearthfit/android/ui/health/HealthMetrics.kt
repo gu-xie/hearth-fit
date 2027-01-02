@@ -72,6 +72,8 @@ internal data class HealthDay(
     // One slot per prior calendar day, oldest first. Missing days stay in place.
     val history: List<Night> = emptyList(),
     val previousLoads: List<Double?> = emptyList(),
+    val canonical: Boolean = false,
+    val canonicalStrain: Double? = null,
 ) {
     val sleepTimeline = sleepEntries(sleep)
     val mainSleep = sleepTimeline.maxByOrNull { it.primary.asleepMinutes }?.primary
@@ -115,6 +117,7 @@ internal data class HealthDay(
 
     fun readiness(goalMinutes: Int): Int? {
         require(validGoal(goalMinutes))
+        if (canonical) return components.readiness
         return components.readiness.takeIf { readinessReason == null && components.goalMinutes == goalMinutes }
     }
 }
@@ -128,7 +131,7 @@ internal data class HealthMetrics(
     val workouts: List<UnifiedWorkout> = emptyList(),
 ) {
     val readiness = day.readiness(goalMinutes)
-    val strain = day.steps?.let { steps ->
+    val strain = if (day.canonical) day.canonicalStrain else day.steps?.let { steps ->
         if (workouts.any { it.load == null }) null
         else steps / 1000.0 + workouts.sumOf { checkNotNull(it.load) }
     }

@@ -478,7 +478,6 @@ class HealthConnectWorkoutMetricsReader(
         if (!start.isBefore(end)) return emptyList()
         val all = ArrayList<T>()
         var pageToken: String? = null
-        var pages = 0
         do {
             awaitScreen()
             val response = client.readRecords(
@@ -491,8 +490,7 @@ class HealthConnectWorkoutMetricsReader(
             )
             all.addAll(response.records)
             pageToken = response.pageToken
-            pages += 1
-        } while (pageToken != null && pages < MAX_DETAIL_PAGES)
+        } while (pageToken != null)
         return all
     }
 
@@ -502,9 +500,5 @@ class HealthConnectWorkoutMetricsReader(
         throw e
     } catch (_: Throwable) {
         null
-    }
-
-    companion object {
-        private const val MAX_DETAIL_PAGES = 100
     }
 }

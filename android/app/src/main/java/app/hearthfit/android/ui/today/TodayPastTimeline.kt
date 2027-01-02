@@ -1,5 +1,6 @@
 package app.hearthfit.android.ui.today
 
+import app.hearthfit.android.ui.health.uuid
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,6 +62,7 @@ internal fun TodayPastTimelineSection(
 ) {
     if (presentation.pastFeedItems.isEmpty()) return
     val navigation = app.hearthfit.android.ui.LocalCardio.current
+    val replica = app.hearthfit.android.ui.health.LocalReplica.current
     val store = app.hearthfit.android.ui.LocalWorkoutStore.current
 
     Column(
@@ -96,7 +98,12 @@ internal fun TodayPastTimelineSection(
         for (card in presentation.pastFeedItems) {
             TodayPastFeedCardRow(
                 card = card,
-                onSelect = {
+                onSelect = select@{
+                    if (replica != null) {
+                        val row = replica.workouts.find { it.id == card.workoutId || it.uuid.toString() == card.workoutId }
+                        if (row != null) navigation.canonical = row else onSelectCard(card)
+                        return@select
+                    }
                     val workout = store.health.workouts.firstOrNull {
                         it.activity.isCardio && it.id.toString().equals(card.workoutId, ignoreCase = true)
                     }
