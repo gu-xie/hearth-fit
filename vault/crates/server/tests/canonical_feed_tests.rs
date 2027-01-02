@@ -5459,4 +5459,31 @@ async fn health_connect_provider_to_vault() {
     let night = nights.days[0].main_sleep.as_ref().unwrap();
     assert_eq!(night.asleep_duration_ms, 28_800_000);
     assert_eq!(night.stages.len(), 2);
+
+    // Exercise the Swift cache decoder and the actual web report allowlist on
+    // this upload. Only the synthetic responses cross the process boundary.
+    let web = pulsebridge_core::web_analytics::Cache::new("qa".into())
+        .read(
+            &db.lock().unwrap(),
+            night.end_ms + 60_000,
+            -360,
+            None,
+            Some("2027-01-01"),
+        )
+        .unwrap();
+    let mut child = std::process::Command::new("bash")
+        .arg("scripts/qa/canonical/trace.sh")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(
+        child.stdin.take().unwrap(),
+        &serde_json::json!({
+            "phone": nights,
+            "web": web,
+        }),
+    )
+    .unwrap();
+    assert!(child.wait().unwrap().success());
 }
