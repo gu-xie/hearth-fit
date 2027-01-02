@@ -66,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.hearthfit.android.ui.LocalAppActions
 import app.hearthfit.android.ui.LocalWorkoutStore
+import app.hearthfit.android.ui.StartWorkoutClearance
 import app.hearthfit.android.ui.components.description
 import app.hearthfit.android.ui.journal.activityIcon
 import app.hearthfit.android.ui.journal.formatDuration
@@ -106,7 +107,7 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 @Composable
-fun MusclesView() {
+fun MusclesView(startButton: @Composable () -> Unit = {}) {
     val store = LocalWorkoutStore.current
     val rev = rememberStoreRevision(store)
     val healthState by store.health.state.collectAsState()
@@ -158,6 +159,7 @@ fun MusclesView() {
 
     Box(modifier = Modifier.fillMaxSize()) {
         DuoSplitPane(
+        bottomPadding = StartWorkoutClearance,
         spacing = 10.dp,
         leadingFraction = 0.49f,
         header = { _ ->
@@ -349,6 +351,8 @@ fun MusclesView() {
             }
         },
     )
+
+    if (!showMap && selectedMuscle == null && !showTrends && !showMethod) startButton()
 
     if (showMap) {
         EnlargedRecoveryMapSheet(onDismiss = { showMap = false })

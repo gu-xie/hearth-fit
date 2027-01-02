@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hearthfit.android.ui.LocalAppActions
 import app.hearthfit.android.ui.LocalWorkoutStore
+import app.hearthfit.android.ui.StartWorkoutClearance
 import app.hearthfit.android.ui.health.HealthV5UiState
 import app.hearthfit.android.ui.rememberStoreRevision
 import app.hearthfit.android.ui.theme.Brand
@@ -178,7 +179,7 @@ internal fun WeekView(healthUi: HealthV5UiState, time: java.time.Clock, retry: (
             } else false
         }) {
             if (wide || picked == null) {
-                TrainingPage(modifier = Modifier.weight(0.52f), spacing = 14.dp, usesColumns = false) { _ ->
+                TrainingPage(modifier = Modifier.weight(0.52f), spacing = 14.dp, usesColumns = false, bottomPadding = StartWorkoutClearance) { _ ->
                     PageHeader(title = "Week") {
                         val first = week.days.firstOrNull()
                         val last = week.days.lastOrNull()
@@ -383,7 +384,7 @@ internal fun WeekView(healthUi: HealthV5UiState, time: java.time.Clock, retry: (
             }
             if (picked != null) {
                 androidx.compose.runtime.key(picked.day.date) {
-                    TrainingPage(modifier = Modifier.weight(0.48f), usesColumns = false) { _ ->
+                    TrainingPage(modifier = Modifier.weight(0.48f), usesColumns = false, bottomPadding = StartWorkoutClearance) { _ ->
                         if (!wide) {
                             TextButton(onClick = { selectedDate = null }, modifier = Modifier.testTag("week.back")) {
                                 Text("‹ Week")

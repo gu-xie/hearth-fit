@@ -108,14 +108,15 @@ fun ActivePlanSheet(
     val actions = LocalAppActions.current
     rememberStoreRevision(store)
 
+    val addingFirst = remember { store.log.active?.plan?.isEmptyCustom == true }
     var replacing by remember { mutableStateOf(initialSwap) }
     var subpage by remember {
         mutableStateOf<ActivePlanSubpage>(
-            if (initialSwap == null) ActivePlanSubpage.Plan else ActivePlanSubpage.PickExercise
+            if (initialSwap == null && !addingFirst) ActivePlanSubpage.Plan else ActivePlanSubpage.PickExercise
         )
     }
     fun returnToPlan() {
-        if (initialSwap != null) onDismiss()
+        if (initialSwap != null || addingFirst) onDismiss()
         else {
             replacing = null
             subpage = ActivePlanSubpage.Plan

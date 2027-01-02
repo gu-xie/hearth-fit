@@ -1335,6 +1335,17 @@ internal fun RootView(
                                 .padding(innerPadding)
                                 .consumeWindowInsets(innerPadding),
                         ) {
+                            // Inline detail screens share the tab window. Each tab only places
+                            // this slot on its main surface, below any dialog windows.
+                            val startButton: @Composable () -> Unit = {
+                                if (store.log.active == null && isForeground) {
+                                    StartWorkoutEntry(
+                                        healthUi = healthUi,
+                                        modifier = Modifier.align(Alignment.BottomEnd),
+                                        onStarted = { selectedTab = AppTab.Today },
+                                    )
+                                }
+                            }
                             when (selectedTab) {
                                 AppTab.Today -> {
                                     val activeSession = store.log.active
@@ -1356,6 +1367,7 @@ internal fun RootView(
                                         }
                                         summarySession != null -> WorkoutSummarySheet(session = summarySession)
                                         else -> WorkoutView(
+                                            startButton = startButton,
                                             clock = clock,
                                             gym = gym,
                                             healthUi = healthUi,
@@ -1380,11 +1392,15 @@ internal fun RootView(
                                     }
                                 }
 
-                                AppTab.Week -> WeekView(healthUi, clock) { handleForegroundSync() }
+                                AppTab.Week -> {
+                                    WeekView(healthUi, clock) { handleForegroundSync() }
+                                    startButton()
+                                }
 
-                                AppTab.Muscles -> MusclesView()
+                                AppTab.Muscles -> MusclesView(startButton)
 
                                 AppTab.Journal -> JournalView(
+                                    startButton = startButton,
                                     onOpenToday = { selectedTab = AppTab.Today },
                                 )
 
@@ -1400,6 +1416,7 @@ internal fun RootView(
                                     onUndoTriage = onUndoTriage,
                                 )
                             }
+                            if (selectedTab == AppTab.Health && !healthUi.canGoBack) startButton()
                         }
                     }
 

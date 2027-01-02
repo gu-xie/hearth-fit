@@ -181,6 +181,7 @@ internal fun WorkoutView(
     onDismissMorningReminder: () -> Unit = {},
     onOpenBodyDetails: () -> Unit = {},
     onOpenReviewQueue: () -> Unit = {},
+    startButton: @Composable () -> Unit = {},
 ) {
     val store = LocalWorkoutStore.current
     val actions = LocalAppActions.current
@@ -351,6 +352,7 @@ internal fun WorkoutView(
                 }
             },
         )
+        if (sheet == null && !healthUi.showPostWorkoutSummary) startButton()
     } else {
         Column(
             modifier = Modifier
