@@ -311,6 +311,27 @@ async fn owner_get(app: &Router, owner_tok: &str, uri: &str) -> (StatusCode, Val
     (status, read_json(resp).await)
 }
 
+#[test]
+fn connection_changes_refresh_the_tray_without_restarting_tunnels() {
+    let (state, _) = make_test_state("http://127.0.0.1:8787".into(), false);
+    let tunnel = state.account.subscribe_tunnel_signal();
+    let mut tray = state.account.subscribe_connection_status();
+    let agent = state.account.clone();
+    assert_eq!(state.account.connection_status(), "disconnected");
+    for status in ["connected", "reconnecting", "connected", "disconnected"] {
+        agent.set_connection_status(status);
+        assert!(tray.has_changed().unwrap());
+        assert_eq!(tray.borrow_and_update().as_str(), status);
+        assert_eq!(state.account.status().unwrap().control_plane_connection, status);
+        agent.set_connection_status(status);
+        assert!(!tray.has_changed().unwrap());
+        assert!(!tunnel.has_changed().unwrap());
+    }
+    drop(tray);
+    agent.set_connection_status("connected");
+    assert_eq!(state.account.connection_status(), "connected");
+}
+
 #[tokio::test]
 async fn cancelling_google_sign_in_retires_the_attempt() {
     let (state, _) = make_test_state("http://127.0.0.1:8787".into(), false);

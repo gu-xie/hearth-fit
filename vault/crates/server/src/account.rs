@@ -612,7 +612,7 @@ pub struct AccountLinkService {
     control_plane: Arc<RwLock<ControlPlaneClient>>,
     vault_name: Arc<RwLock<String>>,
     lan_only: Arc<RwLock<bool>>,
-    connection_status: Arc<RwLock<String>>,
+    connection_status: watch::Sender<String>,
     version: String,
     tunnel_signal_tx: watch::Sender<u64>,
 }
@@ -646,7 +646,7 @@ impl AccountLinkService {
             control_plane: Arc::new(RwLock::new(ControlPlaneClient::new(resolved_url))),
             vault_name: Arc::new(RwLock::new(vault_name)),
             lan_only: Arc::new(RwLock::new(lan_only)),
-            connection_status: Arc::new(RwLock::new("disconnected".to_string())),
+            connection_status: watch::channel("disconnected".to_string()).0,
             version,
             tunnel_signal_tx,
         }
@@ -693,9 +693,19 @@ impl AccountLinkService {
     }
 
     pub fn set_connection_status(&self, status: impl Into<String>) {
-        if let Ok(mut guard) = self.connection_status.write() {
-            *guard = status.into();
-        }
+        let status = status.into();
+        self.connection_status.send_if_modified(|current| {
+            if *current == status {
+                return false;
+            }
+            *current = status;
+            true
+        });
+    }
+
+    // Status changes refresh the menu without restarting the tunnels.
+    pub fn subscribe_connection_status(&self) -> watch::Receiver<String> {
+        self.connection_status.subscribe()
     }
 
     pub(crate) fn import_in_progress(&self) -> bool {
@@ -703,10 +713,7 @@ impl AccountLinkService {
     }
 
     pub fn connection_status(&self) -> String {
-        self.connection_status
-            .read()
-            .map(|s| s.clone())
-            .unwrap_or_else(|_| "disconnected".to_string())
+        self.connection_status.borrow().clone()
     }
 
     pub fn client(&self) -> ControlPlaneClient {
