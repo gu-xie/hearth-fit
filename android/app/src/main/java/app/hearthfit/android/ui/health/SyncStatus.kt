@@ -21,8 +21,9 @@ internal data class SyncFailure(
     val vault: Boolean,
     val retries: Int,
     val lastAttempt: Long = since,
+    val recentRead: Boolean = false,
 ) {
-    fun visible(now: Long) = now - since >= QUIET_MS
+    fun visible(now: Long) = recentRead || now - since >= QUIET_MS
     val title get() = if (vault) SyncCopy.vault else SyncCopy.relay
 }
 
@@ -124,7 +125,8 @@ internal fun syncStatus(
             diagnostics = accounting, queuedTypes = failed)
     }
     val success = listOfNotNull(history.successAtMs ?: history.syncedAtMs, trainingSuccess?.toEpochMilli()).maxOrNull()
-    val failure = listOfNotNull(history.failure, trainingFailure)
+    // A completed upload or a successful training sync cannot confirm the timeline was read.
+    val failure = history.failure?.takeIf { it.recentRead } ?: listOfNotNull(history.failure, trainingFailure)
         .filter { success == null || it.lastAttempt >= success }
         .map { if (success == null || it.since >= success) it else it.copy(since = success) }
         .minByOrNull { it.since }
@@ -134,7 +136,7 @@ internal fun syncStatus(
     }
     val displayTime = if (run?.manual == true) now else history.failure?.since ?: now
     val pendingTypes = if (failure != null && !failure.visible(now)) emptySet() else history.queuedTypes
-    val result = history.result?.takeIf { now - it.at < 4000 }
+    val result = history.result?.takeIf { now - it.at < 4000 && failure?.recentRead != true }
     val age = success?.let { syncAge(now - it) }
     val shown = when {
         failure?.visible(now) == true -> SyncStatus(

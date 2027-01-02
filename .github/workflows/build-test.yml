@@ -72,13 +72,14 @@ jobs:
           test -n "${SDK_DIR}"
           echo "Android SDK: ${SDK_DIR}"
 
-      - name: Run Android unit tests and assemble debug APKs
+      - name: Run full release lint, unit tests and debug APK builds
         working-directory: android
         # Robolectric fetches its Android SDK outside Gradle. Avoid repo1 rate limits on hosted runners.
         env:
           JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
         run: |
           ./gradlew \
+            :app:lintRelease \
             :core:test \
             :app:testDebugUnitTest \
             :app:assembleDebug \

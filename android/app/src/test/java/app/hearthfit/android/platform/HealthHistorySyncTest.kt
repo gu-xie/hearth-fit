@@ -1,5 +1,11 @@
 package app.hearthfit.android.platform
 
+import app.hearthfit.android.ui.health.HistoryRefresh
+import app.hearthfit.android.ui.health.VaultHttpException
+import app.hearthfit.android.ui.health.VaultOfflineException
+import app.hearthfit.android.ui.health.VaultProtocolException
+import app.hearthfit.android.ui.health.VaultSyncRevokedException
+import app.hearthfit.android.ui.health.VaultSyncRoutingException
 import app.hearthfit.android.ui.health.VaultHealthUploadAck
 import java.io.IOException
 import java.time.Duration
@@ -68,7 +74,12 @@ class HealthHistorySyncTest {
         }
     }
 
-    private suspend fun runSync(limited: Boolean = false) {
+    private suspend fun runSync(
+        limited: Boolean = false,
+        refresh: HistoryRefresh = HistoryRefresh(),
+        read: suspend () -> Unit = {},
+    ) {
+        if (saved.cursors.values.any { !it.scanned }) refresh.requireRecent()
         HealthHistorySync(
             source, { allowed }, { saved = it },
             { part ->
@@ -76,11 +87,86 @@ class HealthHistorySyncTest {
                 assertTrue(points.size <= 400)
                 if (points.first().bpm == failAt) throw IOException("offline")
                 acknowledged.add(points.first().bpm)
+                refresh.requireRecent()
                 VaultHealthUploadAck(acceptedHeartRate = points.size)
             },
             { reports.add(it) }, ZoneOffset.UTC,
             onWindow = { completed, total, key -> windows.add(Triple(completed, total, key)) },
+            recentReady = { refresh.recentReady(read) },
         ).run(saved, types, limited, now)
+    }
+
+    @Test
+    fun unavailableRecentReadDoesNotStrandAResumedImportOrHideTheReadFailure() = runBlocking {
+        val first = now.atZone(ZoneOffset.UTC).toLocalDate().toEpochDay() - 33
+        val cursor = HistoryCursor(0, now.toEpochMilli(), first, first + 31, "before", page = "second")
+        saved = HistoryCheckpoint(cursors = mapOf("heart_rate" to cursor))
+        val offline = VaultOfflineException()
+        var reads = 0
+        val refresh = HistoryRefresh()
+        runSync(refresh = refresh) { reads++; throw offline }
+        assertTrue(starts.isEmpty())
+        assertEquals(listOf("second"), pages)
+        assertEquals(listOf(60L, 460L, 860L), acknowledged)
+        assertTrue(saved.cursors.getValue("heart_rate").scanned)
+        assertEquals(listOf(HistoryProgress(31, 34, false), HistoryProgress(34, 34, true)), reports)
+        assertSame(offline, runCatching { refresh.finish { reads++ } }.exceptionOrNull())
+        assertEquals(1, reads)
+    }
+
+    @Test
+    fun olderReadEndpointAndFailedUploadKeepTheUnacknowledgedPartPending() = runBlocking {
+        failAt = 460
+        val refresh = HistoryRefresh().apply { requireRecent() }
+        val failure = runCatching { runSync(refresh = refresh) { throw VaultHttpException(404) } }.exceptionOrNull()
+        assertEquals(404, (refresh.readFailure as VaultHttpException).status)
+        assertEquals("offline", failure?.message)
+        assertTrue(reports.none { it.finished })
+        assertEquals("second", saved.cursors.getValue("heart_rate").page)
+        failAt = null
+        runSync()
+        assertEquals(listOf(50L, 60L, 460L, 860L), acknowledged)
+        assertTrue(reports.last().finished)
+    }
+
+    @Test
+    fun rejectedOrCancelledReadStopsBeforeSnapshotUpload() = runBlocking {
+        for (failure in listOf(VaultSyncRevokedException(403, "revoked"),
+            VaultSyncRoutingException(410), VaultProtocolException(), VaultHttpException(400),
+            kotlinx.coroutines.CancellationException(), IOException("credentials changed"))) {
+            val refresh = HistoryRefresh().apply { requireRecent() }
+            assertSame(failure, runCatching { runSync(refresh = refresh) { throw failure } }.exceptionOrNull())
+            assertTrue(acknowledged.isEmpty())
+            assertTrue(reports.isEmpty())
+        }
+    }
+
+    @Test
+    fun healthyRecentReadsAreCoalescedAndFullHistoryStillDownloads() = runBlocking {
+        val refresh = HistoryRefresh()
+        val reads = mutableListOf<Boolean>()
+        refresh.recentReady { reads.add(true) }
+        assertTrue(reads.isEmpty())
+        refresh.requireRecent()
+        refresh.recentReady { reads.add(true) }
+        refresh.recentReady { reads.add(true) }
+        assertEquals(listOf(true), reads)
+        refresh.requireRecent()
+        refresh.recentReady { reads.add(true) }
+        refresh.finish { reads.add(false) }
+        assertEquals(listOf(true, true, false), reads)
+    }
+
+    @Test
+    fun failedFirstUploadAfter503KeepsSnapshotAndReceiptsPending() = runBlocking {
+        val first = now.atZone(ZoneOffset.UTC).toLocalDate().toEpochDay() - 33
+        val cursor = HistoryCursor(0, now.toEpochMilli(), first, first + 31, "after", page = "second")
+        saved = HistoryCheckpoint(cursors = mapOf("heart_rate" to cursor))
+        failAt = 60
+        assertEquals("offline", runCatching { runSync { throw VaultHttpException(503) } }.exceptionOrNull()?.message)
+        assertEquals(cursor, saved.cursors.getValue("heart_rate"))
+        assertTrue(acknowledged.isEmpty())
+        assertEquals(listOf(HistoryProgress(31, 34, false)), reports)
     }
 
     @Test
