@@ -1,5 +1,7 @@
 package app.hearthfit.android.ui
 
+import app.hearthfit.android.ui.health.LocalSources
+import app.hearthfit.android.ui.health.sourceSummary
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -79,6 +81,10 @@ import app.hearthfit.android.platform.LocalHealthConnectSnapshot
 import app.hearthfit.android.platform.MorningNotificationScheduler
 import app.hearthfit.android.platform.buildLocalHealthConnectSnapshot
 import app.hearthfit.android.ui.health.LocalSyncStatus
+import app.hearthfit.android.ui.health.LocalHistory
+import app.hearthfit.android.ui.health.LocalReplica
+import app.hearthfit.android.ui.health.replicaHome
+import app.hearthfit.android.ui.health.health
 import app.hearthfit.android.ui.health.rememberSyncStatus
 import app.hearthfit.android.ui.health.syncAge
 import app.hearthfit.android.ui.health.AndroidTrainingSyncController
@@ -522,9 +528,15 @@ internal fun RootView(
     var localSleepRevision by remember { mutableIntStateOf(0) }
     val sleepApp = (context.applicationContext as? HearthFitApplication)?.takeIf { initialHealthUi == null }
     val history = sleepApp?.history?.state?.collectAsState()?.value
+    val home = replicaHome(history, selectedTab == AppTab.Health || sleepEntry != null)
+    if (home != null) {
+        androidx.activity.compose.ReportDrawnWhen { home.today.today != null }
+    }
+    val reportingClock = home?.today?.zone?.let(clock::withZone) ?: clock
+    val paired = home != null || (initialHealthUi == null && trainingSyncController?.isConfigured == true)
     LaunchedEffect(clock.zone, history?.paired, history?.days, history?.syncedAtMs, history?.paused, localSleepRevision,
         healthUi.scoreDate, healthUi.core.goalMinutes, healthState.diagnostics.grantedPermissions) {
-        if (sleepApp == null || history == null) return@LaunchedEffect
+        if (paired || sleepApp == null || history == null) return@LaunchedEffect
         val goal = healthUi.core.goalMinutes
         val today = healthUi.scoreDate
         val now = Instant.now(clock)
@@ -532,28 +544,19 @@ internal fun RootView(
         val (book, skin) = withContext(Dispatchers.IO) {
             val adapter = sleepApp.healthConnectAdapter
             val supportsSkin = adapter.available && adapter.detectFeatureSupport().skinTemperature
-            val synced = history.days.mapNotNull { it.sleep }
-            val localDays = if (HealthConnectReadSet.READ_SLEEP in granted) {
-                val local = sleepApp.localHealthStore
-                val permitted = HealthConnectReadSet.SHIP_LIST_TYPES.filter { it.permission in granted }.map { it.typeKey }.toSet()
-                runCatching {
-                    val sessions = local.sleepSessions()
-                    // Synced history owns prior days. A sync timestamp says nothing about today's coverage.
-                    val input = if (synced.isEmpty()) sessions else sessions.copy(sleep = sessions.sleep.filterValues {
-                        Instant.parse(it.endTimeIso).atZone(clock.zone).toLocalDate() == today
-                    })
-                    input.localSleepDays(now, goal, clock.zone) { start, end, consume ->
-                        local.sleepSignals(start, end, permitted, consume)
-                    }
-                }.getOrNull()
-            } else null
-            val days = synced + localDays.orEmpty()
-            val readiness = history.days.mapNotNull { day ->
-                day.summary?.readiness?.let { LocalDate.parse(day.date) to it }
-            }.toMap()
-            days.takeIf { it.isNotEmpty() || localDays != null && localSleepRevision > 0 }?.let {
-                sleepNights(it, today, now.toEpochMilli(), goal, history.syncedAtMs, history.paused, readiness)
-            } to supportsSkin
+            val days = when {
+                HealthConnectReadSet.READ_SLEEP in granted -> {
+                    val local = sleepApp.localHealthStore
+                    val permitted = HealthConnectReadSet.SHIP_LIST_TYPES.filter { it.permission in granted }.map { it.typeKey }.toSet()
+                    runCatching {
+                        local.sleepSessions().localSleepDays(now, goal, clock.zone) { start, end, consume ->
+                            local.sleepSignals(start, end, permitted, consume)
+                        }.takeIf { it.isNotEmpty() || localSleepRevision > 0 }
+                    }.getOrNull()
+                }
+                else -> null
+            }
+            days?.let { sleepNights(it, today, now.toEpochMilli(), goal, history.syncedAtMs, history.paused) } to supportsSkin
         }
         healthUi = healthUi.copy(sleepNights = book, skinTemperatureSupported = skin)
     }
@@ -577,6 +580,7 @@ internal fun RootView(
     val shouldConcealDetails = !isForeground
 
     fun refreshHealthIfEnabled() {
+        if (paired) return
         if (store.loadFailed || store.log.health?.importWorkouts != true) return
         scope.launch { store.health.refresh(store) }
     }
@@ -621,10 +625,9 @@ internal fun RootView(
             app.imports.awaitScreen()
             // The uploader publishes failures immediately. Keep local readings
             // available offline and only refresh merged history after success.
-            app.syncPendingLocalHealthToVault()?.onSuccess {
-                if (it.uploadedRecordCount > 0) app.history.refresh()
-            }
+            app.syncPendingLocalHealthToVault()
 
+            if (app.history.state.value.paired || paired) return@launchIncremental
             // Phase B: real-device Sleep, HRV (RMSSD), RHR, Steps snapshot (including local §11 readiness
             // from LocalHealthConnectStore when unpaired, or fallback windowed read).
             app.imports.awaitScreen()
@@ -685,7 +688,7 @@ internal fun RootView(
         store.expireLighterPlan()
         store.replanForHealth()
         if (!store.loadFailed) {
-            scope.launch { store.health.refreshStatusOnResume(store) }
+            scope.launch { store.health.refreshStatusOnResume(store, readWorkouts = !paired) }
             syncHealthConnectPhaseAAndB()
         }
         if (refreshTrends && trendRepository != null) {
@@ -737,10 +740,10 @@ internal fun RootView(
     // Keep dayPhase and scoreDate tracking the live clock across 18:00 and midnight boundaries.
     // On midnight rollover in foreground, also expire previous-day workout plans and refresh Health data;
     // the scoreDate-keyed effects below reload HealthSession, stored day data, and 90-day Vault trends.
-    LaunchedEffect(clock, initialHealthUi, isForeground) {
+    LaunchedEffect(reportingClock, initialHealthUi, isForeground) {
         if (initialHealthUi != null || !isForeground) return@LaunchedEffect
         runLiveClockSyncLoop(
-            clock = clock,
+            clock = reportingClock,
             onDateChanged = {
                 store.expireLighterPlan()
                 store.replanForHealth()
@@ -798,7 +801,13 @@ internal fun RootView(
 
     // Load persisted #26 Health decisions and stored current-day health data on bind and whenever
     // scoreDate advances across midnight (whether in foreground or after resuming past midnight).
-    LaunchedEffect(effectiveHealthSession, loadStoredHealthDay, initialHealthUi, healthUi.scoreDate) {
+    LaunchedEffect(paired, effectiveHealthSession, loadStoredHealthDay, initialHealthUi, healthUi.scoreDate) {
+        if (paired) {
+            // Only the local goal is a preference. Observations belong to the replica.
+            val goal = runCatching { effectiveHealthSession?.state()?.goalMinutes }.getOrNull()
+            if (goal != null) healthUi = healthUi.copy(core = healthUi.core.setGoal(goal))
+            return@LaunchedEffect
+        }
         if (initialHealthUi != null) return@LaunchedEffect
         if (effectiveHealthSession == null && loadStoredHealthDay == null) return@LaunchedEffect
         val reloadFromDisk = hasLoadedHealthDay
@@ -829,8 +838,9 @@ internal fun RootView(
         healthUi.scoreDate,
         healthUi.core.goalMinutes,
         healthLaunchSignal,
-        trendRefreshSignal,
+        trendRefreshSignal, paired,
     ) {
+        if (paired) return@LaunchedEffect
         reloadTrends(
             repository = trendRepository,
             scoreDate = healthUi.scoreDate,
@@ -921,7 +931,8 @@ internal fun RootView(
 
     // Apply pulled Vault triage decisions from WorkoutStore into HealthViewState without echoing back.
     val syncedTriageDecisions = store.log.triageDecisions
-    LaunchedEffect(syncedTriageDecisions) {
+    LaunchedEffect(syncedTriageDecisions, paired) {
+        if (paired) return@LaunchedEffect
         val decisions = syncedTriageDecisions ?: return@LaunchedEffect
         if (decisions.isEmpty() || healthUi.sessionLoadError != null) return@LaunchedEffect
         val session = effectiveHealthSession
@@ -933,6 +944,11 @@ internal fun RootView(
         } else {
             healthUi = healthUi.copy(core = healthUi.core.applySyncedTriageDecisions(decisions))
         }
+    }
+
+    val displayedHealth = remember(home, healthUi, history?.paused, history?.syncedAtMs, reportingClock) {
+        home?.today?.health(healthUi, home.calendar, home.week, reportingClock.instant(),
+            history?.syncedAtMs, history?.paused == true) ?: healthUi
     }
 
     val onUiChange: (HealthV5UiState) -> Unit = { nextUi ->
@@ -1006,7 +1022,13 @@ internal fun RootView(
     }
 
     val onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit = { transform ->
-        if (healthUi.sessionLoadError == null) {
+        if (paired) {
+            val next = transform(displayedHealth.core)
+            healthUi = healthUi.copy(core = next)
+            if (next.goalMinutes != displayedHealth.core.goalMinutes) {
+                scope.launch { effectiveHealthSession?.update { it.setGoal(next.goalMinutes) } }
+            }
+        } else if (healthUi.sessionLoadError == null) {
             val session = effectiveHealthSession
             if (session != null) {
                 scope.launch {
@@ -1262,6 +1284,9 @@ internal fun RootView(
     }
 
     CompositionLocalProvider(
+        LocalHistory provides history,
+        LocalSources provides home?.today?.sourceSummary,
+        LocalReplica provides home?.week,
         LocalSyncStatus provides rememberSyncStatus(history, trainingSyncController, clock),
         LocalWorkoutStore provides store,
         LocalLiveAccess provides liveAccess,
@@ -1355,9 +1380,9 @@ internal fun RootView(
                         bottomBar = {
                             HearthBottomBar(
                                 selectedTab = selectedTab,
-                                unresolved = healthUi.totalOpenAlerts,
+                                unresolved = displayedHealth.totalOpenAlerts,
                                 onSelectTab = { selectedTab = it },
-                                badgeText = healthUi.badgeText,
+                                badgeText = displayedHealth.badgeText,
                             )
                         },
                     ) { innerPadding ->
@@ -1400,9 +1425,9 @@ internal fun RootView(
                                         summarySession != null -> WorkoutSummarySheet(session = summarySession)
                                         else -> WorkoutView(
                                             startButton = startButton,
-                                            clock = clock,
+                                            clock = reportingClock,
                                             gym = gym,
-                                            healthUi = healthUi,
+                                            healthUi = displayedHealth,
                                             onUiChange = onUiChange,
                                             onCoreChange = onCoreChange,
                                             onResolveVaultConflict = onResolveVaultConflict,
@@ -1412,12 +1437,12 @@ internal fun RootView(
                                             onDismissMorningReminder = onDismissMorningReminder,
                                             onOpenBodyDetails = {
                                                 onCoreChange { it.home() }
-                                                onUiChange(healthUi.closeTrends())
+                                                onUiChange(displayedHealth.closeTrends())
                                                 selectedTab = AppTab.Health
                                             },
                                             onOpenReviewQueue = {
                                                 onCoreChange { it.navigate(HealthPage.Inbox) }
-                                                onUiChange(healthUi.closeTrends())
+                                                onUiChange(displayedHealth.closeTrends())
                                                 selectedTab = AppTab.Health
                                             },
                                         )
@@ -1425,7 +1450,7 @@ internal fun RootView(
                                 }
 
                                 AppTab.Week -> {
-                                    WeekView(healthUi, clock) { handleForegroundSync() }
+                                    WeekView(displayedHealth, reportingClock) { handleForegroundSync() }
                                     startButton()
                                 }
 
@@ -1437,7 +1462,7 @@ internal fun RootView(
                                 )
 
                                 AppTab.Health -> HealthV5Screen(
-                                    state = healthUi,
+                                    state = displayedHealth,
                                     onUiChange = onUiChange,
                                     onCoreChange = onCoreChange,
                                     onPermissions = { showHealthSettings = true },
@@ -1454,10 +1479,10 @@ internal fun RootView(
 
                     // Shared v5 modal sheets accessible from Today Day Rail
                     if (selectedTab == AppTab.Today) {
-                        if (healthUi.showBedtimeSheet) {
-                            val time = rememberTodayTime(clock)
+                        if (displayedHealth.showBedtimeSheet) {
+                            val time = rememberTodayTime(reportingClock)
                             BedtimeGoalSheet(
-                                state = healthUi.forToday(time.instant, time.zone),
+                                state = displayedHealth.forToday(time.instant, time.zone),
                                 onDismiss = { onUiChange(healthUi.dismissBedtimeSheet()) },
                                 onSetSleepGoalMinutes = { minutes ->
                                     onCoreChange { it.setGoal(minutes) }
@@ -1465,22 +1490,22 @@ internal fun RootView(
                                 },
                             )
                         }
-                        healthUi.activeWhyTopic?.let { topic ->
+                        displayedHealth.activeWhyTopic?.let { topic ->
                             WhyBottomSheet(
-                                state = healthUi,
+                                state = displayedHealth,
                                 topic = topic,
-                                onDismiss = { onUiChange(healthUi.dismissWhy()) },
+                                onDismiss = { onUiChange(displayedHealth.dismissWhy()) },
                             )
                         }
-                        healthUi.effortReviewWorkout?.let { workout ->
+                        displayedHealth.effortReviewWorkout?.let { workout ->
                             EffortReviewBottomSheet(
-                                state = healthUi,
+                                state = displayedHealth,
                                 workout = workout,
-                                onDismiss = { onUiChange(healthUi.dismissEffortReview()) },
+                                onDismiss = { onUiChange(displayedHealth.dismissEffortReview()) },
                                 onSaveEffort = { ids, effort ->
                                     onCoreChange { it.reviewWorkout(ids, effort) }
                                     onUiChange(
-                                        healthUi.dismissEffortReview()
+                                        displayedHealth.dismissEffortReview()
                                             .withToast("${workout.title} effort saved ($effort/10)"),
                                     )
                                 },
@@ -1495,12 +1520,12 @@ internal fun RootView(
                 .fillMaxSize()
                 .background(Brand.canvas),
         ) {
-            CardioHost(store, healthUi, mainContent)
+            CardioHost(store, displayedHealth, mainContent)
             sleepEntry?.let { entry ->
                 FullScreenSheetContainer(onDismiss = { sleepEntry = null }) {
-                    val time = rememberTodayTime(clock)
+                    val time = rememberTodayTime(reportingClock)
                     SleepDetail(
-                        state = healthUi.forToday(time.instant, time.zone),
+                        state = displayedHealth.forToday(time.instant, time.zone),
                         entry = selectedTab.name,
                         initialDate = entry.takeUnless { it == "latest" },
                         onBack = { sleepEntry = null },

@@ -425,14 +425,12 @@ class HealthC35C36ComposeTest {
                         progress.fetchSemanticsNode().boundsInRoot.top >= headline.fetchSemanticsNode().boundsInRoot.bottom,
                     )
                 }
-                "today.banner.offline" -> {
-                    // Connection status sits between the title and scorecard, outside the timeline.
-                    val status = composeRule.onNodeWithTag(expectedPromptTag).assertIsDisplayed()
-                        .fetchSemanticsNode().boundsInRoot
-                    val title = composeRule.onNodeWithTag("today.title").assertIsDisplayed()
-                    val hero = composeRule.onNodeWithTag("today.hero.expanded").assertIsDisplayed()
-                    assertTrue(status.top >= title.fetchSemanticsNode().boundsInRoot.bottom)
-                    assertTrue(status.bottom <= hero.fetchSemanticsNode().boundsInRoot.top)
+                "quietOffline" -> {
+                    // A single offline result must keep the scorecard visible.
+                    // Only sustained failures surface a warning in the sync chip.
+                    composeRule.onNodeWithTag("today.syncChip").assertDoesNotExist()
+                    composeRule.onNodeWithTag("today.banner.offline").assertDoesNotExist()
+                    composeRule.onNodeWithTag("today.hero.expanded").assertIsDisplayed()
                 }
                 else -> composeRule.assertPromptBelowScorecard(expectedPromptTag)
             }
@@ -442,7 +440,7 @@ class HealthC35C36ComposeTest {
         assertState(firstWeek, "today.wake.baselineDots")
         assertState(missingPermission, "today.banner.permission")
         assertState(reminderMorning, "today.reminderPrompt")
-        assertState(offline, "today.banner.offline")
+        assertState(offline, "quietOffline")
         assertState(unlinkedEmpty, "today.banner.empty")
         assertState(conflict, "today.conflictStop")
         assertState(travel, "today.travelBanner")

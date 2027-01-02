@@ -26,8 +26,8 @@ internal enum class HealthFixture {
         }
         val day = HealthDay(
             sleep = if (permission) emptyList() else listOf(
-                SleepRecord("night", "Ultra 3", -94, 408, sleepMinutes, 4, watch = true),
-                SleepRecord("tracker", "Fitbit Air", -90, 406, sleepMinutes - 5, 4),
+                SleepRecord("night", "Ultra 3", -94, 422, sleepMinutes, 4, watch = true),
+                SleepRecord("tracker", "Fitbit Air", -90, 420, sleepMinutes - 5, 4),
                 SleepRecord("nap", "Ultra 3", 852, 880, 28, watch = true),
             ),
             hrvMs = if (permission) emptyMap() else mapOf(

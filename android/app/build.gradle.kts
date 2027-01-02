@@ -65,13 +65,23 @@ android {
             signingConfig = signingConfigs.findByName("release")
         }
         debug {
+            if (project.hasProperty("hearth.replicaGate")) applicationIdSuffix = ".replicatest"
             if (project.findProperty("hearth.stagingGate") == "true") {
                 require(stagingAccountUrlProp.trimEnd('/') == "https://staging-app.hearthfit.app") {
                     "The isolated QA app must use the staging account service."
                 }
                 applicationIdSuffix = ".staginggate"
             }
-            isMinifyEnabled = false
+            if (project.hasProperty("hearth.replicaBenchmark")) {
+                // Keep the isolated loopback fixture and debug signing. Measure ART
+                // without the debugger and with the same optimizer rules as release.
+                require(applicationIdSuffix == ".replicatest")
+                isDebuggable = false
+                isMinifyEnabled = true
+                isShrinkResources = true
+                buildConfigField("boolean", "DEBUG", "true")
+                proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            }
             buildConfigField(
                 "String",
                 "ACCOUNT_CONTROL_PLANE_URL",
@@ -106,6 +116,8 @@ android {
     }
 
     sourceSets["androidTest"].assets.srcDir("../../vault/contracts")
+    sourceSets["androidTest"].assets.srcDir("../../docs/sync/fixtures")
+    sourceSets["test"].resources.srcDir("../../docs/sync/fixtures")
     sourceSets["main"].assets.srcDir("../../HearthFit/CardioReport.bundle")
     if (project.hasProperty("cardioFixtures")) {
         sourceSets["debug"].assets.srcDir("../../Tests/CardioReport/fixtures")
@@ -129,6 +141,9 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    implementation("androidx.sqlite:sqlite:2.4.0")
+    implementation("net.zetetic:sqlcipher-android:4.13.0")
+    testImplementation("androidx.sqlite:sqlite-framework:2.4.0")
 
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")

@@ -516,10 +516,10 @@ class HealthSync(
      * and refreshes records immediately whenever workout import is enabled OR READ_EXERCISE has been
      * granted directly in Android Settings -> Health Connect.
      */
-    suspend fun refreshStatusOnResume(store: WorkoutStore) =
-        withContext(importContext) { refreshStatusOnResumeOnWorker(store) }
+    suspend fun refreshStatusOnResume(store: WorkoutStore, readWorkouts: Boolean = true) =
+        withContext(importContext) { refreshStatusOnResumeOnWorker(store, readWorkouts) }
 
-    private suspend fun refreshStatusOnResumeOnWorker(store: WorkoutStore) {
+    private suspend fun refreshStatusOnResumeOnWorker(store: WorkoutStore, readWorkouts: Boolean) {
         if (store.loadFailed) return
         val activeClient = client
         if (activeClient == null) {
@@ -553,6 +553,9 @@ class HealthSync(
             )
         }
 
+        // Paired screens need permission diagnostics only. The incremental
+        // ingestion pipeline already owns provider reads for these workouts.
+        if (!readWorkouts) return
         val importEnabled = store.log.health?.importWorkouts == true
         val exerciseGrantedInOs = READ_EXERCISE_PERMISSION_STRING in diag.grantedPermissions
         if (importEnabled) {

@@ -1,5 +1,6 @@
 package app.hearthfit.android.ui.settings
 
+import app.hearthfit.android.ui.health.LocalSources
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -684,7 +685,8 @@ fun SettingsSheet(
                     IndexLabel("Your data")
                     Panel(padding = 0.dp) {
                         val hcDiagnostics = healthState.diagnostics
-                        val healthSummary = when {
+                        val sources = LocalSources.current
+                        val healthSummary = sources ?: when {
                             store.health.availability == HealthConnectAvailability.UpdateRequired -> "Update required"
                             store.health.availability == HealthConnectAvailability.NotInstalled -> "Not installed"
                             store.health.availability == HealthConnectAvailability.Error -> "Read error"
@@ -699,7 +701,7 @@ fun SettingsSheet(
                         }
                         SettingsNavRow(
                             icon = Icons.Rounded.Favorite,
-                            title = "Health Connect",
+                            title = if (sources != null) "Sources" else "Health Connect",
                             trailingText = healthSummary,
                             tag = "settings.healthConnect",
                             onClick = { actions.openHealthSettings() },

@@ -105,6 +105,11 @@ internal fun HistoryCard(
         )
     }
     if (!showHistory) return
+    val view = replicaView(ReplicaScreen.Snapshot, state = state)
+    val days = remember(view, state.days) {
+        if (state.replica == null || view == null) state.days else view.timeline()
+    }
+    val zone = view?.zone ?: ZoneId.systemDefault()
     ModalBottomSheet(
         onDismissRequest = { showHistory = false },
         containerColor = Brand.canvas,
@@ -120,19 +125,19 @@ internal fun HistoryCard(
                 Text(status, color = Brand.secondary)
             }
             if (state.paused) item { ActionChip("Retry sync", retry) }
-            items(state.days, key = { it.date }) { day -> HistoryDayRow(day) }
-            if (state.days.isEmpty()) item { Text("No days saved yet.", color = Brand.secondary) }
+            items(days, key = { it.date }) { day -> HistoryDayRow(day, zone) }
+            if (days.isEmpty()) item { Text("No days saved yet.", color = Brand.secondary) }
         }
     }
 }
 
-private fun timeLabel(ms: Long): String = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())
-    .format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))
 
 private fun durationLabel(ms: Long) = formatDetailDuration((ms / 60_000).toInt())
 
 @Composable
-private fun HistoryDayRow(day: MergedDay) {
+private fun HistoryDayRow(day: MergedDay, zone: ZoneId) {
+    fun timeLabel(ms: Long): String = Instant.ofEpochMilli(ms).atZone(zone)
+        .format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))
     Column(
         modifier = Modifier.fillMaxWidth().background(Brand.surface, RoundedCornerShape(16.dp)).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),

@@ -116,7 +116,8 @@ data class TrainingJourney(
             search: String,
             at: Instant = Instant.now(),
             zone: ZoneId = ZoneId.systemDefault(),
-            weekFields: WeekFields = WeekFields.of(Locale.getDefault())
+            weekFields: WeekFields = WeekFields.of(Locale.getDefault()),
+            canonical: Boolean = false,
         ): TrainingJourney {
             val term = search.trimSwiftWhitespace()
             val matches = HealthMatches(sessions, imports)
@@ -142,7 +143,7 @@ data class TrainingJourney(
                 }
                 Period.year -> {
                     component = BucketUnit.month
-                    length = 12
+                    length = if (canonical && today.minusYears(1).plusDays(1).dayOfMonth != 1) 13 else 12
                 }
                 Period.all -> {
                     val oldestDay = (all.lastOrNull()?.start ?: at).atZone(zone).toLocalDate()
@@ -167,7 +168,7 @@ data class TrainingJourney(
                 .toMutableList()
             val first = bins.firstOrNull()?.id ?: today
             val firstInstant = first.atStartOfDay(zone).toInstant()
-            val entries = if (period == Period.all) all else all.filter { !it.start.isBefore(firstInstant) }
+            val entries = if (canonical || period == Period.all) all else all.filter { !it.start.isBefore(firstInstant) }
 
             var work = 0
             var locals = 0
@@ -190,9 +191,12 @@ data class TrainingJourney(
                         }
                     }
                     is JournalWorkout.Imported -> {
-                        importsCount += 1
-                        if (index in bins.indices) {
-                            bins[index] = bins[index].copy(imported = bins[index].imported + 1)
+                        if (canonical && item.workout.fromHearthFit) {
+                            locals += 1
+                            if (index in bins.indices) bins[index] = bins[index].copy(local = bins[index].local + 1)
+                        } else {
+                            importsCount += 1
+                            if (index in bins.indices) bins[index] = bins[index].copy(imported = bins[index].imported + 1)
                         }
                     }
                 }

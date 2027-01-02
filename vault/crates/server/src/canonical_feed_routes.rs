@@ -847,42 +847,45 @@ fn ingest_health(
         return json_err(StatusCode::SERVICE_UNAVAILABLE, "index_busy", "Retry later");
     }
 
+    let before = db.conn().total_changes();
     match ingest_canonical_health_batch(&mut db, dev.ecosystem.as_str(), &dev.device_id, &req) {
         Ok(resp) => {
-            let _ = db.append_audit(
-                "ok",
-                "canonical_health",
-                &format!(
-                    "{} ingested read-only health batch (sleep={}, hrv={}, rhr={}, hr={}, vitals={}, body={}, activity={}, stale={}, tombstoned={}) -> rev {}",
-                    dev.device_id,
-                    resp.accepted_sleep,
-                    resp.accepted_hrv,
-                    resp.accepted_rhr,
-                    resp.accepted_heart_rate,
-                    resp.accepted_vitals,
-                    resp.accepted_body,
-                    resp.accepted_activity,
-                    resp.ignored_stale,
-                    resp.blocked_tombstoned,
-                    resp.vault_revision
-                ),
-            );
-            drop(db);
-            state.checkpoint_after_upload();
-            state.emit_event(
-                "canonical_health_ingested",
-                serde_json::json!({
-                    "device_id": dev.device_id,
-                    "vault_revision": resp.vault_revision,
-                    "sleep": resp.accepted_sleep,
-                    "hrv": resp.accepted_hrv,
-                    "rhr": resp.accepted_rhr,
-                    "heart_rate": resp.accepted_heart_rate,
-                    "vitals": resp.accepted_vitals,
-                    "body": resp.accepted_body,
-                    "activity": resp.accepted_activity,
-                }),
-            );
+            if db.conn().total_changes() != before {
+                let _ = db.append_audit(
+                    "ok",
+                    "canonical_health",
+                    &format!(
+                        "{} ingested read-only health batch (sleep={}, hrv={}, rhr={}, hr={}, vitals={}, body={}, activity={}, stale={}, tombstoned={}) -> rev {}",
+                        dev.device_id,
+                        resp.accepted_sleep,
+                        resp.accepted_hrv,
+                        resp.accepted_rhr,
+                        resp.accepted_heart_rate,
+                        resp.accepted_vitals,
+                        resp.accepted_body,
+                        resp.accepted_activity,
+                        resp.ignored_stale,
+                        resp.blocked_tombstoned,
+                        resp.vault_revision
+                    ),
+                );
+                drop(db);
+                state.checkpoint_after_upload();
+                state.emit_event(
+                    "canonical_health_ingested",
+                    serde_json::json!({
+                        "device_id": dev.device_id,
+                        "vault_revision": resp.vault_revision,
+                        "sleep": resp.accepted_sleep,
+                        "hrv": resp.accepted_hrv,
+                        "rhr": resp.accepted_rhr,
+                        "heart_rate": resp.accepted_heart_rate,
+                        "vitals": resp.accepted_vitals,
+                        "body": resp.accepted_body,
+                        "activity": resp.accepted_activity,
+                    }),
+                );
+            }
             encode_mandatory_e2ee_v2(&state, &dev, &peer_pub, "POST", path, &resp)
         }
         Err(e) => {

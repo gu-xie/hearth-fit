@@ -689,7 +689,7 @@ class HearthFitInstrumentedTests {
             healthScenario = "day1",
         ).use {
             waitForTagWithText("today.wake.headline", "Follow your usual plan").assertIsDisplayed()
-            waitForTagWithText("today.wake.reason", "Baseline in 7 nights").assertIsDisplayed()
+            waitForTagWithText("today.wake.reason", "No sleep recorded last night").assertIsDisplayed()
             waitForTagWithText("today.whyReadiness", "Why no score yet?").assertIsDisplayed()
             assertNoText("Why —?")
         }
@@ -1014,9 +1014,9 @@ class HearthFitInstrumentedTests {
             ).forEach { (tag, label) ->
                 waitForTag(tag).assertIsDisplayed().assertContentDescriptionContains(label)
             }
-            assertNoText("Muscl")
-            assertNoText("Journ")
-            assertNoText("Healt")
+            listOf("Muscl", "Journ", "Healt").forEach { truncated ->
+                composeRule.onAllNodesWithText(truncated, substring = false).assertCountEquals(0)
+            }
         }
 
         launchApp(

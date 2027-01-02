@@ -561,7 +561,8 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                      SET is_deleted = 1,
                          source_revision = MAX(source_revision, ?1),
                          updated_at = ?2
-                     WHERE ecosystem = ?3 AND origin_record_id = ?4",
+                     WHERE ecosystem = ?3 AND origin_record_id = ?4
+                       AND (is_deleted = 0 OR source_revision < ?1)",
                     params![effective_rev, now, ecosystem, origin],
                 )?;
             } else {
@@ -570,7 +571,8 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                      SET is_deleted = 1,
                          source_revision = MAX(source_revision, ?1),
                          updated_at = ?2
-                     WHERE ecosystem = ?3 AND origin_record_id = ?4 AND sample_time = ?5",
+                     WHERE ecosystem = ?3 AND origin_record_id = ?4 AND sample_time = ?5
+                       AND (is_deleted = 0 OR source_revision < ?1)",
                     params![effective_rev, now, ecosystem, origin, sample_time],
                 )?;
             }
@@ -633,7 +635,12 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                 metadata_json = excluded.metadata_json,
                 source_revision = excluded.source_revision,
                 is_deleted = 0,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at
+             WHERE (workout_origin_id, device_id, device_kind, originating_app, bpm, zone_offset_sec,
+                    tz_name, metadata_json, source_revision)
+                IS NOT (excluded.workout_origin_id, excluded.device_id, excluded.device_kind,
+                        excluded.originating_app, excluded.bpm, excluded.zone_offset_sec,
+                        excluded.tz_name, excluded.metadata_json, excluded.source_revision)",
         )?
         .execute(params![
             row_id,
@@ -704,7 +711,8 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                      SET is_deleted = 1,
                          source_revision = MAX(source_revision, ?1),
                          updated_at = ?2
-                     WHERE ecosystem = ?3 AND metric_type = ?4 AND origin_record_id = ?5",
+                     WHERE ecosystem = ?3 AND metric_type = ?4 AND origin_record_id = ?5
+                       AND (is_deleted = 0 OR source_revision < ?1)",
                     params![effective_rev, now, ecosystem, metric, origin],
                 )?;
             } else {
@@ -736,7 +744,8 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                          SET is_deleted = 1,
                              source_revision = MAX(source_revision, ?1),
                              updated_at = ?2
-                         WHERE ecosystem = ?3 AND metric_type = ?4 AND value_kind = ?5 AND origin_record_id = ?6",
+                         WHERE ecosystem = ?3 AND metric_type = ?4 AND value_kind = ?5 AND origin_record_id = ?6
+                       AND (is_deleted = 0 OR source_revision < ?1)",
                         params![effective_rev, now, ecosystem, metric, value_kind, origin],
                     )?;
                 }
@@ -818,7 +827,15 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                 metadata_json = excluded.metadata_json,
                 source_revision = excluded.source_revision,
                 is_deleted = 0,
-                updated_at = excluded.updated_at")?.execute(params![
+                updated_at = excluded.updated_at
+             WHERE (device_id, device_kind, originating_app, value, secondary_value, unit,
+                    recorded_date, recorded_at_ms, end_at_ms, zone_offset_sec, tz_name,
+                    recording_method, metadata_json, source_revision)
+                IS NOT (excluded.device_id, excluded.device_kind, excluded.originating_app,
+                        excluded.value, excluded.secondary_value, excluded.unit,
+                        excluded.recorded_date, excluded.recorded_at_ms, excluded.end_at_ms,
+                        excluded.zone_offset_sec, excluded.tz_name, excluded.recording_method,
+                        excluded.metadata_json, excluded.source_revision)")?.execute(params![
                 row_id,
                 ecosystem,
                 origin,
@@ -894,7 +911,8 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                      SET is_deleted = 1,
                          source_revision = MAX(source_revision, ?1),
                          updated_at = ?2
-                     WHERE ecosystem = ?3 AND metric_type = ?4 AND origin_record_id = ?5",
+                     WHERE ecosystem = ?3 AND metric_type = ?4 AND origin_record_id = ?5
+                       AND (is_deleted = 0 OR source_revision < ?1)",
                     params![effective_rev, now, ecosystem, metric, origin],
                 )?;
             } else {
@@ -926,7 +944,8 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                          SET is_deleted = 1,
                              source_revision = MAX(source_revision, ?1),
                              updated_at = ?2
-                         WHERE ecosystem = ?3 AND metric_type = ?4 AND value_kind = ?5 AND origin_record_id = ?6",
+                         WHERE ecosystem = ?3 AND metric_type = ?4 AND value_kind = ?5 AND origin_record_id = ?6
+                       AND (is_deleted = 0 OR source_revision < ?1)",
                         params![effective_rev, now, ecosystem, metric, value_kind, origin],
                     )?;
                 }
@@ -1007,7 +1026,15 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                 metadata_json = excluded.metadata_json,
                 source_revision = excluded.source_revision,
                 is_deleted = 0,
-                updated_at = excluded.updated_at")?.execute(params![
+                updated_at = excluded.updated_at
+             WHERE (device_id, device_kind, originating_app, value, secondary_value, unit,
+                    recorded_date, recorded_at_ms, zone_offset_sec, tz_name, recording_method,
+                    metadata_json, source_revision)
+                IS NOT (excluded.device_id, excluded.device_kind, excluded.originating_app,
+                        excluded.value, excluded.secondary_value, excluded.unit,
+                        excluded.recorded_date, excluded.recorded_at_ms, excluded.zone_offset_sec,
+                        excluded.tz_name, excluded.recording_method, excluded.metadata_json,
+                        excluded.source_revision)")?.execute(params![
                 row_id,
                 ecosystem,
                 origin,
@@ -1071,7 +1098,8 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                      SET is_deleted = 1,
                          source_revision = MAX(source_revision, ?1),
                          updated_at = ?2
-                     WHERE ecosystem = ?3 AND origin_record_id = ?4",
+                     WHERE ecosystem = ?3 AND origin_record_id = ?4
+                       AND (is_deleted = 0 OR source_revision < ?1)",
                     params![effective_rev, now, ecosystem, origin],
                 )?;
             }
@@ -1148,7 +1176,16 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                 metadata_json = excluded.metadata_json,
                 source_revision = excluded.source_revision,
                 is_deleted = 0,
-                updated_at = excluded.updated_at")?.execute(params![
+                updated_at = excluded.updated_at
+             WHERE (device_id, device_tier, device_kind, originating_app, metric_type, start_time,
+                    end_time, start_zone_offset_sec, end_zone_offset_sec, tz_name, int_value,
+                    real_value, unit, recording_method, metadata_json, source_revision)
+                IS NOT (excluded.device_id, excluded.device_tier, excluded.device_kind,
+                        excluded.originating_app, excluded.metric_type, excluded.start_time,
+                        excluded.end_time, excluded.start_zone_offset_sec,
+                        excluded.end_zone_offset_sec, excluded.tz_name, excluded.int_value,
+                        excluded.real_value, excluded.unit, excluded.recording_method,
+                        excluded.metadata_json, excluded.source_revision)")?.execute(params![
                 row_id,
                 ecosystem,
                 origin,

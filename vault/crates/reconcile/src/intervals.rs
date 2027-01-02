@@ -174,20 +174,15 @@ pub fn reconcile_passive_intervals(
     let mut seg_contribs: Vec<Vec<SegmentContribution>> = vec![Vec::new(); seg_count];
 
     for (obs_idx, obs) in filtered.iter().enumerate() {
-        let mut spanned = Vec::new();
-        let mut weights = Vec::new();
-        for s in 0..seg_count {
-            let a = boundaries[s];
-            let b = boundaries[s + 1];
-            if a >= obs.start_sec && b <= obs.end_sec {
-                spanned.push(s);
-                weights.push(b - a);
-            }
-        }
-        if spanned.is_empty() {
-            continue;
-        }
-        let is_split = spanned.len() > 1;
+        // Both endpoints are cuts. Visit only this observation's segments,
+        // even when a real correction requires reconciling a long history.
+        let first = boundaries.partition_point(|&cut| cut < obs.start_sec);
+        let last = boundaries.partition_point(|&cut| cut < obs.end_sec);
+        let weights: Vec<_> = boundaries[first..=last]
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .collect();
+        let is_split = weights.len() > 1;
         let total_w: i64 = weights.iter().sum();
 
         let int_allocs = if is_intensive {
@@ -196,7 +191,7 @@ pub fn reconcile_passive_intervals(
             obs.int_value
                 .map(|tot| allocate_integer_largest_remainder(tot, &weights))
         };
-        for (k, &seg_idx) in spanned.iter().enumerate() {
+        for (k, seg_idx) in (first..last).enumerate() {
             // Normalize intensive BPM into a single real_value representation so mixed int/real
             // observations never corrupt averages with a shared denominator.
             let (iv, rv) = if is_intensive {

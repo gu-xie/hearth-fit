@@ -1,5 +1,6 @@
 package app.hearthfit.android.ui.settings
 
+import app.hearthfit.android.ui.health.LocalSources
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -998,7 +999,8 @@ fun HealthButton(
     val healthState by store.health.state.collectAsState()
 
     val diagnostics = healthState.diagnostics
-    val subtitle = when {
+    val sources = LocalSources.current
+    val subtitle = sources ?: when {
         store.health.availability == HealthConnectAvailability.UpdateRequired -> "Update required"
         store.health.availability == HealthConnectAvailability.NotInstalled -> "Not installed"
         store.health.availability == HealthConnectAvailability.Error -> "Read error"
@@ -1042,7 +1044,7 @@ fun HealthButton(
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = if (showOptions) "Options" else "Health Connect",
+                text = if (showOptions) "Options" else if (sources != null) "Sources" else "Health Connect",
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = Brand.accent,
             )
@@ -1078,7 +1080,7 @@ fun HealthButton(
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Text(
-                        text = "Health Connect",
+                        text = if (sources != null) "Sources" else "Health Connect",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = Brand.text,
                     )

@@ -86,6 +86,8 @@ pub struct AppState {
     uploads_since_start: Arc<AtomicUsize>,
     pub(crate) indexing: Arc<AtomicBool>,
     pub db: Arc<Mutex<Database>>,
+    pub(crate) replication_db: Arc<Mutex<Database>>,
+    pub(crate) cursor_key: crate::replication::CursorKey,
     pub(crate) auth_db: Arc<Mutex<Database>>,
     pub(crate) status_db: Arc<Mutex<Database>>,
     pub(crate) phone_reports: Arc<Reports>,
@@ -226,6 +228,7 @@ impl AppState {
             }
         };
         let auth_db = reader()?;
+        let replication_db = reader()?;
         let status_db = reader()?;
         let phone_reports = Reports::new(reader()?);
         // A long feed or sleep read must not occupy the Trends reader.
@@ -286,6 +289,8 @@ impl AppState {
             uploads_since_start: Arc::new(AtomicUsize::new(0)),
             indexing: Arc::new(AtomicBool::new(false)),
             db: db_arc,
+            replication_db,
+            cursor_key: crate::replication::CursorKey::new(master_key, &e2ee),
             auth_db,
             status_db,
             phone_reports,

@@ -1,5 +1,7 @@
 package app.hearthfit.android.ui.muscles
 
+import app.hearthfit.android.ui.health.LocalReplica
+import app.hearthfit.android.ui.health.trainingLog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -702,9 +704,10 @@ fun EnlargedRecoveryMapSheet(
         }
     }
 
-    val levels = remember(rev, healthState, clock) {
+    val replica = LocalReplica.current
+    val levels = remember(rev, replica, healthState, clock) {
         val now = maxOf(clock, Instant.now())
-        store.log.recovery(now, store.recoveryActivities)
+        replica?.trainingLog(store.log)?.recovery(now, emptyList()) ?: store.log.recovery(now, store.recoveryActivities)
     }
 
     BackHandler(onBack = onDismiss)
