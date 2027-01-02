@@ -53,14 +53,47 @@ struct UiWindow {
 struct MenuSnapshot {
     menu: Menu,
     tooltip: String,
+    offline: bool,
 }
 
-fn load_tray_icon() -> Result<Icon> {
-    let img = image::load_from_memory_with_format(TRAY_TEMPLATE_PNG, image::ImageFormat::Png)
+fn load_tray_icon(offline: bool) -> Result<Icon> {
+    let mut img = image::load_from_memory_with_format(TRAY_TEMPLATE_PNG, image::ImageFormat::Png)
         .context("decoding tray template icon")?
         .into_rgba8();
     let (w, h) = img.dimensions();
+    if offline {
+        // A diagonal cut with a transparent border stays legible as a macOS template.
+        for (x, y, pixel) in img.enumerate_pixels_mut() {
+            if x >= 5 && x < w - 5 && y >= 5 && y < h - 5 {
+                match x.abs_diff(y) {
+                    0..=2 => *pixel = image::Rgba([0, 0, 0, 255]),
+                    3..=5 => pixel[3] = 0,
+                    _ => {}
+                }
+            }
+        }
+    }
     Icon::from_rgba(img.into_raw(), w, h).context("building tray icon")
+}
+
+// Subscribe before the initial snapshot so an early heartbeat cannot be lost.
+fn watch_account(
+    state: &AppState,
+    refresh: impl Fn() -> bool + Send + 'static,
+) -> impl std::future::Future<Output = ()> + Send + 'static {
+    let mut config = state.account.subscribe_tunnel_signal();
+    let mut status = state.account.subscribe_connection_status();
+    async move {
+        loop {
+            let changed = tokio::select! {
+                result = config.changed() => result,
+                result = status.changed() => result,
+            };
+            if changed.is_err() || !refresh() {
+                break;
+            }
+        }
+    }
 }
 
 fn copy_to_clipboard(value: &str) -> Result<()> {
@@ -118,7 +151,8 @@ fn build_menu_snapshot(state: &AppState, port: u16, updates: &update::Status) ->
     let _ = menu.append(&MenuItem::new(status_label, false, None));
     let _ = menu.append(&PredefinedMenuItem::separator());
 
-    let tooltip = "Hearth Fit Vault".to_string();
+    let mut tooltip = "Hearth Fit Vault".to_string();
+    let mut offline = false;
 
     if let Ok(acct) = state.account.status() {
         match acct.phase {
@@ -151,6 +185,8 @@ fn build_menu_snapshot(state: &AppState, port: u16, updates: &update::Status) ->
                 ));
             }
             AccountLinkPhase::Active => {
+                offline = acct.control_plane_connection != "connected";
+                tooltip = format!("Hearth Fit Vault · {}", acct.control_plane_connection);
                 if let Some(linked) = acct.linked_account {
                     let _ = menu.append(&MenuItem::new(
                         format!(
@@ -260,6 +296,7 @@ fn build_menu_snapshot(state: &AppState, port: u16, updates: &update::Status) ->
     MenuSnapshot {
         menu,
         tooltip,
+        offline,
     }
 }
 
@@ -372,12 +409,9 @@ pub fn run_gui(
     // The local sign-in callback and menu changes both update the tray.
     {
         let proxy = event_loop.create_proxy();
-        let mut changed = state.account.subscribe_tunnel_signal();
-        rt.spawn(async move {
-            while changed.changed().await.is_ok() {
-                let _ = proxy.send_event(GuiEvent::RefreshMenu);
-            }
-        });
+        rt.spawn(watch_account(&state, move || {
+            proxy.send_event(GuiEvent::RefreshMenu).is_ok()
+        }));
     }
     {
         let refresh_proxy = event_loop.create_proxy();
@@ -423,6 +457,7 @@ pub fn run_gui(
             }
         }
     });
+    let login_refresh = event_loop.create_proxy();
     let mut snapshot = build_menu_snapshot(&state, port, &updater.status.borrow());
 
     let open_window = move |target: &EventLoopWindowTarget<GuiEvent>,
@@ -478,7 +513,7 @@ pub fn run_gui(
                 if first_run {
                     open_window(target, &mut ui_window, false);
                 }
-                if let Ok(icon) = load_tray_icon().and_then(|ic| {
+                if let Ok(icon) = load_tray_icon(snapshot.offline).and_then(|ic| {
                     TrayIconBuilder::new()
                         .with_menu(Box::new(snapshot.menu.clone()))
                         .with_tooltip(&snapshot.tooltip)
@@ -500,8 +535,14 @@ pub fn run_gui(
                 target.set_activation_policy_at_runtime(ActivationPolicy::Accessory);
             }
             Event::UserEvent(GuiEvent::RefreshMenu) => {
+                let was_offline = snapshot.offline;
                 snapshot = build_menu_snapshot(&state, port, &updater.status.borrow());
                 if let Some(ref tray) = tray_icon {
+                    if was_offline != snapshot.offline {
+                        if let Ok(icon) = load_tray_icon(snapshot.offline) {
+                            let _ = tray.set_icon_with_as_template(Some(icon), true);
+                        }
+                    }
                     tray.set_menu(Some(Box::new(snapshot.menu.clone())));
                     let _ = tray.set_tooltip(Some(&snapshot.tooltip));
                 }
@@ -530,10 +571,7 @@ pub fn run_gui(
                 } else if id == ID_LOGIN {
                     let next = !is_launch_at_login_enabled();
                     let _ = set_launch_at_login(next);
-                    snapshot = build_menu_snapshot(&state, port, &updater.status.borrow());
-                    if let Some(ref tray) = tray_icon {
-                        tray.set_menu(Some(Box::new(snapshot.menu.clone())));
-                    }
+                    let _ = login_refresh.send_event(GuiEvent::RefreshMenu);
                 } else if id == "install_update" {
                     updater.install();
                 } else if id == "check_updates" {
@@ -551,4 +589,24 @@ pub fn run_gui(
             _ => {}
         }
     });
+}
+
+#[tokio::test(start_paused = true)]
+async fn tray_refreshes_after_heartbeat_loss_and_reconnect() {
+    use pulsebridge_core::db::MasterKey;
+    use tokio::time::{timeout, Duration};
+    let key = MasterKey::from_bytes([16; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(watch_account(&state, move || tx.send(()).is_ok()));
+    for status in ["connected", "reconnecting", "connected", "disconnected"] {
+        state.account.set_connection_status(status);
+        timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .expect("tray did not refresh on account transition")
+            .unwrap();
+        assert_eq!(state.account.status().unwrap().control_plane_connection, status);
+    }
+    task.abort();
 }
