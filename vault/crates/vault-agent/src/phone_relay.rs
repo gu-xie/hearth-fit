@@ -299,3 +299,6 @@ mod tests {
         assert!(response.body_base64.is_empty() && response.headers.is_empty());
     }
 }
+
+#[cfg(test)]
+mod benchmark;

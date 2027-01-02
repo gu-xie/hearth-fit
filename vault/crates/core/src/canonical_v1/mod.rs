@@ -70,6 +70,10 @@ pub(crate) fn install(tx: &Transaction<'_>) -> Result<()> {
         ("canonical_triage_conflicts", "workouts", "''", "''"),
         ("policy_versions", "all", "''", "''"),
         ("training_preferences", "preferences", "''", "''"),
+        // A training commit can change only a gym unit, routine or tombstone.
+        // Mark the transaction once even if no projected row depends on it.
+        // The training counter is a signal, never the v1 high water.
+        ("vault_revision_state", "revision", "''", "''"),
         ("training_day_plan_overrides", "revision", "''", "''"),
         ("health_sample_tombstones", "revision", "''", "''"),
         ("tombstones", "revision", "''", "''"),
