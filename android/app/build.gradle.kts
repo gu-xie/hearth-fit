@@ -27,6 +27,10 @@ val debugGeminiEndpointProp = (project.findProperty("hearth.debugGeminiEndpoint"
 android {
     namespace = "app.hearthfit.android"
     compileSdk = 35
+    ndkVersion = "27.0.12077973"
+    externalNativeBuild {
+        ndkBuild { path = file("src/main/jni/Android.mk") }
+    }
 
     defaultConfig {
         applicationId = "app.hearthfit.android"
@@ -187,4 +191,12 @@ dependencies {
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+// The synthetic loopback vault must observe a fresh upload in this test invocation.
+tasks.withType<Test>().configureEach {
+    if (System.getenv("HEARTH_QA_PORT") != null) {
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf("uses a process-local test vault") { true }
+    }
 }

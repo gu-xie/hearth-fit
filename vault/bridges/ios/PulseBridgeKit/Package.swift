@@ -8,9 +8,10 @@ let package = Package(
         .macOS(.v14),
     ],
     products: [
-        .library(name: "PulseBridgeKit", targets: ["PulseBridgeKit"]),
+        .library(name: "PulseBridgeKit", targets: ["PulseBridgeKit", "CanonicalWire"]),
     ],
     targets: [
+        .target(name: "CanonicalWire"),
         .target(
             name: "PulseBridgeKit",
             linkerSettings: [

@@ -168,6 +168,7 @@ fun JournalView(
     startButton: @Composable () -> Unit = {},
     onOpenToday: () -> Unit,
 ) {
+    var query by remember { mutableStateOf("") }
     var period by remember { mutableStateOf(TrainingJourney.Period.all) }
     val history = LocalHistory.current
     val db = history?.replica
@@ -175,11 +176,11 @@ fun JournalView(
         // Keep the period selector, totals and rows on the same completed read.
         // A pending query is never evidence that the journal is empty.
         var result by remember { mutableStateOf<Pair<TrainingJourney.Period, ReplicaView>?>(null) }
-        LaunchedEffect(period, history?.publication) {
+        LaunchedEffect(period, history?.publication, query) {
             if (db != null) {
                 val requested = period
                 result = withContext(Dispatchers.IO) {
-                    requested to db.screen(ReplicaScreen.journal(requested)).also { it.workouts }
+                    requested to db.journal(requested, query)
                 }
             }
         }
@@ -191,14 +192,16 @@ fun JournalView(
             }
         } else {
             CompositionLocalProvider(LocalReplica provides result?.second) {
-                JournalContent(onOpenToday, startButton, result?.first ?: period) { period = it }
+                JournalContent(onOpenToday, startButton, result?.first ?: period, query, { query = it }) { period = it }
             }
         }
     }
 }
 
+private val LocalJournalFocus = androidx.compose.runtime.compositionLocalOf<ReplicaWorkout?> { null }
+
 @Composable
-private fun JournalContent(onOpenToday: () -> Unit, startButton: @Composable () -> Unit, period: TrainingJourney.Period, select: (TrainingJourney.Period) -> Unit) {
+private fun JournalContent(onOpenToday: () -> Unit, startButton: @Composable () -> Unit, period: TrainingJourney.Period, query: String, updateQuery: (String) -> Unit, select: (TrainingJourney.Period) -> Unit) {
     val replica = LocalReplica.current
     val app = LocalContext.current.applicationContext as? app.hearthfit.android.HearthFitApplication
     val store = LocalWorkoutStore.current
@@ -212,7 +215,6 @@ private fun JournalContent(onOpenToday: () -> Unit, startButton: @Composable () 
     var narrowSheetOpen by remember { mutableStateOf(false) }
     var editorState by remember { mutableStateOf<JournalEditorState?>(null) }
     var searching by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
     var displayedMonth by remember(replica?.date) { mutableStateOf(replica?.date ?: LocalDate.now()) }
     var selectedDay by remember { mutableStateOf<LocalDate?>(null) }
     var isRefreshing by remember { mutableStateOf(false) }
@@ -222,12 +224,12 @@ private fun JournalContent(onOpenToday: () -> Unit, startButton: @Composable () 
     val weekFields = WeekFields.of(locale)
 
     val hasHistory = if (replica == null) store.log.history.isNotEmpty() || healthState.workouts.isNotEmpty()
-        else replica.workouts.isNotEmpty() || period != TrainingJourney.Period.all
+        else replica.journal?.isNotEmpty() == true || period != TrainingJourney.Period.all || query.isNotBlank()
 
     LaunchedEffect(hasHistory) {
         if (!hasHistory) {
             searching = false
-            query = ""
+            updateQuery("")
             selectedDay = null
             selectedEntry = null
             narrowSheetOpen = false
@@ -240,7 +242,7 @@ private fun JournalContent(onOpenToday: () -> Unit, startButton: @Composable () 
     }
 
     val journey = remember(replica, rev, healthState.workouts, period, query, zone, weekFields) {
-        replica?.journey(period, query, weekFields) ?: TrainingJourney(
+        replica?.journal?.journey(period, replica.date, weekFields) ?: TrainingJourney(
             sessions = store.log.history,
             imports = healthState.workouts,
             period = period,
@@ -252,12 +254,14 @@ private fun JournalContent(onOpenToday: () -> Unit, startButton: @Composable () 
 
     val filteredEntries = remember(journey.entries, selectedDay, zone) {
         val day = selectedDay ?: return@remember journey.entries
-        journey.entries.filter { it.start.atZone(zone).toLocalDate() == day }
+        (journey.entries as? JournalSections)?.day(day)
+            ?: journey.entries.filter { it.start.atZone(zone).toLocalDate() == day }
     }
 
-    val activeSelection = remember(selectedEntry, filteredEntries) {
-        resolvedSelection(selectedEntry, filteredEntries)
-    }
+    val ranked = filteredEntries as? JournalSections
+    var focus by remember(ranked) { mutableStateOf<ReplicaWorkout?>(null) }
+    val activeSelection = if (ranked != null) focus?.let { JournalSelection.Imported(it.uuid) }
+        else remember(selectedEntry, filteredEntries) { resolvedSelection(selectedEntry, filteredEntries) }
 
     fun triggerRefresh() {
         if (replica != null) {
@@ -275,6 +279,7 @@ private fun JournalContent(onOpenToday: () -> Unit, startButton: @Composable () 
         }
     }
 
+    CompositionLocalProvider(LocalJournalFocus provides focus) {
     Box(modifier = Modifier.fillMaxSize()) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWide = maxWidth >= 720.dp && fontScale <= 1.3f
@@ -293,9 +298,9 @@ private fun JournalContent(onOpenToday: () -> Unit, startButton: @Composable () 
             val header: @Composable () -> Unit = {
                 JournalHeaderRow(hasHistory, searching) {
                     searching = !searching
-                    query = ""
+                    updateQuery("")
                 }
-                if (searching) JournalSearchField(query) { query = it } else HealthButton()
+                if (searching) JournalSearchField(query, updateQuery) else HealthButton()
             }
             val list: @Composable () -> Unit = {
                 // All entries and totals are ready together. Only compose and
@@ -330,7 +335,25 @@ private fun JournalContent(onOpenToday: () -> Unit, startButton: @Composable () 
                             }
                         }
                     }
-                    itemsIndexed(filteredEntries, key = { _, entry -> entry.id }) { index, entry ->
+                    if (ranked != null) {
+                        items(ranked.size) { index ->
+                            key(ranked, index) {
+                                var row by remember { mutableStateOf<Pair<ReplicaWorkout, JournalWorkout?>?>(null) }
+                                LaunchedEffect(Unit) {
+                                    row = withContext(Dispatchers.IO) { ranked.pair(index) }
+                                    if (index == 0 && focus == null) focus = row?.first
+                                }
+                                val pair = row
+                                if (pair == null) Spacer(Modifier.height(72.dp))
+                                else JournalRow(pair.first.entry(), index, pair.second, emptyMap(),
+                                    activeSelection, isWide, zone, locale) { selection ->
+                                    focus = pair.first
+                                    selectedEntry = selection
+                                    if (!isWide) narrowSheetOpen = true
+                                }
+                            }
+                        }
+                    } else itemsIndexed(filteredEntries, key = { _, entry -> entry.id }) { index, entry ->
                         JournalRow(
                             entry, index, filteredEntries.getOrNull(index - 1), journey.linked,
                             activeSelection, isWide, zone, locale,
@@ -382,7 +405,7 @@ private fun JournalContent(onOpenToday: () -> Unit, startButton: @Composable () 
         }
     }
 
-    val openTarget = if (narrowSheetOpen) selectedEntry else null
+    val openTarget = if (narrowSheetOpen) activeSelection else null
     if (openTarget == null && editorState == null) startButton()
     if (openTarget != null) {
         JournalDetailSheet(
@@ -428,6 +451,7 @@ private fun JournalContent(onOpenToday: () -> Unit, startButton: @Composable () 
             )
         }
         null -> Unit
+    }
     }
     }
 }
@@ -627,14 +651,17 @@ private fun HistoryCalendarCard(
     onMonthChange: (LocalDate) -> Unit,
     onSelectDay: (LocalDate?) -> Unit,
 ) {
-    val periodSessions = remember(entries) {
-        entries.mapNotNull { (it as? JournalWorkout.Local)?.session }
-    }
-    val periodImports = remember(entries) {
-        entries.mapNotNull { (it as? JournalWorkout.Imported)?.workout }
-    }
-    val grid = remember(month, periodSessions, periodImports, zone, weekFields) {
-        TrainingCalendar.monthGrid(month, periodSessions, periodImports, zone, weekFields)
+    val grid = remember(month, entries, zone, weekFields) {
+        if (entries is JournalSections) {
+            val dates = entries.sections.associateBy { it.day }
+            TrainingCalendar.monthGrid(month, emptyList(), emptyList(), zone, weekFields).map {
+                it.copy(importedWorkouts = dates[it.id]?.size ?: 0)
+            }
+        } else {
+            TrainingCalendar.monthGrid(month,
+                entries.mapNotNull { (it as? JournalWorkout.Local)?.session },
+                entries.mapNotNull { (it as? JournalWorkout.Imported)?.workout }, zone, weekFields)
+        }
     }
     val weekdaySymbols = remember(weekFields, locale) {
         val first = weekFields.firstDayOfWeek
@@ -1417,7 +1444,7 @@ private fun WideDetailPane(
             }
         }
         is JournalSelection.Imported -> {
-            val workout = LocalReplica.current?.workouts?.find { it.uuid == active.id }?.asHealthWorkout()
+            val workout = LocalJournalFocus.current?.takeIf { it.uuid == active.id }?.asHealthWorkout()
                 ?: healthState.workouts.firstOrNull { it.id == active.id }
             if (workout != null) {
                 HealthWorkoutDetailContent(
@@ -1476,7 +1503,7 @@ private fun JournalDetailSheet(
         store.log.history.firstOrNull { it.id == sel.id }
     }
     val importedWorkout = (target as? JournalSelection.Imported)?.let { sel ->
-        LocalReplica.current?.workouts?.find { it.uuid == sel.id }?.asHealthWorkout()
+        LocalJournalFocus.current?.takeIf { it.uuid == sel.id }?.asHealthWorkout()
             ?: healthState.workouts.firstOrNull { it.id == sel.id }
     }
 
@@ -1856,7 +1883,7 @@ private fun HealthWorkoutDetailContent(
             }
         }
 
-        val item = LocalReplica.current?.workouts?.find { it.uuid == workout.id }
+        val item = LocalJournalFocus.current?.takeIf { it.uuid == workout.id }
         if (item != null) {
             ReplicaFacts(item)
             return@Column

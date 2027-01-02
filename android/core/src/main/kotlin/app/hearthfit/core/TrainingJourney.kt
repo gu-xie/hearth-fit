@@ -87,7 +87,69 @@ data class TrainingJourney(
             get() = local + imported
     }
 
+    data class Section(val day: LocalDate, val size: Int, val activeMs: Long, val sets: Int, val locals: Int)
+
     companion object {
+        private fun buckets(period: Period, today: LocalDate, oldestDay: LocalDate,
+                            weekFields: WeekFields, canonical: Boolean): Pair<BucketUnit, MutableList<Bucket>> {
+            val component: BucketUnit
+            val length: Int
+            when (period) {
+                Period.month -> {
+                    component = BucketUnit.day
+                    length = 30
+                }
+                Period.year -> {
+                    component = BucketUnit.month
+                    length = if (canonical && today.minusYears(1).plusDays(1).dayOfMonth != 1) 13 else 12
+                }
+                Period.all -> {
+                    val monthStart = oldestDay.withDayOfMonth(1)
+                    val months = ChronoUnit.MONTHS.between(monthStart, today).toInt()
+                    val daySpan = ChronoUnit.DAYS.between(oldestDay, today).toInt()
+                    component = when {
+                        daySpan < 21 -> BucketUnit.day
+                        months < 4 -> BucketUnit.weekOfYear
+                        months >= 24 -> BucketUnit.year
+                        else -> BucketUnit.month
+                    }
+                    val firstDate = bucketStart(oldestDay, component, weekFields)
+                    val count = bucketDiff(firstDate, today, component)
+                    length = min(100, max(if (component == BucketUnit.day) 14 else 6, count + 1))
+                }
+            }
+
+            val end = bucketStart(today, component, weekFields)
+            val bins = ((length - 1) downTo 0)
+                .map { offset -> Bucket(id = bucketAdd(end, component, -offset.toLong())) }
+                .toMutableList()
+            return component to bins
+        }
+
+        /** The same chart and totals for a ranked list, without reading all workout payloads. */
+        fun ranked(entries: List<JournalWorkout>, sections: List<Section>, period: Period,
+                   today: LocalDate, weekFields: WeekFields): TrainingJourney {
+            val (unit, bins) = buckets(period, today, sections.lastOrNull()?.day ?: today, weekFields, true)
+            val first = bins.first().id
+            var local = 0
+            var sets = 0
+            var duration = 0L
+            for (section in sections) {
+                local += section.locals
+                sets += section.sets
+                duration += section.activeMs
+                val bucket = bucketStart(section.day, unit, weekFields)
+                val i = bucketDiff(first, bucket, unit)
+                if (i in bins.indices) {
+                    val previous = bins[i]
+                    bins[i] = previous.copy(local = previous.local + section.locals,
+                        imported = previous.imported + section.size - section.locals)
+                }
+            }
+            return TrainingJourney(emptyMap(), entries, bins, unit, duration / 1000.0, sets,
+                sections.size, local, entries.size - local)
+        }
+
         private fun bucketStart(date: LocalDate, unit: BucketUnit, weekFields: WeekFields): LocalDate = when (unit) {
             BucketUnit.day -> date
             BucketUnit.weekOfYear -> startOfWeek(date, weekFields)
@@ -134,38 +196,8 @@ data class TrainingJourney(
                 .sortedByDescending { it.start }
 
             val today = at.atZone(zone).toLocalDate()
-            val component: BucketUnit
-            val length: Int
-            when (period) {
-                Period.month -> {
-                    component = BucketUnit.day
-                    length = 30
-                }
-                Period.year -> {
-                    component = BucketUnit.month
-                    length = if (canonical && today.minusYears(1).plusDays(1).dayOfMonth != 1) 13 else 12
-                }
-                Period.all -> {
-                    val oldestDay = (all.lastOrNull()?.start ?: at).atZone(zone).toLocalDate()
-                    val monthStart = oldestDay.withDayOfMonth(1)
-                    val months = ChronoUnit.MONTHS.between(monthStart, today).toInt()
-                    val daySpan = ChronoUnit.DAYS.between(oldestDay, today).toInt()
-                    component = when {
-                        daySpan < 21 -> BucketUnit.day
-                        months < 4 -> BucketUnit.weekOfYear
-                        months >= 24 -> BucketUnit.year
-                        else -> BucketUnit.month
-                    }
-                    val firstDate = bucketStart(oldestDay, component, weekFields)
-                    val count = bucketDiff(firstDate, today, component)
-                    length = min(100, max(if (component == BucketUnit.day) 14 else 6, count + 1))
-                }
-            }
-
-            val end = bucketStart(today, component, weekFields)
-            val bins = ((length - 1) downTo 0)
-                .map { offset -> Bucket(id = bucketAdd(end, component, -offset.toLong())) }
-                .toMutableList()
+            val oldest = (all.lastOrNull()?.start ?: at).atZone(zone).toLocalDate()
+            val (component, bins) = buckets(period, today, oldest, weekFields, canonical)
             val first = bins.firstOrNull()?.id ?: today
             val firstInstant = first.atStartOfDay(zone).toInstant()
             val entries = if (canonical || period == Period.all) all else all.filter { !it.start.isBefore(firstInstant) }

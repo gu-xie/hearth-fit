@@ -29,6 +29,7 @@ internal class ReplicaView(
     val rows: List<ReplicaItem>,
     val pending: List<ReplicaWorkout>,
     val totals: JournalTotals? = null,
+    val journal: JournalSections? = null,
 ) {
     val workouts by lazy {
         (rows.filter { it.kind == "workout" }.map { ReplicaWorkout(it.id, Json.decodeFromString(it.data)) } +
@@ -60,6 +61,8 @@ internal fun CanonicalReplica.screen(
     screen: ReplicaScreen,
     through: LocalDate? = null,
     fallbackDate: LocalDate = LocalDate.now(),
+    partition: LocalDate? = null,
+    singletons: Boolean = false,
 ): ReplicaView = transaction {
     val zone = position().zone?.let(ZoneId::of) ?: ZoneId.systemDefault()
     val date = through ?: db.query("SELECT day FROM records WHERE kind='today' AND id='today'").use {
@@ -72,7 +75,7 @@ internal fun CanonicalReplica.screen(
         else -> null
     }
     val journal = screen in listOf(ReplicaScreen.Journal30, ReplicaScreen.Journal12, ReplicaScreen.JournalAll)
-    val where = when (screen) {
+    val selection = when (screen) {
         ReplicaScreen.Snapshot -> "1"
         ReplicaScreen.Today -> "kind IN ('today','sources')"
         ReplicaScreen.Week -> "kind IN ('workout','day') AND day BETWEEN ? AND ?"
@@ -81,15 +84,22 @@ internal fun CanonicalReplica.screen(
         ReplicaScreen.JournalAll -> "kind='workout' AND day<=?"
         else -> "kind='workout' AND day BETWEEN ? AND ?"
     }
-    val args = when {
+    require(!singletons || partition == null)
+    val where = when {
+        singletons -> "($selection) AND day IS NULL"
+        partition != null -> "($selection) AND day=?"
+        else -> selection
+    }
+    val bounds = when {
         start != null -> arrayOf(start.toString(), date.toString())
         journal -> arrayOf(date.toString())
         else -> emptyArray()
     }
+    val args = if (partition == null) bounds else bounds + partition.toString()
     // ORDER BY the primary key can otherwise turn a seven-day query into
     // a walk of every workout payload. Sort only the matching date range.
     val index = when {
-        start != null -> "INDEXED BY by_day"
+        start != null || partition != null || singletons -> "INDEXED BY by_day"
         screen == ReplicaScreen.Muscles -> "INDEXED BY by_sets"
         else -> ""
     }

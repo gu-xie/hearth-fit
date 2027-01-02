@@ -531,6 +531,9 @@ fn canonical_web_wire() -> Result<()> {
         ] {
             assert!(!wire.to_string().contains(private));
         }
+        if let Some(dir) = std::env::var_os("CANONICAL_QA_EXPORT") {
+            export_qa(&db, operation, now, std::path::Path::new(&dir))?;
+        }
         transfers[operation] = json!({"wire":wire,
             "inputs":cache.projection.as_ref().unwrap().canonical.as_ref().unwrap().inputs});
     }
@@ -645,5 +648,268 @@ fn canonical_sleep_keeps_published_night_and_adds_only_nonoverlapping_naps() -> 
     assert_eq!(report["sleep_night"]["asleep_ms"], 8 * hour);
     assert_eq!(report["sleep_naps"].as_array().unwrap().len(), 1);
     assert_eq!(report["sleep_naps"][0]["start_ms"], nap);
+    Ok(())
+}
+
+fn export_qa(db: &Database, name: &str, now: i64, directory: &std::path::Path) -> Result<()> {
+    let mut cache = Cache::new("synthetic".into())
+        .with_display_units(true)
+        .with_canonical(true);
+    let mut overview = cache.read(db, now, 0, Some(&Selector::Overview {}), None)?;
+    let revision = overview["vault_revision"].as_i64().unwrap();
+    let range = Range {
+        from: serde_json::from_value(overview["from"].clone())?,
+        through: serde_json::from_value(overview["through"].clone())?,
+        page: 0,
+    };
+    overview["days"] = json!([]);
+    overview["workouts"] = json!([]);
+    let mut wire = json!({"overview":overview});
+    for selector in [
+        Selector::Daily(range.clone()),
+        Selector::Workouts(range.clone()),
+        Selector::Strength(range.clone()),
+        Selector::Cardio(range.clone()),
+    ] {
+        let page = cache.read(db, now, 0, Some(&selector), None)?;
+        let key = page["kind"].as_str().unwrap().to_owned();
+        let mut next = page["next"].as_u64();
+        wire[&key] = page;
+        while let Some(index) = next {
+            let request = serde_json::from_value(
+                json!({"kind":key,"from":range.from,"through":range.through,"page":index}),
+            )?;
+            let more = cache.read(db, now, 0, Some(&request), None)?;
+            next = more["next"].as_u64();
+            wire[format!("{key}-{index}")] = more;
+        }
+    }
+    for w in wire["workouts"]["workouts"].as_array().unwrap().clone() {
+        let key = w["key"].as_str().unwrap().to_owned();
+        wire[&key] = cache.read(
+            db,
+            now,
+            0,
+            Some(&Selector::Workout { key: key.clone() }),
+            None,
+        )?;
+    }
+    let inputs = &cache
+        .projection
+        .as_ref()
+        .unwrap()
+        .canonical
+        .as_ref()
+        .unwrap()
+        .inputs;
+    let mut rows = Vec::new();
+    let mut stmt=db.conn().prepare("SELECT kind,id,revision,data_json FROM canonical_v1_records WHERE valid_to IS NULL AND data_json IS NOT NULL ORDER BY kind,id")?;
+    let mut cursor = stmt.query([])?;
+    while let Some(r) = cursor.next()? {
+        rows.push(json!({"kind":r.get::<_,String>(0)?,"id":r.get::<_,String>(1)?,"revision":r.get::<_,i64>(2)?,
+            "data":serde_json::from_str::<Value>(&r.get::<_,String>(3)?)?,"replaced_by":null}));
+    }
+    let zone = &wire["overview"]["canonical"]["reporting_time_zone"];
+    let date = &wire["overview"]["through"];
+    let page = json!({"version":1,"revision":revision,"records":rows,"reporting_time_zone":zone,"next_cursor":null,"changes_cursor":"synthetic"});
+    std::fs::write(
+        directory.join(format!("{name}.json")),
+        serde_json::to_vec(&json!([{"cursor":null,"response":page}]))?,
+    )?;
+    std::fs::write(
+        directory.join(format!("wire-{name}.json")),
+        serde_json::to_vec(&json!({"inputs":inputs,"wire":wire}))?,
+    )?;
+    std::fs::write(
+        directory.join(format!("vault-{name}.json")),
+        serde_json::to_vec(
+            &json!({"version":1,"revision":revision,"reporting_date":date,"reporting_time_zone":zone,"records":rows}),
+        )?,
+    )?;
+    Ok(())
+}
+
+#[test]
+fn new_year_release_projection() -> Result<()> {
+    use crate::canonical_triage::ingest_canonical_health_batch;
+    let mut db = Database::open_in_memory(&MasterKey::from_bytes([71; 32]))?;
+    db.conn().execute_batch(r#"INSERT INTO training_preferences VALUES('global','reporting_time_zone','"America/Chicago"','vault','fixture',1,'now')"#)?;
+    let mut apple = Vec::new();
+    let mut android = Vec::new();
+    let mut import = |eco: &str, body: Value| -> Result<()> {
+        ingest_canonical_health_batch(&mut db, eco, eco, &serde_json::from_value(body)?)?;
+        Ok(())
+    };
+    for day in ["2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01"] {
+        let end =
+            chrono::DateTime::parse_from_rfc3339(&format!("{day}T12:00:00Z"))?.timestamp_millis();
+        let mut night = json!({"origin_record_id":format!("night-{day}"),"source_revision":1,
+            "start_ms":end-28_800_000,"end_ms":end,"asleep_duration_ms":28_800_000,"stages":[
+            {"start_ms":end-28_800_000,"end_ms":end-21_600_000,"stage":"deep"},
+            {"start_ms":end-21_600_000,"end_ms":end,"stage":"core"}]});
+        import(
+            "android",
+            json!({"sleep_sessions":[night],
+            "hrv_samples":[{"origin_record_id":format!("hrv-{day}"),"method":"rmssd","recorded_date":day,"recorded_at_ms":end,"value_ms":48}],
+            "rhr_samples":[{"origin_record_id":format!("rhr-{day}"),"recorded_date":day,"recorded_at_ms":end,"bpm":58}]}),
+        )?;
+        android.push(night.clone());
+        night["start_ms"] = json!(end - 25_200_000);
+        night["asleep_duration_ms"] = json!(25_200_000);
+        night["stages"] = json!([]);
+        import("ios", json!({"sleep_sessions":[night]}))?;
+        apple.push(night);
+    }
+    let mut edits = apple[..2].to_vec();
+    edits[0]["source_revision"] = json!(2);
+    edits[0]["asleep_duration_ms"] = json!(24_600_000);
+    edits[1]["source_revision"] = json!(2);
+    edits[1]["is_deleted"] = json!(true);
+    for (eco, nights) in [("ios", edits), ("ios", apple), ("android", android)] {
+        import(eco, json!({"sleep_sessions":nights}))?;
+    }
+    for (eco, count) in [("ios", 750), ("android", 950)] {
+        import(
+            eco,
+            json!({"activity_samples":[{"origin_record_id":"steps","metric_type":"steps","int_value":count,
+            "start_time":"2027-01-01T14:00:00Z","end_time":"2027-01-01T15:00:00Z"}]}),
+        )?;
+    }
+    for (eco, id, date) in [
+        ("ios", "old", "2025-12-01"),
+        ("ios", "year", "2026-06-01"),
+        ("ios", "apple_health", "2026-12-30"),
+        ("android", "health_connect", "2026-12-29"),
+        ("ios", "shared", "2026-12-31"),
+        ("android", "shared", "2026-12-31"),
+    ] {
+        db.conn().execute("INSERT INTO raw_workouts(id,ecosystem,origin_record_id,device_id,raw_activity_type,canonical_subtype,title,start_time,end_time,elapsed_duration_sec,active_duration_sec,route_status,ingested_at)
+            VALUES(?1,?2,?3,?2,'running','running','Run',?4||'T16:00:00Z',?4||'T17:00:00Z',3600,3600,'none','now')",params![format!("{eco}-{id}"),eco,id,date])?;
+    }
+    db.conn().execute_batch(r#"
+        INSERT INTO training_workouts(id,status,gym_id,split,minutes,plan_json,started_at,finished_at,source_platform,source_device_id,origin_record_id,updated_at)
+        VALUES ('lift','completed','gym','Pull',60,'{"gym":{"unit":"kg"}}','2027-01-01T16:00:00Z','2027-01-01T17:00:00Z','ios','phone','lift','now');
+        INSERT INTO training_sets(id,workout_id,completed_index,exercise,load,reps,logged_at,source_platform,source_device_id,updated_at)
+        VALUES ('set','lift',0,'Row',30,8,'2027-01-01T16:10:00Z','ios','phone','now');
+        INSERT INTO raw_hr_samples(id,ecosystem,origin_record_id,device_id,sample_time,bpm,ingested_at)
+        VALUES ('a','android','hr','android','2027-01-01T16:15:00Z',110,'now'),('b','ios','hr','ios','2027-01-01T16:45:00Z',130,'now')"#)?;
+    let mut last = 0;
+    for (name, time) in [
+        ("new_year", "2027-01-02T05:59:59Z"),
+        ("midnight", "2027-01-02T06:00:00Z"),
+        ("stale", "2027-01-03T00:00:01Z"),
+    ] {
+        let now = chrono::DateTime::parse_from_rfc3339(time)?.timestamp_millis();
+        let rev = crate::canonical_v1::refresh(&mut db, now)?;
+        assert!(rev >= last && (name != "midnight" || rev > last));
+        last = rev;
+        let tmp = tempfile::tempdir()?;
+        let dir = std::env::var_os("CANONICAL_QA_EXPORT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| tmp.path().to_owned());
+        export_qa(&db, name, now, &dir)?;
+    }
+    Ok(())
+}
+
+// Partition only the synthetic test input, by complete reporting day.
+// Each row still runs through the production allowlist and detail selector.
+// The browser model rejoins these scoped keys with pre-redaction inputs.
+#[test]
+#[ignore = "requires the full synthetic volume export"]
+fn canonical_web_volume() -> Result<()> {
+    use std::io::{BufRead, BufReader, BufWriter, Write};
+    use std::process::{Command, Stdio};
+    let dir =
+        std::path::PathBuf::from(std::env::var_os("CANONICAL_WEB_VOLUME").context("evidence")?);
+    let mut reader = Command::new("gzip")
+        .arg("-dc")
+        .arg(dir.join("vault.jsonl.gz"))
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut lines = BufReader::new(reader.stdout.take().unwrap()).lines();
+    let header: Value = serde_json::from_str(&lines.next().context("header")??)?;
+    ensure!(
+        header["revision"] == 242
+            && header["reporting_time_zone"] == "UTC"
+            && header["reporting_date"] == "2027-01-01"
+            && header["role"] == "vault"
+    );
+    let output = std::fs::File::create_new(dir.join("web-wire.jsonl.gz"))?;
+    let mut writer = Command::new("gzip")
+        .arg("-1")
+        .stdin(Stdio::piped())
+        .stdout(output)
+        .spawn()?;
+    let mut out = BufWriter::new(writer.stdin.take().unwrap());
+    let db = Database::open_in_memory(&MasterKey::from_bytes([31; 32]))?;
+    db.conn().execute(
+        "UPDATE canonical_v1_meta SET reporting_time_zone='UTC',revision=242",
+        [],
+    )?;
+    let mut statement = db
+        .conn()
+        .prepare("SELECT value->>'$.kind',value->>'$.id',value->'$.data' FROM json_each(?)")?;
+    let mut partition = Vec::new();
+    let mut days = BTreeMap::new();
+    let mut singletons = Vec::new();
+    let mut date = String::new();
+    let mut count = 0;
+    let mut publish = |items: &mut Vec<Value>| -> Result<()> {
+        let input = serde_json::to_string(items)?;
+        let mut view = canonical::from_rows(&db, "synthetic", 242, statement.query([input])?)?;
+        let day = view.day(view.first);
+        let mut workouts = Vec::new();
+        for index in 0..view.entries.len() {
+            let key = view.entries[index].row["key"].as_str().unwrap().to_owned();
+            let mut detail = view.report(&db, &Selector::Workout { key })?;
+            ensure!(
+                detail["workout"] == view.entries[index].row
+                    && detail["sets"].as_array().unwrap().is_empty()
+            );
+            workouts.push(detail["workout"].take());
+        }
+        let history = view.canonical.as_ref().unwrap();
+        writeln!(
+            out,
+            "{}",
+            json!({"canonical":history.overview, "day":day,
+            "workouts":workouts, "inputs":history.inputs,"revision":view.revision})
+        )?;
+        items.clear();
+        Ok(())
+    };
+    for line in lines {
+        let mut item: Value = serde_json::from_str(&line?)?;
+        let row = item["record"].take();
+        count += 1;
+        match row["kind"].as_str() {
+            Some("day") => {
+                ensure!(days
+                    .insert(row["id"].as_str().unwrap().to_owned(), row.to_string())
+                    .is_none());
+            }
+            Some("today" | "sources") => singletons.push(row),
+            Some("workout") => {
+                let next = row["data"]["date"].as_str().unwrap();
+                if date != next {
+                    if !partition.is_empty() {
+                        publish(&mut partition)?;
+                    }
+                    date = next.to_owned();
+                    partition.extend(singletons.iter().cloned());
+                    partition.push(serde_json::from_str(
+                        &days.remove(next).context("missing reporting day")?,
+                    )?);
+                }
+                partition.push(row);
+            }
+            _ => anyhow::bail!("bad volume key"),
+        }
+    }
+    publish(&mut partition)?;
+    ensure!(count == 4_800_002 && days.is_empty() && reader.wait()?.success());
+    drop(out);
+    ensure!(writer.wait()?.success());
     Ok(())
 }

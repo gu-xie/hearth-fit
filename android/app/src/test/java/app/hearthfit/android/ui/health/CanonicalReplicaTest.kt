@@ -37,7 +37,7 @@ class CanonicalReplicaTest {
         val context = RuntimeEnvironment.getApplication()
         val helper = FrameworkSQLiteOpenHelperFactory().create(
             SupportSQLiteOpenHelper.Configuration.builder(context).name("synthetic.db")
-                .callback(object : SupportSQLiteOpenHelper.Callback(1) {
+                .callback(object : SupportSQLiteOpenHelper.Callback(2) {
                     override fun onCreate(db: SupportSQLiteDatabase) { CanonicalReplica(db) }
                     override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = error("unexpected")
                 }).build(),
@@ -47,6 +47,20 @@ class CanonicalReplicaTest {
 
     private val screens = listOf("snapshot", "today", "week", "journal_30d", "journal_12m", "journal_all", "health", "muscles")
     private fun verify(db: CanonicalReplica, stage: String) {
+        for (period in TrainingJourney.Period.entries) {
+            val plain = db.screen(ReplicaScreen.journal(period))
+            val expected = plain.journey(period, "", WeekFields.ISO)
+            val ranks = requireNotNull(db.journal(period).journal)
+            val indexed = ranks.journey(period, plain.date, WeekFields.ISO)
+            assertEquals(expected.entries.map { it.id }, indexed.entries.map { it.id })
+            assertEquals(expected.copy(entries = emptyList()), indexed.copy(entries = emptyList()))
+            for (index in ranks.indices) {
+                val pair = requireNotNull(ranks.pair(index))
+                assertEquals(expected.entries[index].id, pair.first.entry().id)
+                assertEquals(expected.entries.getOrNull(index - 1)?.id, pair.second?.id)
+            }
+            assertTrue(requireNotNull(db.journal(period, "absent-from-fixtures").journal).isEmpty())
+        }
         val expected = fixture("expected").jsonObject.getValue(stage).jsonObject.getValue("screens").jsonObject
         for ((i, screen) in ReplicaScreen.entries.withIndex()) {
             val result = db.screen(screen)

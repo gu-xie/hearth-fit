@@ -16,3 +16,44 @@ jobs:
           persist-credentials: false
       - run: node design/sync-parity/tools/parity-check.mjs
       - run: python3 docs/sync/check_canonical.py
+
+  canonical:
+    name: Canonical screen hashes and restart invariants
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts/qa/canonical -v
+
+  provider:
+    name: Health Connect to encrypted vault and back
+    runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix cloud --no-audit --no-fund
+      - run: swiftc --version
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: vault -> target
+          key: provider
+      - run: |
+          cargo test --locked --manifest-path vault/Cargo.toml -p pulsebridge-server \
+            --test canonical_feed_tests health_connect_provider_to_vault -- --ignored --exact --nocapture
+      - name: Compare Vault SQLCipher rows with rendered Chrome models
+        run: python3 scripts/qa/canonical/release.py fast

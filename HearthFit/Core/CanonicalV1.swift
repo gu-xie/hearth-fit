@@ -1,3 +1,4 @@
+import CanonicalWire
 import CryptoKit
 import Foundation
 import PulseBridgeKit
@@ -159,7 +160,8 @@ struct CanonicalPage: Sendable {
         let kind: CanonicalRecord.Kind
         let id: String
         let revision: Int64
-        let record: CanonicalRecord?
+        let date: String?
+        let json: String?
         let replacement: String?
     }
     let revision: Int64
@@ -168,7 +170,43 @@ struct CanonicalPage: Sendable {
     let rows: [Mutation]
     let raw: Data
 
+    let validatedWire: Bool
+
+    // Store canonical upserts as their validated source slices. UI decoding
+    // belongs on the read path, never in the middle of a durable transfer.
+    private init?(wire bytes: Data) {
+        let scanned = bytes.withUnsafeBytes { data -> (Int64, String, String?, String?, [Mutation])? in
+            let buffer = data.bindMemory(to: UInt8.self)
+            guard let pointer = hf_scan(buffer.baseAddress, buffer.count) else { return nil }
+            defer { hf_free(pointer) }
+            let page = pointer.pointee
+            func text(_ span: HFSpan) -> String {
+                String(decoding: buffer[span.start..<(span.start + span.length)], as: UTF8.self)
+            }
+            func optional(_ span: HFSpan) -> String? { span.length == 0 ? nil : text(span) }
+            let zone = text(page.zone)
+            guard TimeZone(identifier: zone) != nil else { return nil }
+            var rows = [Mutation]()
+            rows.reserveCapacity(page.count)
+            for row in UnsafeBufferPointer(start: page.rows, count: page.count) {
+                guard let kind = CanonicalRecord.Kind(rawValue: text(row.kind)) else { return nil }
+                rows.append(Mutation(kind: kind, id: text(row.id), revision: row.revision,
+                                     date: optional(row.date), json: text(row.data), replacement: nil))
+            }
+            return (page.revision, zone, optional(page.next), optional(page.changes), rows)
+        }
+        guard let scanned else { return nil }
+        (revision, zone, next, changes, rows) = scanned
+        raw = bytes
+        validatedWire = true
+    }
+
     init(_ bytes: Data) throws {
+        if let wire = Self(wire: bytes) {
+            self = wire
+            return
+        }
+        validatedWire = false
         typealias Object = CanonicalJSON.Object
         func nullable(_ value: Any?) throws -> String? {
             if value is NSNull { return nil }
@@ -217,7 +255,8 @@ struct CanonicalPage: Sendable {
                 }
                 record = try CanonicalRecord(kind: kind, id: id, json: CanonicalJSON.encode(fields))
             }
-            return Mutation(kind: kind, id: id, revision: version, record: record, replacement: replacement)
+            return Mutation(kind: kind, id: id, revision: version, date: record?.date,
+                            json: record?.json, replacement: replacement)
         }
     }
 }

@@ -1,6 +1,6 @@
 # Canonical dataset v1
 
-Vault 0.2.6 · #241 · #242. Normative for vault, paired iOS and Android replicas,
+Vault 0.2.7 · #241 · #242. Normative for vault, paired iOS and Android replicas,
 web and QA. [Synthetic vectors](fixtures/canonical-v1/) include every key and
 null. Run `python3 docs/sync/check_canonical.py` to replay both transfers,
 including a repeated page. No device queries or clock access are needed.
@@ -20,6 +20,12 @@ Web uses the same logical projection behind its own authorized boundary.
   operation, lower bound, pinned upper revision and exclusive last key. Never log
   cursors. Reject malformed or wrong-scope cursors, including revoked pairings.
   On 410 (history no longer available), stage a fresh snapshot.
+* Clients may request `encoding=zlib` on either endpoint. Each page is
+  compressed independently before v2 sealing, only when smaller. Without
+  negotiation the body remains JSON. Authenticate first. An opted-in reader
+  accepts a single zlib stream (first byte `0x78`) or ordinary JSON. Reject
+  truncated streams and trailing bytes. Decode before validating JSON,
+  applying a receipt, or calculating a semantic digest.
 * Every page has `version:1`, `revision` (inclusive frozen high water),
   `reporting_time_zone` (IANA name at that revision), `records`, `next_cursor`
   and `changes_cursor`. Exactly one cursor is non-null. Empty terminal pages

@@ -203,11 +203,19 @@ async fn encrypted_lan_to_relay_checkpoint_rejects_wrong_scope_and_repair() {
         serde_json::from_slice(&plain).unwrap()
     };
     let snapshot = decrypt(&get_page(&lan, SNAPSHOT, "phone", 200).await, SNAPSHOT);
+    let packed = get_page(&lan, &format!("{SNAPSHOT}?encoding=zlib"), "phone", 200).await;
+    let envelope: E2eeEnvelope = serde_json::from_slice(&packed).unwrap();
+    let plain =
+        open_authenticated_envelope(&phone, &state.e2ee.public_hex(), "GET", SNAPSHOT, &envelope)
+            .unwrap();
+    assert_eq!(plain.first(), Some(&0x78));
+    get_page(&lan, &format!("{SNAPSHOT}?encoding=invalid"), "phone", 400).await;
     let token = snapshot["changes_cursor"].as_str().unwrap();
     let url = format!("{CHANGES}?cursor={token}");
     let credential = relay_bearer(&sha256_hex(b"phone"));
     let unchanged = decrypt(&get_page(&relay, &url, &credential, 200).await, CHANGES);
     assert_eq!(unchanged["records"], json!([]));
+    assert_eq!(unchanged["changes_cursor"], snapshot["changes_cursor"]);
     assert_eq!(unchanged["revision"], snapshot["revision"]);
     state.set_paused(true);
     get_page(&relay, &url, &credential, 503).await;

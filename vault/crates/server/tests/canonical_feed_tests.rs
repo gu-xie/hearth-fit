@@ -5205,3 +5205,285 @@ async fn overview_matches_encrypted_trends_for_canonical_phone_activity() {
         assert_eq!(totals["active_kcal"], day.active_kcal.unwrap() as i64);
     }
 }
+
+#[tokio::test]
+async fn new_year_health_connect_nights_survive_interleaved_imports_and_vault_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("synthetic.db");
+    let key = MasterKey::from_bytes([0x34; 32]);
+    let open = || {
+        let db = Database::open_file(&path, &key).unwrap();
+        AppState::new(db, &key, None, None, false).unwrap()
+    };
+    let state = open();
+    let owner = state.owner_token.clone();
+    let app = build_router(state);
+    let (hc, public) = enroll_phone(&app, &owner, "qa-hc", "android", "Android", "B").await;
+    let (hk, _) = enroll_phone(&app, &owner, "qa-hk", "ios", "iOS", "A").await;
+    let first = NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+    let mut android = CanonicalHealthIngestRequest::default();
+    let mut apple = CanonicalHealthIngestRequest::default();
+    for offset in 0..4 {
+        let day = first + Duration::days(offset);
+        let end = day_ts_ms(day, 12); // 06:00 America/Chicago
+        let start = end - 8 * 3_600_000;
+        let night = CanonicalSleepIngestItem {
+            origin_record_id: format!("night-{day}"),
+            start_ms: start,
+            end_ms: end,
+            asleep_duration_ms: end - start,
+            start_zone_offset_sec: Some(-21600),
+            end_zone_offset_sec: Some(-21600),
+            tz_name: Some("America/Chicago".into()),
+            source_revision: Some(1),
+            ..Default::default()
+        };
+        // Deliberately collide origin IDs. Only the Android row carries stages.
+        apple.sleep_sessions.push(CanonicalSleepIngestItem {
+            start_ms: start + 3_600_000,
+            asleep_duration_ms: 7 * 3_600_000,
+            ..night.clone()
+        });
+        android.sleep_sessions.push(CanonicalSleepIngestItem {
+            stages: vec![
+                SleepStageSegment {
+                    start_ms: start,
+                    end_ms: start + 7_200_000,
+                    stage: SleepStageKind::Deep,
+                },
+                SleepStageSegment {
+                    start_ms: start + 7_200_000,
+                    end_ms: end,
+                    stage: SleepStageKind::Core,
+                },
+            ],
+            ..night
+        });
+        android.hrv_samples.push(CanonicalHrvIngestItem {
+            origin_record_id: format!("hrv-{day}"),
+            recorded_at_ms: end,
+            recorded_date: day.to_string(),
+            method: HRV_METHOD_RMSSD.into(),
+            value_ms: 48.0,
+            source_revision: Some(1),
+            device_id: None,
+            device_kind: None,
+            originating_app: None,
+            is_deleted: false,
+        });
+        android.rhr_samples.push(CanonicalRhrIngestItem {
+            origin_record_id: format!("rhr-{day}"),
+            recorded_at_ms: end,
+            recorded_date: day.to_string(),
+            bpm: 58.0,
+            source_revision: Some(1),
+            device_id: None,
+            device_kind: None,
+            originating_app: None,
+            is_deleted: false,
+        });
+    }
+    let mut edit = apple.clone();
+    edit.sleep_sessions.truncate(2);
+    edit.sleep_sessions[0].source_revision = Some(2);
+    edit.sleep_sessions[0].asleep_duration_ms -= 600_000;
+    edit.sleep_sessions[1].source_revision = Some(2);
+    edit.sleep_sessions[1].is_deleted = true;
+    let mut revision = 0;
+    for (index, (phone, batch)) in [
+        (&hc, &android),
+        (&hk, &apple),
+        (&hc, &android),
+        (&hk, &edit),
+        (&hk, &apple),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut payload = batch.clone();
+        payload.batch_id = Some(format!("qa-{index}"));
+        let (status, ack): (_, CanonicalHealthIngestResponse) = e2ee_post(
+            &app,
+            phone,
+            &public,
+            "/api/v1/sync/canonical/health",
+            &payload,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(ack.vault_revision >= revision);
+        revision = ack.vault_revision;
+        match index {
+            0 => assert_eq!(
+                (ack.accepted_sleep, ack.accepted_hrv, ack.accepted_rhr),
+                (4, 4, 4)
+            ),
+            4 => assert_eq!((ack.ignored_stale, ack.blocked_tombstoned), (1, 1)),
+            _ => {}
+        }
+    }
+    drop(app);
+    let state = open();
+    {
+        let db = state.db.lock().unwrap();
+        let counts: (i64, i64, i64, i64) = db
+            .conn()
+            .query_row(
+                "SELECT count(*), sum(is_deleted), sum(stages_json != '[]' AND is_deleted=0),
+             sum(source_revision=2 AND is_deleted=0 AND asleep_duration_ms=24600000)
+             FROM raw_sleep_sessions",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (8, 1, 4, 1));
+    }
+    let app = build_router(state);
+    let query = "from=2026-12-29&through=2027-01-01&tz_offset_minutes=-360";
+    for phone in [&hc, &hk] {
+        let (_, nights) = e2ee_get_typed::<CanonicalHealthSleepResponse>(
+            &app,
+            phone,
+            &public,
+            "/api/v1/sync/canonical/health/sleep",
+            query,
+        )
+        .await;
+        assert_eq!(nights.vault_revision, revision);
+        assert_eq!(nights.days.len(), 4);
+        for (day, expected) in nights.days.iter().zip(&android.sleep_sessions) {
+            let selected = day.main_sleep.as_ref().unwrap();
+            assert_eq!(selected.end_ms, expected.end_ms);
+            assert_eq!(selected.asleep_duration_ms, expected.asleep_duration_ms);
+            assert_eq!(selected.stages.len(), 2);
+        }
+        let (_, hrv) = e2ee_get_typed::<CanonicalHealthHrvResponse>(
+            &app,
+            phone,
+            &public,
+            "/api/v1/sync/canonical/health/hrv",
+            query,
+        )
+        .await;
+        assert_eq!(hrv.series.len(), 1);
+        assert_eq!(hrv.series[0].daily.len(), 4);
+        let (_, rhr) = e2ee_get_typed::<CanonicalHealthRhrResponse>(
+            &app,
+            phone,
+            &public,
+            "/api/v1/sync/canonical/health/rhr",
+            query,
+        )
+        .await;
+        assert_eq!(rhr.days.len(), 4);
+        assert!(rhr.days.iter().all(|day| day.selected_bpm == Some(58.0)));
+        for date in ["2027-01-02", "2027-01-03"] {
+            let (_, feed) = e2ee_get_canonical_feed(
+                &app,
+                phone,
+                &public,
+                &format!("date={date}&tz_offset_minutes=-360"),
+            )
+            .await;
+            assert!(feed.health_summary.sleep.last_night.is_none());
+            assert!(feed
+                .health_summary
+                .readiness
+                .components
+                .sleep_score
+                .is_none());
+        }
+    }
+}
+
+// Invoked explicitly in the Android job. The SQL assertion also fails if Gradle
+// skips the test. The pairing exists in memory for this one child process only.
+#[tokio::test]
+#[ignore = "requires Android SDK and Gradle"]
+async fn health_connect_provider_to_vault() {
+    let key = MasterKey::from_bytes([0x47; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner = state.owner_token.clone();
+    let db = state.db.clone();
+    let app = build_router(state);
+    let (android, public) = enroll_phone(&app, &owner, "qa-hc", "android", "Android", "B").await;
+    let (ios, _) = enroll_phone(&app, &owner, "qa-hk", "ios", "iOS", "A").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let router = app.clone();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let vault_key = public.clone();
+    let status = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("./gradlew")
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../android"))
+            .args([
+                "--no-daemon",
+                "--max-workers=2",
+                "-Pkotlin.compiler.execution.strategy=in-process",
+                ":app:testDebugUnitTest",
+                "--tests",
+                "*CanonicalProviderTest",
+            ])
+            .env("HEARTH_QA_PORT", port.to_string())
+            .env("HEARTH_QA_PUBLIC", vault_key)
+            .env("HEARTH_QA_PHONE", android.keypair.secret_hex())
+            .env("HEARTH_QA_DEVICE", android.token)
+            .status()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    server.abort();
+    assert!(status.success());
+    let raw: i64 = db
+        .lock()
+        .unwrap()
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM raw_sleep_sessions WHERE origin_record_id='night-2027-01-01'
+         AND is_deleted=0 AND asleep_duration_ms=28800000 AND stages_json!='[]'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(raw, 1);
+    let (_, nights) = e2ee_get_typed::<CanonicalHealthSleepResponse>(
+        &app,
+        &ios,
+        &public,
+        "/api/v1/sync/canonical/health/sleep",
+        "from=2027-01-01&through=2027-01-01&tz_offset_minutes=-360",
+    )
+    .await;
+    let night = nights.days[0].main_sleep.as_ref().unwrap();
+    assert_eq!(night.asleep_duration_ms, 28_800_000);
+    assert_eq!(night.stages.len(), 2);
+
+    // Exercise the Swift cache decoder and the actual web report allowlist on
+    // this upload. Only the synthetic responses cross the process boundary.
+    let web = pulsebridge_core::web_analytics::Cache::new("qa".into())
+        .read(
+            &db.lock().unwrap(),
+            night.end_ms + 60_000,
+            -360,
+            None,
+            Some("2027-01-01"),
+        )
+        .unwrap();
+    let mut child = std::process::Command::new("bash")
+        .arg("scripts/qa/canonical/trace.sh")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(
+        child.stdin.take().unwrap(),
+        &serde_json::json!({
+            "phone": nights,
+            "web": web,
+        }),
+    )
+    .unwrap();
+    assert!(child.wait().unwrap().success());
+}

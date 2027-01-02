@@ -21,43 +21,56 @@ def encode(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
 
 
+def semantic_row(kind, key, row):
+    data = json.loads(encode(row["data"]))
+    if kind == "workout":
+        data["sources"].sort(key=lambda s: (s["ecosystem"], s["origin_record_id"], s["device_id"]))
+        data["sets"].sort(key=lambda s: s["id"])
+        data["review_ids"].sort()
+        data["hr"]["ecosystems"].sort()
+    if kind == "day":
+        data["workout_efforts"].sort(key=lambda w: w["id"])
+    if data.get("sleep"):
+        data["sleep"]["stages"].sort(key=lambda s: (s["start_ms"], s["end_ms"], s["stage"]))
+    return dict(kind=kind, id=key, data=data)
+
+
+def anniversary_of(today):
+    try:
+        anniversary = today.replace(year=today.year - 1)
+    except ValueError:
+        anniversary = today.replace(year=today.year - 1, day=28)
+    return anniversary
+
+
+def includes(screen, row, today, anniversary):
+    k, d = row["kind"], row["data"]
+    when = date.fromisoformat(d["date"]) if "date" in d else None
+    return (screen == "snapshot"
+            or screen == "today" and k in ("today", "sources")
+            or screen == "health" and k in ("day", "sources")
+            or screen == "week" and k in ("day", "workout") and today - timedelta(days=7) < when <= today
+            or screen == "muscles" and k == "workout" and d["sets"]
+            or screen.startswith("journal") and k == "workout" and when <= today and (
+                screen == "journal_all" or screen == "journal_12m" and when > anniversary
+                or screen == "journal_30d" and when > today - timedelta(days=30)))
+
+
 def normalize(rows, zone):
     records = []
     for (kind, key), row in sorted(rows.items()):
         if row["data"] is None:
             continue
-        data = json.loads(encode(row["data"]))
-        if kind == "workout":
-            data["sources"].sort(key=lambda s: (s["ecosystem"], s["origin_record_id"], s["device_id"]))
-            data["sets"].sort(key=lambda s: s["id"])
-            data["review_ids"].sort()
-            data["hr"]["ecosystems"].sort()
-        if kind == "day":
-            data["workout_efforts"].sort(key=lambda w: w["id"])
-        if data.get("sleep"):
-            data["sleep"]["stages"].sort(key=lambda s: (s["start_ms"], s["end_ms"], s["stage"]))
-        records.append(dict(kind=kind, id=key, data=data))
+        records.append(semantic_row(kind, key, row))
 
     today = date.fromisoformat(rows["today", "today"]["data"]["date"])
-    try:
-        anniversary = today.replace(year=today.year - 1)
-    except ValueError:
-        anniversary = today.replace(year=today.year - 1, day=28)
+    anniversary = anniversary_of(today)
     screens = {}
     for screen in ("snapshot", "today", "week", "journal_30d", "journal_12m",
                    "journal_all", "health", "muscles"):
         indexes = []
         for i, row in enumerate(records):
-            k, d = row["kind"], row["data"]
-            when = date.fromisoformat(d["date"]) if "date" in d else None
-            if (screen == "snapshot"
-                    or screen == "today" and k in ("today", "sources")
-                    or screen == "health" and k in ("day", "sources")
-                    or screen == "week" and k in ("day", "workout") and today - timedelta(days=7) < when <= today
-                    or screen == "muscles" and k == "workout" and d["sets"]
-                    or screen.startswith("journal") and k == "workout" and when <= today and (
-                        screen == "journal_all" or screen == "journal_12m" and when > anniversary
-                        or screen == "journal_30d" and when > today - timedelta(days=30))):
+            if includes(screen, row, today, anniversary):
                 indexes.append(i)
         selected = [records[i] for i in indexes]
         obj = dict(version=1, reporting_time_zone=zone, records=selected)
