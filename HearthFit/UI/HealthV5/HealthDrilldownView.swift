@@ -175,15 +175,6 @@ struct HealthDrilldownView: View {
         VStack(alignment: .leading, spacing: 14) {
             headerSection
 
-            if let syncError = snapshot.trainingSyncError, !syncError.isEmpty {
-                statusBanner(
-                    title: "Sync paused",
-                    detail: syncError,
-                    tone: .danger
-                )
-                .accessibilityIdentifier("healthv5.banner.syncError")
-            }
-
             if accountVault.needsVaultSwitchConfirmation {
                 accountActionBanner(
                     title: "Your account now uses a different vault.",
@@ -210,20 +201,6 @@ struct HealthDrilldownView: View {
                 && snapshot.activityLoad.totalLoad == nil
             {
                 emptyUnlinkedBanner
-            } else if snapshot.connection == .offline {
-                let hasSavedData = healthV5.trendsWindow(for: .d90).hasAnyData
-                    || snapshot.readiness.effectiveScore != nil
-                    || !snapshot.sleepSessions.isEmpty
-                    || !snapshot.hrvSeries.isEmpty
-                    || snapshot.rhr.todayBpm != nil
-                    || snapshot.activityLoad.totalLoad != nil
-                statusBanner(
-                    title: snapshot.statusLabel,
-                    detail: hasSavedData
-                        ? "Showing saved readings while your Mac vault is offline."
-                        : HealthDetailEmptyReason.offline,
-                    tone: .caution
-                )
             } else if snapshot.connection == .permissionMissing {
                 statusBanner(
                     title: snapshot.statusLabel,
@@ -232,13 +209,12 @@ struct HealthDrilldownView: View {
                 )
             }
 
-            if accountVault.isPaired { VaultHistoryLink() }
+            HealthSyncRows { openRoute(.triage) }
             readinessCard
             sleepCard
             vitalsRow
             activityLoadCard
             trendsRow
-            reviewQueueRow
             recordedSourcesSection
         }
     }
@@ -246,7 +222,7 @@ struct HealthDrilldownView: View {
     private var headerSection: some View {
         HealthV5AdaptiveRow(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Body & recovery")
+                Text(healthV5.headerDateText(at: healthV5.currentDate))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(HealthV5Colors.secondary)
                 Text("Health")
@@ -256,12 +232,7 @@ struct HealthDrilldownView: View {
                     .accessibilityAddTraits(.isHeader)
             }
         } trailing: {
-            if snapshot.connection == .notLinked {
-                HealthV5StatusTag(text: snapshot.statusLabel, tone: .neutral)
-                    .accessibilityIdentifier("healthv5.status.notLinked")
-            } else if snapshot.connection == .offline || snapshot.connection == .permissionMissing {
-                HealthV5StatusTag(text: snapshot.statusLabel, tone: .caution)
-            }
+            SyncChip { openRoute(.triage) }
         }
     }
 
@@ -981,82 +952,6 @@ struct HealthDrilldownView: View {
     }
 
     // MARK: - 6. Review Queue Row (Duplicates & Offline Conflicts)
-
-    private var reviewQueueRow: some View {
-        let openCount = snapshot.openAlertCount
-        let hasConflict = snapshot.hasConflictAlert
-        let borderColor: Color = {
-            if isSelected(.triage) { return HealthV5Colors.accent }
-            if hasConflict { return HealthV5Colors.dangerBorder }
-            if openCount > 0 { return HealthV5Colors.cautionBorder }
-            return HealthV5Colors.separator
-        }()
-
-        return Button {
-            openRoute(.triage)
-        } label: {
-            HealthV5ChamferCard(borderColor: borderColor, background: HealthV5Colors.surface) {
-                HStack(spacing: 12) {
-                    Image(systemName: hasConflict ? "exclamationmark.triangle.fill" : "square.stack.3d.up")
-                        .font(.headline)
-                        .foregroundStyle(
-                            hasConflict
-                                ? HealthV5Colors.danger
-                                : (openCount > 0 ? HealthV5Colors.caution : HealthV5Colors.secondary)
-                        )
-                        .accessibilityHidden(true)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Review queue · Duplicates & conflicts")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(HealthV5Colors.text)
-                        Text(reviewQueueSubtitle)
-                            .font(.caption)
-                            .foregroundStyle(HealthV5Colors.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Spacer(minLength: 8)
-
-                    if openCount > 0 {
-                        HealthV5StatusTag(
-                            text: hasConflict ? "!" : "\(openCount)",
-                            tone: hasConflict ? .danger : .caution
-                        )
-                    }
-
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(HealthV5Colors.control)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("healthv5.open.triage")
-    }
-
-    private var reviewQueueSubtitle: String {
-        let hasDeviceConflict = snapshot.hasOfflineWorkoutConflictAlert || snapshot.hasVaultSyncConflictAlert
-        if hasDeviceConflict && snapshot.hasReplicaConflictAlert {
-            return "Device and replica conflicts waiting for review"
-        }
-        if snapshot.hasReplicaConflictAlert {
-            let count = snapshot.openReplicaTriageItems.count
-            return count > 1
-                ? "\(count) private replica mismatches waiting for vault confirmation"
-                : "Private replica mismatch waiting for vault confirmation"
-        }
-        if hasDeviceConflict {
-            return "Review possible duplicate workouts"
-        }
-        if snapshot.openAlertCount == 1 {
-            return "1 overlapping workout waiting for review"
-        }
-        if snapshot.openAlertCount > 1 {
-            return "\(snapshot.openAlertCount) items waiting for review"
-        }
-        return "All recordings settled · Originals are never deleted"
-    }
 
     // MARK: - 7. Recorded Sources (Canonical-Only)
 

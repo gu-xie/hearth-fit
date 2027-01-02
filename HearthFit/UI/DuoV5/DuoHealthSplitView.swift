@@ -18,7 +18,7 @@ struct DuoHealthSplitView: View {
         if let active = healthV5.activeHealthDetail {
             return active
         }
-        if healthV5.snapshot.hasConflictAlert || healthV5.snapshot.openAlertCount > 0 {
+        if healthV5.snapshot.reviewCount > 0 {
             return .triage
         }
         return .readiness
@@ -87,7 +87,7 @@ struct DuoHealthSplitView: View {
                             openWhy(metric)
                         },
                         onDismiss: {
-                            let fallback: HealthV5DetailRoute = (healthV5.snapshot.hasConflictAlert || healthV5.snapshot.openAlertCount > 0)
+                            let fallback: HealthV5DetailRoute = (healthV5.snapshot.reviewCount > 0)
                                 ? .triage
                                 : .readiness
                             selectRoute(fallback)

@@ -238,65 +238,22 @@ final class HealthV5DrilldownUITests: XCTestCase {
         XCTAssertEqual(undoMerge.label, "Combine again")
     }
 
-    // 5. Review ambiguous recordings + Undo + §10.4 Why this source?
-    func testOfflineConflictPreservesBothDecisionsAndResolvesWithUndo() {
-        continueAfterFailure = false
+    func testReviewOnlyOffersUnresolvedWorkoutChoices() {
         let app = launchApp(extraArgs: [
-            "-healthv5-skip-setup",
-            "-healthv5-tab", "health",
-            "-healthv5-state", "conflict",
-            "-healthv5-route", "triage"
-        ])
-
-        XCTAssertTrue(app.staticTexts["Review queue"].waitForExistence(timeout: 6))
-        XCTAssertTrue(app.staticTexts["Possible duplicate workout"].waitForExistence(timeout: 4))
-        XCTAssertTrue(app.staticTexts["iPhone"].exists)
-        XCTAssertTrue(app.staticTexts["Pixel"].exists)
-
-        let keepLocal = app.buttons["healthv5.triage.conflict.keepLocal"]
-        for _ in 0..<3 where !keepLocal.isHittable {
-            app.swipeUp()
-        }
-        XCTAssertTrue(keepLocal.waitForExistence(timeout: 4))
-        keepLocal.tap()
-
-        let undoBtn = app.buttons["healthv5.triage.conflict.undo"]
-        XCTAssertTrue(undoBtn.waitForExistence(timeout: 4))
-        undoBtn.tap()
-        XCTAssertTrue(keepLocal.waitForExistence(timeout: 4))
-    }
-
-    // 5b. Private Replica Same-Revision Mismatch Triage Card
-    func testPrivateReplicaTriageItemSurfacesAndResolvesToAuthoritativeVault() {
-        continueAfterFailure = false
-        let app = launchApp(extraArgs: [
-            "-healthv5-skip-setup",
-            "-healthv5-tab", "health",
-            "-healthv5-route", "triage",
+            "-healthv5-skip-setup", "-healthv5-tab", "health",
+            "-healthv5-state", "conflict", "-healthv5-route", "triage",
             "-healthv5-replica-triage", "workout:wk-42:7"
         ])
-
-        XCTAssertTrue(app.staticTexts["Review queue"].waitForExistence(timeout: 6))
-        XCTAssertTrue(app.staticTexts["Private replica mismatch"].waitForExistence(timeout: 4))
-        XCTAssertTrue(app.staticTexts["Workout · Revision 7"].exists)
+        XCTAssertTrue(app.staticTexts["Only choices that need you"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["iPhone and Pixel recorded overlapping workouts. Should they count as one?"].exists)
+        XCTAssertFalse(app.staticTexts["Private replica mismatch"].exists)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "wk-42")).firstMatch.exists)
-        let iCloudBox = app.descendants(matching: .any)["healthv5.triage.replica.icloud.replica-workout-wk-42-r7"]
-        let vaultBox = app.descendants(matching: .any)["healthv5.triage.replica.vault.replica-workout-wk-42-r7"]
-        XCTAssertTrue(iCloudBox.exists)
-        XCTAssertTrue(vaultBox.exists)
-        XCTAssertTrue(iCloudBox.label.contains("iCloud copy"))
-        XCTAssertTrue(iCloudBox.label.contains("Minutes: 45"))
-        XCTAssertTrue(vaultBox.label.contains("Mac vault copy"))
-        XCTAssertTrue(vaultBox.label.contains("Minutes: 52"))
-
-        let useVault = app.buttons["healthv5.triage.replica.useVault.replica-workout-wk-42-r7"]
-        for _ in 0..<3 where !useVault.isHittable {
-            app.swipeUp()
-        }
-        XCTAssertTrue(useVault.waitForExistence(timeout: 4))
-        useVault.tap()
-
-        XCTAssertTrue(app.staticTexts["Aligned to vault"].waitForExistence(timeout: 4))
+        XCTAssertEqual(app.buttons["sync.keepSeparate"].label, "Keep separate")
+        let merge = app.buttons["sync.merge"]
+        XCTAssertEqual(merge.label, "Merge into one")
+        merge.tap()
+        XCTAssertTrue(app.staticTexts["Nothing to review"].waitForExistence(timeout: 4))
+        XCTAssertFalse(merge.exists)
     }
 
     // 6. Readiness Global Sleep Goal (6.0h-10.0h, 0.5h steps) + Sleep Detail Plain Language

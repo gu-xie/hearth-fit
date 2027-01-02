@@ -173,10 +173,6 @@ struct TodayDayRailView: View {
                             emptyTomorrowStop
                         }
 
-                        if !snapshot.alerts.isEmpty {
-                            pmAlertsStop
-                        }
-
                         workoutStop(isEvening: true)
 
                         if let secondWorkout = snapshot.railWorkout?.secondWorkout {
@@ -194,10 +190,6 @@ struct TodayDayRailView: View {
                         // and ONLY during morning mode (never at night).
                         if healthV5.shouldShowMorningReminderPrompt(at: liveDate) {
                             morningReminderPromptStop
-                        }
-
-                        if !snapshot.alerts.isEmpty {
-                            pmAlertsStop
                         }
 
                         if !showTimelineFutureOnly && evening {
@@ -256,6 +248,7 @@ struct TodayDayRailView: View {
                     .accessibilityIdentifier("today.title")
             }
         } trailing: {
+            SyncChip()
             if healthV5.reminderEnabled {
                 HStack(spacing: 5) {
                     Image(systemName: "bell.fill")
@@ -269,50 +262,10 @@ struct TodayDayRailView: View {
         }
     }
 
-    // MARK: - System Status Banners (Sync Error / Offline / Permission / Travel / Empty)
+    // MARK: - Permission, travel and empty states
 
     @ViewBuilder
     private var systemStatusBanners: some View {
-        if let syncError = snapshot.trainingSyncError, !syncError.isEmpty {
-            HealthV5ChamferCard(
-                cut: 8,
-                borderColor: HealthV5Colors.dangerBorder,
-                background: HealthV5Colors.dangerSubtle,
-                padding: 12
-            ) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Sync paused")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(HealthV5Colors.danger)
-                    Text(syncError)
-                        .font(.caption)
-                        .foregroundStyle(HealthV5Colors.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .accessibilityIdentifier("today.banner.syncError")
-        }
-
-        if !showTimelineFutureOnly && snapshot.connection == .offline {
-            HealthV5ChamferCard(
-                cut: 8,
-                borderColor: HealthV5Colors.cautionBorder,
-                background: HealthV5Colors.cautionSubtle,
-                padding: 12
-            ) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Mac offline · \(snapshot.statusLabel)")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(HealthV5Colors.caution)
-                    Text("Showing saved readings. Any duplicate choices will sync when back online.")
-                        .font(.caption)
-                        .foregroundStyle(HealthV5Colors.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .accessibilityIdentifier("today.banner.offline")
-        }
-
         if snapshot.connection == .permissionMissing {
             HealthV5ChamferCard(
                 cut: 8,
@@ -1546,250 +1499,6 @@ struct TodayDayRailView: View {
                 backupTime: healthV5.reminderBackupTime
             ))
             .accessibilityIdentifier("today.stop.reminderPrompt")
-        }
-    }
-
-    // MARK: - STOP 3: PM Review / Alerts (Polish #4 — Padded Review Toggle)
-
-    @ViewBuilder
-    private var pmAlertsStop: some View {
-        if snapshot.shouldCollapseAlerts || healthV5.alertsExpanded {
-            collapsedOrExpandedAlertsStop
-        } else if let first = snapshot.alerts.first {
-            singleAlertStop(first)
-        }
-    }
-
-    private var collapsedOrExpandedAlertsStop: some View {
-        let count = snapshot.openAlertCount
-        let countLabel = count == 1 ? "1 thing to review" : "\(count) things to review"
-        let summaryTitles = snapshot.alerts.map(\.title).joined(separator: " · ")
-
-        return DayRailStopRow(
-            timeText: "PM",
-            subTimeText: "Review",
-            nodeTint: HealthV5Colors.caution,
-            isHollow: false
-        ) {
-            HealthV5ChamferCard(
-                cut: 8,
-                borderColor: HealthV5Colors.cautionBorder,
-                background: HealthV5Colors.cautionSubtle,
-                padding: 14
-            ) {
-                VStack(alignment: .leading, spacing: 12) {
-                    HealthV5AdaptiveRow(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(HealthV5Colors.caution)
-                                Text(countLabel)
-                                    .font(.subheadline.weight(.bold))
-                                    .foregroundStyle(HealthV5Colors.caution)
-                                    .accessibilityIdentifier("today.alerts.countTitle")
-                            }
-                            Text(summaryTitles)
-                                .font(.caption)
-                                .foregroundStyle(HealthV5Colors.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    } trailing: {
-                        // Polish #4: generous horizontal padding & never clipped
-                        HealthV5CompactActionButton(
-                            title: healthV5.alertsExpanded ? "Collapse" : "Review",
-                            emphasis: .secondary
-                        ) {
-                            withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
-                                healthV5.alertsExpanded.toggle()
-                            }
-                        }
-                        .accessibilityValue(healthV5.alertsExpanded ? "Expanded" : "Collapsed")
-                        .accessibilityIdentifier("today.alerts.reviewToggle")
-                    }
-
-                    if healthV5.alertsExpanded {
-                        VStack(alignment: .leading, spacing: 10) {
-                            ForEach(snapshot.alerts) { alert in
-                                alertItemCard(alert)
-                            }
-                        }
-                    }
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(HealthV5Accessibility.pmAlertsStopLabel(
-                count: count,
-                isExpanded: healthV5.alertsExpanded
-            ))
-            .accessibilityIdentifier("today.stop.pmAlerts")
-        }
-    }
-
-    private func singleAlertStop(_ alert: HealthV5AlertItem) -> some View {
-        let isConflict = alert.isConflict
-        let tone = isConflict ? HealthV5Colors.danger : HealthV5Colors.caution
-        let border = isConflict ? HealthV5Colors.dangerBorder : HealthV5Colors.cautionBorder
-        let bg = isConflict ? HealthV5Colors.dangerSubtle : HealthV5Colors.cautionSubtle
-        let stopLabel: String = {
-            switch alert {
-            case .duplicateWorkout(_, _, let title, _):
-                return HealthV5Accessibility.pmSingleDuplicateStopLabel(title: title, openCount: snapshot.openAlertCount)
-            case .offlineConflict(_, _, let title, let localSummary, let remoteSummary):
-                return HealthV5Accessibility.pmOfflineConflictStopLabel(
-                    title: title,
-                    localSummary: localSummary,
-                    remoteSummary: remoteSummary
-                )
-            case .replicaConflict(_, _, _, let title, let summary):
-                return "\(title). \(summary)"
-            case .vaultSyncConflict(_, _, let title, let acceptedSummary, let incomingSummary):
-                return HealthV5Accessibility.pmOfflineConflictStopLabel(
-                    title: title,
-                    localSummary: acceptedSummary,
-                    remoteSummary: incomingSummary
-                )
-            case .staleSync:
-                return HealthV5Accessibility.pmAlertsStopLabel(count: snapshot.openAlertCount, isExpanded: true)
-            }
-        }()
-
-        let kickerTitle: String = {
-            switch alert {
-            case .replicaConflict:
-                return "Private replica mismatch"
-            case .offlineConflict, .vaultSyncConflict:
-                return "Possible duplicate workout"
-            case .duplicateWorkout, .staleSync:
-                return "Possible duplicate · \(snapshot.openAlertCount) open"
-            }
-        }()
-
-        return DayRailStopRow(
-            timeText: "PM",
-            subTimeText: isConflict ? "Conflict" : "Review",
-            nodeTint: tone,
-            isHollow: false
-        ) {
-            VStack(alignment: .leading, spacing: 6) {
-                HealthV5AdaptiveRow(spacing: 6) {
-                    Text(kickerTitle)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(tone)
-                } trailing: {
-                    Button {
-                        if wide, let onSelectInspector {
-                            onSelectInspector(.triage)
-                        } else {
-                            healthV5.openDetail(.triage)
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(isConflict ? "Details" : "Review all")
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.bold))
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(HealthV5Colors.accent)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("today.alerts.openTriage")
-                }
-
-                HealthV5ChamferCard(cut: 8, borderColor: border, background: bg, padding: 12) {
-                    alertItemCard(alert, nested: false)
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(stopLabel)
-            .accessibilityIdentifier("today.stop.pmAlertSingle")
-        }
-    }
-
-    private func alertItemCard(_ alert: HealthV5AlertItem, nested: Bool = true) -> some View {
-        let content = VStack(alignment: .leading, spacing: 8) {
-            Text(alert.title)
-                .font(.footnote.weight(.bold))
-                .foregroundStyle(alert.isConflict ? HealthV5Colors.danger : HealthV5Colors.text)
-            Text(alert.summary)
-                .font(.caption)
-                .foregroundStyle(HealthV5Colors.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            WrapLayout(spacing: 8, lineSpacing: 8) {
-                switch alert {
-                case .duplicateWorkout(_, let workoutID, _, _):
-                    HealthV5CompactActionButton(title: "Merge duplicate", emphasis: .secondary) {
-                        healthV5.mergeCanonicalWorkout(id: workoutID)
-                    }
-                    .accessibilityIdentifier("today.alert.merge.\(alert.id)")
-
-                    HealthV5CompactActionButton(title: "Keep separate", emphasis: .secondary) {
-                        healthV5.keepSeparateCanonicalWorkout(id: workoutID)
-                    }
-                    .accessibilityIdentifier("today.alert.separate.\(alert.id)")
-
-                case .offlineConflict(_, let workoutID, _, _, _):
-                    HealthV5CompactActionButton(title: "Use iPhone", emphasis: .secondary) {
-                        healthV5.resolveOfflineConflict(workoutID: workoutID, keepLocal: true)
-                    }
-                    .accessibilityIdentifier("today.alert.useIphone.\(alert.id)")
-
-                    HealthV5CompactActionButton(title: "Use Pixel", emphasis: .secondary) {
-                        healthV5.resolveOfflineConflict(workoutID: workoutID, keepLocal: false)
-                    }
-                    .accessibilityIdentifier("today.alert.usePixel.\(alert.id)")
-
-                case .replicaConflict(let id, _, _, _, _):
-                    HealthV5CompactActionButton(title: "Review in Health", emphasis: .secondary) {
-                        if wide, let onSelectInspector {
-                            onSelectInspector(.triage)
-                        } else {
-                            healthV5.openDetail(.triage)
-                        }
-                    }
-                    .accessibilityIdentifier("today.alert.reviewReplica.\(id)")
-
-                case .vaultSyncConflict(_, let conflictId, _, _, _):
-                    HealthV5CompactActionButton(title: "Review conflict", emphasis: .secondary) {
-                        if wide, let onSelectInspector {
-                            onSelectInspector(.triage)
-                        } else {
-                            healthV5.openDetail(.triage)
-                        }
-                    }
-                    .accessibilityIdentifier("today.alert.reviewVaultConflict.\(conflictId)")
-
-                case .staleSync(let id, let sourceName, _):
-                    HealthV5CompactActionButton(title: "Sync \(sourceName) now", emphasis: .secondary) {
-                        healthV5.dismissStaleAlert(id: id)
-                    }
-                    .accessibilityIdentifier("today.alert.sync.\(id)")
-
-                    HealthV5CompactActionButton(title: "Check later", emphasis: .secondary) {
-                        healthV5.dismissStaleAlert(id: id)
-                    }
-                    .accessibilityIdentifier("today.alert.later.\(id)")
-                }
-            }
-        }
-
-        return Group {
-            if nested {
-                content
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(HealthV5Colors.surface)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(alert.isConflict ? HealthV5Colors.dangerBorder : HealthV5Colors.separator, lineWidth: 1)
-                    )
-            } else {
-                content
-            }
         }
     }
 

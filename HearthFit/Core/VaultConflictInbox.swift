@@ -16,11 +16,12 @@ struct VaultConflict: Decodable, Equatable, Identifiable, Sendable {
     let status: String
     private var acceptedName: String?
     private var incomingName: String?
-    var acceptedDevice: String { acceptedName ?? "First device" }
-    var incomingDevice: String { incomingName ?? "Second device" }
+    var acceptedDevice: String { acceptedName ?? SyncCopy.otherDevice }
+    var incomingDevice: String { incomingName ?? SyncCopy.otherDevice }
 
-    private static func deviceName(_ name: String?, id: String) -> String? {
-        guard let name, name != id, UUID(uuidString: name) == nil,
+    static func deviceName(_ name: String?, id: String = "") -> String? {
+        guard let name, name != id, !name.contains("."), UUID(uuidString: name) == nil,
+              name.range(of: #"(?i)^(ios|android)-|[a-f0-9]{8}-[a-f0-9]{4}|http|[a-f0-9]{12}"#, options: .regularExpression) == nil,
               name.range(of: #"^[\p{L}][\p{L}0-9 .’'()-]{0,39}$"#, options: .regularExpression) != nil,
               name.range(of: #"^[a-fA-F0-9-]{16,}$"#, options: .regularExpression) == nil else { return nil }
         return name
@@ -57,8 +58,12 @@ struct VaultConflict: Decodable, Equatable, Identifiable, Sendable {
         incomingValue: String,
         acceptedByDeviceId: String,
         incomingByDeviceId: String,
-        status: String
+        status: String,
+        acceptedName: String? = nil,
+        incomingName: String? = nil
     ) {
+        self.acceptedName = Self.deviceName(acceptedName, id: acceptedByDeviceId)
+        self.incomingName = Self.deviceName(incomingName, id: incomingByDeviceId)
         self.conflictId = conflictId
         self.entityType = entityType
         self.entityId = entityId
@@ -130,7 +135,7 @@ struct VaultConflict: Decodable, Equatable, Identifiable, Sendable {
     }
 }
 
-enum VaultChoice: String, Encodable, Sendable {
+enum VaultChoice: String, Codable, Sendable {
     case keepAccepted = "keep_accepted"
     case applyIncoming = "apply_incoming"
 }
@@ -143,7 +148,7 @@ actor VaultConflictInbox {
     private struct Inbox: Decodable { let conflicts: [VaultConflict] }
     private struct Decision: Encodable { let choice: VaultChoice }
     private struct Resolution: Decodable { let ok: Bool; let conflict: VaultConflict }
-    enum Failure: Error { case busy, invalidRequest, rejected(Int), invalidResponse }
+    enum Failure: Error, Equatable { case busy, invalidRequest, rejected(Int), invalidResponse }
 
     private let baseURL: URL
     private let endpoint: URL

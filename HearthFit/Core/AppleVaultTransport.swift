@@ -22,6 +22,8 @@ enum BatchTransportError: Error { case tooLarge, busy }
 struct AppleVaultTransport: Sendable {
     let credentials: SyncCredentials
     var onRelayStatus: (@MainActor @Sendable (Bool) -> Void)?
+    var onReceipt: (@MainActor @Sendable (Int, Int) -> Void)?
+    var onFailure: (@MainActor @Sendable (SyncOutage.Cause) -> Void)?
     var send: PairedVaultTrendsClient.Transport
 
     init(credentials: SyncCredentials,
@@ -87,7 +89,8 @@ struct AppleVaultTransport: Sendable {
         try Task.checkCancellation()
         let status = (response as? HTTPURLResponse)?.statusCode
         if status == 401 || status == 403 { throw SyncClientError.deviceRevoked }
-        if batch, let status, status == 429 || (500...599).contains(status) {
+        if batch, let status, status == 408 || status == 429 || (500...599).contains(status) {
+            await onFailure?(status == 503 && credentials.baseURL.path == "/phone" ? .vault : .relay)
             await onRelayStatus?(true)
             throw BatchTransportError.busy
         }

@@ -95,6 +95,14 @@ final class AccountVaultController {
     private(set) var isBusy: Bool = false
     private(set) var statusMessage: String?
     private(set) var errorMessage: String?
+
+    // Service payloads and transport exceptions can contain addresses or identifiers.
+    private static func accountMessage(_ error: Error) -> String {
+        if let auth = error as? AccountAuthError { return auth.localizedDescription }
+        if let key = error as? AccountKeyError { return key.localizedDescription }
+        return "The account request couldn’t be completed. Try again."
+    }
+
     private(set) var linkedDevices: [AccountDeviceView] = []
     private(set) var consecutiveDiscoveryFailures: Int = 0
     private(set) var consecutivePollFailures: Int = 0
@@ -163,7 +171,7 @@ final class AccountVaultController {
         }
         if case .keyMismatch = phase { return "Sync stopped · Check vault" }
         if case .awaitingApproval(let pending) = phase {
-            return pending.vaultOnline ? "Connecting to Mac vault…" : "Your Mac vault is offline"
+            return pending.vaultOnline ? "Connecting to Mac vault…" : SyncCopy.vault
         }
         if case .noVaultLinked = phase, !accountSessionExpired { return "Waiting for Mac vault" }
         if let session {
@@ -288,7 +296,7 @@ final class AccountVaultController {
             restoreNonBusyPhase()
             return false
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.accountMessage(error)
             restoreNonBusyPhase()
             return false
         }
@@ -303,7 +311,7 @@ final class AccountVaultController {
             restoreNonBusyPhase()
             return false
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.accountMessage(error)
             restoreNonBusyPhase()
             return false
         }
@@ -356,7 +364,7 @@ final class AccountVaultController {
             restoreNonBusyPhase()
             return false
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.accountMessage(error)
             restoreNonBusyPhase()
             return false
         }
@@ -620,7 +628,7 @@ final class AccountVaultController {
             }
             return
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.accountMessage(error)
             restoreNonBusyPhase()
             if !isPaired {
                 consecutiveDiscoveryFailures += 1
@@ -758,7 +766,7 @@ final class AccountVaultController {
             let fp = (try? AccountKeyMatching.publicKeyFingerprint(credentials.vaultPubkeyHex)) ?? vault.verifiedFingerprint
             phase = .paired(vaultName: vault.deviceName, vaultFingerprint: fp, accountLinked: currentSession.isAccountLinkedPairing)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.accountMessage(error)
         }
     }
 
@@ -807,7 +815,7 @@ final class AccountVaultController {
             return
         } catch {
             guard !Task.isCancelled, session?.sessionId == currentSession.sessionId else { return }
-            errorMessage = error.localizedDescription
+            errorMessage = Self.accountMessage(error)
             restoreNonBusyPhase()
             consecutiveDiscoveryFailures += 1
             scheduleDiscoveryRetryIfEligible()
@@ -833,7 +841,7 @@ final class AccountVaultController {
                 vaultPubkey: vault.vaultPubkeyX25519
             )
         } catch {
-            phase = .keyMismatch(detail: error.localizedDescription)
+            phase = .keyMismatch(detail: Self.accountMessage(error))
             return
         }
 
@@ -1059,8 +1067,8 @@ final class AccountVaultController {
                 errorMessage = keyError.localizedDescription
                 return true
             } catch {
-                phase = .keyMismatch(detail: error.localizedDescription)
-                errorMessage = error.localizedDescription
+                phase = .keyMismatch(detail: Self.accountMessage(error))
+                errorMessage = Self.accountMessage(error)
                 return true
             }
         }
@@ -1332,7 +1340,7 @@ final class AccountVaultController {
             errorMessage = authError.localizedDescription
             return false
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.accountMessage(error)
             return false
         }
     }
@@ -1383,7 +1391,7 @@ final class AccountVaultController {
             errorMessage = authError.localizedDescription
             return false
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.accountMessage(error)
             return false
         }
     }

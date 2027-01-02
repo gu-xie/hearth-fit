@@ -692,6 +692,7 @@ struct TrainingSyncQueueState: Codable, Equatable, Sendable {
     var pairedVaultFingerprint: String? = nil
     var hasUnpairedLocalEdits: Bool = false
     var lastSyncedAt: Date?
+    var pendingChoices: [String: VaultChoice] = [:]
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
@@ -702,6 +703,7 @@ struct TrainingSyncQueueState: Codable, Equatable, Sendable {
         case pendingMutations = "pending_mutations"
         case pairedVaultFingerprint = "paired_vault_fingerprint"
         case lastSyncedAt = "last_synced_at"
+        case pendingChoices = "pending_choices"
         case hasUnpairedLocalEdits = "has_unpaired_local_edits"
     }
 
@@ -734,6 +736,7 @@ struct TrainingSyncQueueState: Codable, Equatable, Sendable {
         inFlightBatch = try container.decodeIfPresent(InFlightTrainingBatch.self, forKey: .inFlightBatch)
         pendingMutations = try container.decode([QueuedTrainingMutation].self, forKey: .pendingMutations)
         pairedVaultFingerprint = try container.decodeIfPresent(String.self, forKey: .pairedVaultFingerprint)
+        pendingChoices = try container.decodeIfPresent([String: VaultChoice].self, forKey: .pendingChoices) ?? [:]
         lastSyncedAt = try container.decodeIfPresent(Date.self, forKey: .lastSyncedAt)
         hasUnpairedLocalEdits = try container.decodeIfPresent(Bool.self, forKey: .hasUnpairedLocalEdits) ?? false
     }
