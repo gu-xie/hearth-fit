@@ -189,3 +189,24 @@ counters, and measures database, WAL and SHM lengths before closing the
 writer. The #252 starting population at a029e2c is 3,392,880,640 decimal
 bytes. A total over 3,732,168,704 blocks release. Never count the year of
 projected growth or an uncheckpointed WAL as extra space in this comparison.
+
+### Paired Android tab proof
+
+Use a fresh archive of the main commit being certified. Apply draw probes
+only in that archive, before building the two replicaGate variants in the
+[Android guide](../android-replica.md). Run first, resume, finish, populate
+and history. Install the optimized APK over the same pairing. Use the
+device panel's bound driver on this emulator and a new output directory.
+
+```sh
+python3 scripts/qa/canonical/mark_tabs.py "$archive/android"
+# Build and seed in the archive, then run the following from the QA tree.
+python3 scripts/qa/canonical/android_tabs.py "$driver" "$ANDROID_SERIAL" "$evidence/tabs"
+```
+
+Each round visits Week, Muscles, Journal, Health and Today. The clock starts
+in the tab selection callback. It stops after drawing the populated model,
+including all 1,825 dates for Health and the first visible workout for Journal.
+Retain all 100 samples, the video and its SHA-256. A missing or out-of-order
+draw invalidates the series. This test measures navigation within the app.
+It does not substitute for the process-start or encrypted transfer tests.
