@@ -1,4 +1,4 @@
-import { chromium, type Page } from "playwright-core";
+import type { Page } from "playwright-core";
 import { expect, it } from "vitest";
 import { browserRelay, origin } from "./analyticsBrowser";
 import { analyticsFixture } from "./analyticsFixture";
@@ -19,11 +19,9 @@ const snapshot = (page: Page) => page.evaluate(`new Promise(resolve => {
 // Real Worker, CSP, session, D1, Durable Object, WebSocket and browser storage.
 // Only the Mac's responses are synthetic. Block all non-Worker requests.
 it("joins paged analytics, drills into routes and sleep, exports and restores just the last complete revision", async () => {
-  const browser = await chromium.launch({channel:"chrome",headless:true});
-  const page = await browser.newPage({viewport:{width:1440,height:900}});
-  const fixture=await browserRelay(page);
+  const fixture=await browserRelay({viewport:{width:1440,height:900}});
   try {
-    const {mac,errors}=fixture;
+    const {page,mac,errors}=fixture;
     await page.clock.install();
     const respond = analyticsFixture();
     let offline = false, changing = false, revision = 81, interleave = false;
@@ -115,9 +113,7 @@ it("joins paged analytics, drills into routes and sleep, exports and restores ju
     await page.getByText("Your vault on the web").waitFor();
     expect(await snapshot(page)).toBeNull();
     expect(errors).toEqual([]);
-    mac.close(1000);
   } finally {
-    await browser.close();
     await fixture.dispose();
   }
 },30000);

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { chromium, type Page } from "playwright-core";
+import type { Page } from "playwright-core";
 import { expect, it } from "vitest";
 import expected from "../../../docs/sync/fixtures/canonical-v1/expected.json";
 import captures from "../../../vault/contracts/web-canonical-v1.json";
@@ -173,14 +173,11 @@ it("rerenders an offline Today at Chicago midnight across the repeated hour",()=
 });
 
 it("renders the vault's canonical screen inputs across a merge, deletion and civil-day change",async()=>{
-  const browser=await chromium.launch({channel:"chrome",headless:true});
   const dir=process.env.DASHBOARD_VIDEO;
   const viewport={width:1440,height:960};
-  const context=await browser.newContext({viewport,timezoneId:"Pacific/Kiritimati",locale:"en-CA",recordVideo:dir?{dir,size:viewport}:undefined});
-  const page=await context.newPage();
-  const fixture=await browserRelay(page);
+  const fixture=await browserRelay({viewport,timezoneId:"Pacific/Kiritimati",locale:"en-CA",recordVideo:dir?{dir,size:viewport}:undefined});
   try {
-    const {mac,errors}=fixture;
+    const {page,mac,errors}=fixture;
     let operation:Operation="snapshot";
     const requests:string[]=[];
     mac.addEventListener("message",event=>{
@@ -212,9 +209,6 @@ it("renders the vault's canonical screen inputs across a merge, deletion and civ
     expect(requests.filter(k=>k==="daily")).toHaveLength(2);
     expect(errors).toEqual([]);
   } finally {
-    await context.close();
-    await browser.close();
-    fixture.mac.close(1000);
     await fixture.dispose();
   }
 });
