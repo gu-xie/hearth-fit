@@ -52,6 +52,10 @@ function gate(archive, name) {
     if (bundle !== version || run(binary, "--smoke-test") !== "pulsebridge-vault " + version + " ok") {
       throw Error("Candidate version mismatch");
     }
+    if (version === "0.2.6") {
+      const counts = run("python3", join(root, "scripts/qa/canonical/release.py"), "--vault", binary);
+      console.log(counts);
+    }
     run("python3", join(root, "scripts/qa/verify-mac-vault-upgrade.py"),
       "--new-bin", binary, "--data-dir", join(dir, "synthetic"), "--candidate", version);
   } finally {
