@@ -1858,7 +1858,8 @@ fn get_audit_report(
     let mut rstmt = db
         .conn()
         .prepare(
-            "SELECT start_time, end_time, ecosystem, device_id, int_value
+            "SELECT start_time, end_time, ecosystem, device_id,
+                    COALESCE(int_value, CAST(ROUND(real_value) AS INTEGER))
              FROM raw_activity_samples
              WHERE is_deleted = 0 AND metric_type = 'steps'
                AND julianday(start_time) >= julianday(?1) AND julianday(start_time) < julianday(?2)
