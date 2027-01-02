@@ -1089,36 +1089,46 @@ async fn attach_route(
 }
 
 #[derive(Deserialize)]
-struct OverviewQuery {
+struct ReportingDayQuery {
     #[serde(default)]
     date: Option<String>,
 }
 
-fn day_utc_window(date_str: &str) -> (String, String) {
-    // Local CST (UTC-6) day window for the requested YYYY-MM-DD date.
-    if let Ok(d) = NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
-        let start = d.and_hms_opt(6, 0, 0).unwrap();
-        let end = start + Duration::hours(24);
-        return (
-            format!("{}Z", start.format("%Y-%m-%dT%H:%M:%S")),
-            format!("{}Z", end.format("%Y-%m-%dT%H:%M:%S")),
-        );
+impl ReportingDayQuery {
+    fn reporting_date(self) -> String {
+        // Older dashboards omit the audit date. Keep their seeded day deterministic.
+        self.date.unwrap_or_else(|| "2026-12-30".to_string())
     }
-    ("2026-12-30T06:00:00Z".to_string(), "2026-12-31T06:00:00Z".to_string())
+}
+
+fn day_utc_window(date_str: &str) -> Option<(String, String)> {
+    // Local CST (UTC-6) day window for the requested YYYY-MM-DD date.
+    let day = NaiveDate::parse_from_str(date_str, "%Y-%m-%d").ok()?;
+    let start = day.and_hms_opt(6, 0, 0)?;
+    let end = start.checked_add_signed(Duration::hours(24))?;
+    Some((
+        format!("{}Z", start.format("%Y-%m-%dT%H:%M:%S")),
+        format!("{}Z", end.format("%Y-%m-%dT%H:%M:%S")),
+    ))
 }
 
 async fn get_overview(
     State(state): State<AppState>,
-    Query(q): Query<OverviewQuery>,
+    Query(q): Query<ReportingDayQuery>,
 ) -> impl IntoResponse {
-    let req_date = q.date.unwrap_or_else(|| "2026-12-30".to_string());
+    let req_date = q.reporting_date();
     state.owner_reports.dashboard(Report::Overview(req_date.clone()), move |db| {
         get_overview_report(db, req_date)
     }).await
 }
 
 fn get_overview_report(db: &Database, req_date: String) -> Result<serde_json::Value, ReportError> {
-    let (day_start, day_end) = day_utc_window(&req_date);
+    let (day_start, day_end) = day_utc_window(&req_date).unwrap_or_else(|| {
+        (
+            "2026-12-30T06:00:00Z".to_string(),
+            "2026-12-31T06:00:00Z".to_string(),
+        )
+    });
 
     let total_steps: i64 = db
         .conn()
@@ -1792,11 +1802,33 @@ async fn restore_comparison_pair(
     }
 }
 
-async fn get_audit(State(state): State<AppState>) -> impl IntoResponse {
-    state.owner_reports.dashboard(Report::Audit, get_audit_report).await
+async fn get_audit(
+    State(state): State<AppState>,
+    Query(q): Query<ReportingDayQuery>,
+) -> impl IntoResponse {
+    let date = q.reporting_date();
+    let Some((day_start, day_end)) = day_utc_window(&date) else {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "invalid_date",
+            "Expected YYYY-MM-DD",
+        );
+    };
+
+    state
+        .owner_reports
+        .dashboard(Report::Audit(date.clone()), move |db| {
+            get_audit_report(db, &date, &day_start, &day_end)
+        })
+        .await
 }
 
-fn get_audit_report(db: &Database) -> Result<serde_json::Value, ReportError> {
+fn get_audit_report(
+    db: &Database,
+    date: &str,
+    day_start: &str,
+    day_end: &str,
+) -> Result<serde_json::Value, ReportError> {
     let mut stmt = db
         .conn()
         .prepare(
@@ -1828,20 +1860,21 @@ fn get_audit_report(db: &Database) -> Result<serde_json::Value, ReportError> {
         .map(|rows| rows.filter_map(|r| r.ok()).collect())
         .unwrap_or_default();
 
-    // Also include raw minute-by-minute dual-wear observations using parsed temporal comparison (H8).
+    // Group by start minute in the dashboard. Never attribute a whole workout or
+    // multi-minute step aggregate to a single minute.
     let mut rstmt = db
         .conn()
         .prepare(
             "SELECT start_time, end_time, ecosystem, device_id, int_value
              FROM raw_activity_samples
              WHERE is_deleted = 0 AND metric_type = 'steps'
-               AND julianday(start_time) >= julianday('2026-12-30T16:15:00Z')
-               AND julianday(end_time) <= julianday('2026-12-30T16:30:00Z')
-             ORDER BY julianday(start_time) ASC, ecosystem DESC",
+               AND julianday(start_time) >= julianday(?1) AND julianday(start_time) < julianday(?2)
+               AND julianday(end_time) BETWEEN julianday(start_time) AND julianday(start_time, '+1 minute')
+             ORDER BY julianday(start_time) ASC, ecosystem DESC, id",
         )
         .unwrap();
     let raw_dual_minutes: Vec<serde_json::Value> = rstmt
-        .query_map([], |r| {
+        .query_map(params![day_start, day_end], |r| {
             Ok(serde_json::json!({
                 "start_time": r.get::<_, String>(0)?,
                 "end_time": r.get::<_, String>(1)?,
@@ -1855,6 +1888,7 @@ fn get_audit_report(db: &Database) -> Result<serde_json::Value, ReportError> {
 
     Ok(serde_json::json!({
         "intervals": intervals,
+        "date": date,
         "raw_dual_minutes": raw_dual_minutes
     }))
 }

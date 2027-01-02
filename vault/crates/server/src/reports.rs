@@ -27,7 +27,7 @@ pub(crate) enum Report {
     Triage,
     Comparisons,
     Comparison(String),
-    Audit,
+    Audit(String),
     Policy,
     Diagnostics,
     Conflicts(Option<String>, Option<String>, Option<String>),
