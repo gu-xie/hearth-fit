@@ -820,9 +820,7 @@ fn ingest_health(
             if pending && !state.indexing.swap(true, Ordering::AcqRel) {
                 let running = state.indexing.clone();
                 tokio::task::spawn_blocking(move || {
-                    if let Ok(mut db) = writer.lock() {
-                        let _ = db.finish_bulk_index();
-                    }
+                    let _ = writer.blocking_lock().finish_bulk_index();
                     running.store(false, Ordering::Release);
                 });
             }
@@ -862,6 +860,8 @@ fn ingest_health(
                     resp.vault_revision
                 ),
             );
+            drop(db);
+            state.checkpoint_after_upload();
             state.emit_event(
                 "canonical_health_ingested",
                 serde_json::json!({
