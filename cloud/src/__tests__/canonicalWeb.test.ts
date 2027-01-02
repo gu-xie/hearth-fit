@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import type { Page } from "playwright-core";
 import { expect, it } from "vitest";
 import expected from "../../../docs/sync/fixtures/canonical-v1/expected.json";
@@ -30,9 +30,9 @@ function encode(v:unknown):string {
 // Resolve only the keys selected by the browser against the vault test
 // build's pre-redaction projection. The browser receives only the wire half.
 // No transfer fixture or reference records are used to reconstruct a screen.
-function inputs(operation:Operation) {
+function inputs(source:typeof captures[Operation]) {
   const rows=new Map<string,RecordInput>();
-  for (const [key,record] of Object.entries(captures[operation].inputs)) {
+  for (const [key,record] of Object.entries(source.inputs)) {
     const input=structuredClone(record) as RecordInput;
     const d=input.data;
     if ("sources" in d) {
@@ -48,8 +48,10 @@ function inputs(operation:Operation) {
   return rows;
 }
 
-async function capture(page:Page,operation:Operation) {
-  const rows=inputs(operation);
+async function capture(page:Page,operation:Operation|"new_year"|"midnight"|"stale") {
+  const golden=operation==="snapshot" || operation==="changes";
+  const source=golden?captures[operation]:releaseFixture(operation);
+  const rows=inputs(source);
   const report=await page.evaluate(`new Promise(resolve=>{
     const open=indexedDB.open("hearth-dashboard");
     open.onsuccess=()=>{
@@ -59,7 +61,7 @@ async function capture(page:Page,operation:Operation) {
     };
   })`) as Omit<typeof wire.snapshot.overview,"workouts"|"days"> & {workouts:Workout[];days:typeof wire.snapshot.daily.days;strength:typeof wire.snapshot.strength.workouts};
   const {today,reporting_time_zone,source_counts}=report.canonical;
-  expect(report.vault_revision).toBe(operation==="snapshot"?10:12);
+  expect(report.vault_revision).toBe(source.wire.overview.vault_revision);
   expect(reporting_time_zone).toBe("America/Chicago");
   expect(rows.get("today")!.data).toMatchObject(today);
   expect(rows.get("all")!.data).toEqual({source_counts});
@@ -107,15 +109,23 @@ async function capture(page:Page,operation:Operation) {
   for (const w of report.workouts) {
     await page.locator('tr[data-workout="'+w.key+'"]').click();
     const detail=page.locator(".ov-detail-body");
-    await detail.getByText("Strength session summary",{exact:true}).waitFor();
+    if (golden) await detail.getByText("Strength session summary",{exact:true}).waitFor();
+    else await detail.getByText(/Read-only · Edit on phone/).waitFor();
     expect(await detail.innerText()).toContain(w.effort+"/10");
     const input=lookup(w.key).data;
     if (!("sets" in input) || !input.sets) throw Error("Missing attached sets");
     expect(await detail.locator(".hfw-set").count()).toBe(input.sets.length);
     for (const set of input.sets) expect(await detail.innerText()).toContain(set.reps+" × "+set.weight_g/1000+" kg");
-    if (w.hr_samples) expect(await detail.innerText()).toContain("Health Connect · 120 bpm average · 130 bpm peak · 2 samples");
+    if (w.hr_samples) expect(await detail.innerText()).toContain(w.hr_sources.join(", ")+" · 120 bpm average · 130 bpm peak · 2 samples");
     screens.workout_details.records.push(lookup(w.key));
     await page.getByRole("button",{name:"Close",exact:true}).click();
+  }
+  if (!golden) {
+    await nav(/^Account$/);
+    await page.getByText("Apple Health 4 · Health Connect 2 · Hearth Fit 1",{exact:true}).waitFor();
+    writeFileSync(process.env.WEB_CANONICAL_CAPTURE_DIR+"/web-"+operation+".json",
+      encode({version:1,revision:report.vault_revision,reporting_date:today.date,reporting_time_zone,records,screens}));
+    return;
   }
   await nav(/^Strength/);
   expect(await page.locator('select[aria-label="Exercise"]').inputValue()).toBe("Row");
@@ -212,3 +222,35 @@ it("renders the vault's canonical screen inputs across a merge, deletion and civ
     await fixture.dispose();
   }
 });
+
+
+function releaseFixture(name:string):typeof captures.snapshot {
+  return JSON.parse(readFileSync(process.env.CANONICAL_QA_EXPORT+"/wire-"+name+".json","utf8"));
+}
+
+if (process.env.CANONICAL_QA_EXPORT) {
+  for (const name of ["new_year","midnight","stale"] as const) {
+    it("renders the encrypted vault publication for "+name,async()=>{
+      const {wire}=releaseFixture(name);
+      const fixture=await browserRelay({viewport:{width:1440,height:960},timezoneId:"Pacific/Kiritimati",locale:"en-CA"});
+      try {
+        const {page,mac,errors}=fixture;
+        mac.addEventListener("message",event=>{
+          const {id,analytics}=JSON.parse(String(event.data));
+          const key=analytics.kind==="workout"?analytics.key:analytics.kind+(analytics.page?"-"+analytics.page:"");
+          const report=(wire as Record<string,unknown>)[key];
+          if (!report) throw Error("Missing synthetic page");
+          mac.send(JSON.stringify({id,state:"online",report}));
+        });
+        await page.clock.setFixedTime(wire.overview.snapshot_at);
+        await page.goto(origin);
+        await page.locator(".ov-week button").first().waitFor();
+        expect(await page.locator(".ov-sleep strong").innerText()).toBe(name==="new_year"?"8h 0m":"–");
+        await capture(page,name);
+        expect(errors).toEqual([]);
+      } finally {
+        await fixture.dispose();
+      }
+    });
+  }
+}

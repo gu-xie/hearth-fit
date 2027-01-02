@@ -1,16 +1,11 @@
 """An independent synthetic run through the release controller, with negative controls."""
 
 import copy
-import tempfile
 import unittest
 from datetime import datetime
-from pathlib import Path
 
 from parity import GateError, contract, load
-from release import run
 from scenario import CLOCKS, HC, HK, LOCAL, MISSING, NATIVE, NIGHTS, ZONE, ms, night
-from test_faults import LocalProbe
-from test_measurements import sample
 from test_parity import captures_for
 
 
@@ -50,82 +45,7 @@ def new_year(now):
     return contract.normalize({(r["kind"], r["id"]): r for r in rows}, ZONE)
 
 
-class TestRig:
-    def __init__(self, path):
-        self.active = None
-        self.stopped = False
-        self.directory = path
-        self.inputs = []
-        self.views = {}
-        self.failed = None
-
-    def fixtures(self, platform, device=""):
-        roles = ("web",) if platform == "web" else (platform + "_store", platform + "_model")
-        return {op: {role: self(role, "capture", case=op, revision=revision) for role in roles}
-                for op, revision in (("snapshot", 10), ("changes", 12))}
-
-    def __call__(self, role, action, **params):
-        if self.failed == (role, action):
-            raise GateError("injected device failure")
-        if action == "start":
-            return dict(records=0, version="0.2.6")
-        if action == "stop":
-            self.stopped = True
-            return dict(running=False)
-        if action == "boot":
-            assert self.active is None
-            self.active = role
-            return dict(virtual_devices=1, platform=role, device_id="virtual")
-        if action == "shutdown":
-            assert self.active == role
-            self.active = None
-            return dict(virtual_devices=0)
-        if action == "import":
-            self.inputs.append(params)
-            stage = params["batch"].get("sleep_sessions", [None])[-1]
-            return dict(provider=stage, persisted=stage, uploaded=stage, acknowledged=True)
-        if action == "raw":
-            return night(NIGHTS[-1], True)
-        if action == "freeze":
-            return dict(revision=100 + list(CLOCKS.values()).index(params["now_ms"]))
-        if action == "capture":
-            case = params["case"]
-            if case not in self.views:
-                state = new_year(CLOCKS[case]) if case in CLOCKS else contract.replay()[case]
-                self.views[case] = captures_for(state, params["revision"])
-            return self.views[case][role]
-        if action == "benchmark":
-            return sample()
-        if action == "reset":
-            self.probe = LocalProbe(self.directory / role)
-        return self.probe(action, **params)
-
-
 class Release(unittest.TestCase):
-    def test_serial_release(self):
-        with tempfile.TemporaryDirectory() as directory:
-            rig = TestRig(Path(directory))
-            metrics = run(rig, "synthetic", rig.fixtures)
-            self.assertIsNone(rig.active)
-            self.assertTrue(rig.stopped)
-            self.assertEqual(set(metrics), {"android", "ios"})
-            self.assertEqual([event["source"] for event in rig.inputs[:8]], [HC, HK] * 4)
-            self.assertEqual(rig.inputs[9]["batch"]["sleep_sessions"][0],
-                             rig.inputs[1]["batch"]["sleep_sessions"][0])
-            self.assertTrue(rig.inputs[8]["batch"]["sleep_sessions"][1]["is_deleted"])
-            for phone in metrics.values():
-                self.assertEqual(phone["committed_pages"], 4)
-                self.assertTrue(all(type(n) is int for n in phone.values()))
-
-    def test_failure_shuts_down_and_does_not_retry(self):
-        with tempfile.TemporaryDirectory() as directory:
-            rig = TestRig(Path(directory))
-            rig.failed = ("android", "import")
-            with self.assertRaises(GateError):
-                run(rig, "synthetic", rig.fixtures)
-            self.assertIsNone(rig.active)
-            self.assertTrue(rig.stopped)
-
     def test_unanimously_wrong_does_not_pass(self):
         from scenario import check_history
         for name, now in CLOCKS.items():

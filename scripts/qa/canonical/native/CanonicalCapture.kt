@@ -2,6 +2,8 @@ package app.hearthfit.android.ui.health
 
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import app.hearthfit.core.TrainingJourney
+import java.time.temporal.WeekFields
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import org.junit.Test
@@ -13,7 +15,11 @@ class CanonicalCapture {
         check(context.packageName == "app.hearthfit.android.replicatest")
         val credentials = VaultSyncCredentials(deviceId = "synthetic", deviceToken = "fixture",
             vaultPublicKeyHex = "73".repeat(32))
-        val files = ReplicaFiles(context)
+        // The unpaired application legitimately erases its own replicas on startup.
+        // Keep this synthetic pairing in the test sandbox across process deaths.
+        val files = ReplicaFiles(object : android.content.ContextWrapper(context) {
+            override fun getNoBackupFilesDir() = File(context.noBackupFilesDir, "canonical-test")
+        })
         fun open() = CanonicalReplica(files.connect(credentials))
         fun row(kind: String, id: String, data: String) = buildJsonObject {
             put("kind", kind)
@@ -24,13 +30,14 @@ class CanonicalCapture {
         fun save(name: String, payload: JsonObject) = File(context.cacheDir, name).writeText(payload.toString())
 
         try {
-            for (op in listOf("snapshot", "changes")) {
+            for (op in listOf("snapshot", "changes", "new_year", "midnight", "stale")) {
+                if (op != "changes") files.unlink()
                 val pages = instrumentation.context.assets.open("canonical-v1/$op.json").bufferedReader()
                     .use { Json.parseToJsonElement(it.readText()).jsonArray }
                 for (page in pages) {
                     val replica = open()
                     val request = replica.position()
-                    check(request.operation == op)
+                    check(request.operation == (if (op == "changes") "changes" else "snapshot"))
                     check(request.cursor == page.jsonObject.getValue("cursor").jsonPrimitive.contentOrNull)
                     replica.applyPage(request, page.jsonObject.getValue("response").toString())
                     files.close()
@@ -66,12 +73,20 @@ class CanonicalCapture {
                     putJsonObject("screens") {
                         for ((name, screen) in screens) putJsonObject(name) {
                             val result = model.screen(screen)
-                            put("records", records(result))
-                            result.totals?.let { t ->
+                            if (result.totals == null) {
+                                put("records", records(result))
+                            } else {
+                                val period = TrainingJourney.Period.entries.single { ReplicaScreen.journal(it) == screen }
+                                val journey = result.journey(period, "", WeekFields.ISO)
+                                val byId = result.workouts.associateBy { "health." + it.uuid.toString().uppercase() }
+                                put("records", JsonArray(journey.entries.map { entry ->
+                                    val item = byId.getValue(entry.id)
+                                    row("workout", item.id, Json.encodeToString(item.data))
+                                }))
                                 putJsonObject("totals") {
-                                    put("workouts", t.count)
-                                    put("active_days", t.dates)
-                                    put("active_ms", t.activeMs)
+                                    put("workouts", journey.entries.size)
+                                    put("active_days", journey.days)
+                                    put("active_ms", kotlin.math.round(journey.elapsed * 1000).toLong())
                                 }
                             }
                         }

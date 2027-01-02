@@ -1,133 +1,184 @@
 #!/usr/bin/env python3
-"""Run the v1 release gate against an isolated candidate and serial native probes."""
+"""Canonical v1 QA. Run fast on Linux, capture on a Mac, verify before signing."""
 
 import argparse
+import gzip
+import hashlib
+import shutil
 import json
 import os
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
 from pathlib import Path
 
-from faults import faults
 from measurements import GateError, performance, require
-from native import collect
-from parity import compare, contract, load
-from scenario import CLOCKS, HC, NIGHTS, TRACE, ZONE, check_history, imports, night
+from native import OPERATIONS, collect, measure_pages, run
+from parity import ROOT, compare, contract, load, model_hashes
+from scenario import CLOCKS, check_history
 
-PHONES = ("android", "ios")
-
-
-class Driver:
-    """Private request/response pipes. No payload, cursor or device output goes to logs."""
-
-    def __init__(self, executable, workspace):
-        self.executable = executable
-        self.workspace = workspace
-
-    def __call__(self, role, action, **args):
-        request = dict(role=role, action=action, **args)
-        child = subprocess.run([self.executable], cwd=self.workspace, input=contract.encode(request),
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                               env={**os.environ, "PULSEBRIDGE_NO_KEYCHAIN": "1"})
-        require(child.returncode == 0, role + " " + action + " failed")
-        return load(child.stdout.decode("utf-8"))
+CARGO = ["cargo", "test", "--locked", "--manifest-path", "vault/Cargo.toml"]
+DEVICES = ("android", "pro", "duo")
+VERSION = "0.2.7"
+SCALE = 4_800_002
 
 
-@contextmanager
-def device(driver, phone):
-    try:
-        status = driver(phone, "boot")
-        require(status["virtual_devices"] == 1 and status["platform"] == phone,
-                "need one isolated virtual device")
-        yield status["device_id"]
-    finally:
-        require(driver(phone, "shutdown") == {"virtual_devices": 0}, "device still running")
+def read(path):
+    require(path.is_file(), "missing " + path.name)
+    return load(path.read_text(encoding="utf-8"))
 
 
-def capture(driver, roles, case, **params):
-    return {role: driver(role, "capture", case=case, **params) for role in roles}
+def publish(work):
+    expected = read(contract.ROOT / "expected.json")
+    require(contract.replay() == expected, "invalid contract vectors")
+    run(ROOT, CARGO + ["-p", "pulsebridge-core", "--features", "analytics-v2", "--lib",
+                       "web_analytics::tests::"], CANONICAL_QA_EXPORT=str(work))
+    run(ROOT / "cloud", ["npm", "test", "--", "canonicalWeb.test.ts"],
+        CANONICAL_QA_EXPORT=str(work), WEB_CANONICAL_CAPTURE_DIR=str(work), DASHBOARD_VIDEO="")
+    result = {}
+    for op in OPERATIONS:
+        vault = read(work / ("vault-" + op + ".json"))
+        web = read(work / (("" if op in expected else "web-") + op + ".json"))
+        if op in CLOCKS:
+            check_history(vault, CLOCKS[op])
+        else:
+            pages = read(contract.ROOT / (op + ".json"))
+            require(vault["revision"] == pages[-1]["response"]["revision"], "wrong vector revision")
+        context = ("revision", "reporting_date", "reporting_time_zone")
+        require(all(web[k] == vault[k] for k in context), "web context mismatch")
+        hashes = model_hashes(vault, "vault")
+        require(hashes == model_hashes(web, "web"), "web diverged on " + op)
+        if op in expected:
+            for name, screen in expected[op]["screens"].items():
+                require(hashes[name] == screen["sha256"], "wrong vector on " + name)
+        result[op] = {"vault": vault, "web": web}
+    require(result["midnight"]["vault"]["revision"] > result["new_year"]["vault"]["revision"],
+            "midnight did not advance revision")
+    return result
 
 
-def run(driver, binary, fixtures=collect):
-    # Explicit clock, disposable vault, no account discovery and no live device reads.
-    expected = load((contract.ROOT / "expected.json").read_text())
-    require(contract.replay() == expected, "invalid canonical fixtures")
-    metrics = {}
-    try:
-        ready = driver("vault", "start", binary=str(binary), zone=ZONE, now_ms=CLOCKS["new_year"])
-        require(ready == {"records": 0, "version": "0.2.6"}, "expected an empty candidate vault")
-        # The Android provider reads a synthetic SDK session. Preserve its identity
-        # through pending persistence and the actual upload, including the ack.
-        with device(driver, "android"):
-            for index, (source, batch) in enumerate(imports()):
-                role = "android" if source == HC else "vault"
-                result = driver(role, "import", source=source, batch=batch, sequence=index)
-                require(result["acknowledged"] is True, "unacknowledged import")
-                traced = [s for s in batch.get("sleep_sessions", []) if s["origin_record_id"] == TRACE]
-                if role == "android" and traced:
-                    for stage in ("provider", "persisted", "uploaded"):
-                        require(result[stage] == traced[0], "session changed at " + stage)
-        require(driver("vault", "raw", source=HC, id=TRACE) == night(NIGHTS[-1], True),
-                "provider session missing after Apple backfill")
-        cases = {}
-        previous = 0
-        for name, clock in CLOCKS.items():
-            revision = driver("vault", "freeze", now_ms=clock)["revision"]
-            require(revision >= previous and (name != "midnight" or revision > previous),
-                    "rollover did not advance the revision")
-            previous = revision
-            cases[name] = dict(revision=revision, now_ms=clock)
-        captures = {name: capture(driver, ("vault", "web"), name, **params)
-                    for name, params in cases.items()}
-        vectors = fixtures("web")
-        for op in ("snapshot", "changes"):
-            pages = load((contract.ROOT / (op + ".json")).read_text())
-            revision = pages[-1]["response"]["revision"]
-            vectors[op].update(capture(driver, ("vault",), op, revision=revision, pages=pages))
-        for phone in PHONES:
-            with device(driver, phone) as device_id:
-                native = fixtures(phone, device_id)
-                for op, observations in vectors.items():
-                    observations.update(native[op])
-                for name, params in cases.items():
-                    captures[name].update(capture(driver, (phone + "_store", phone + "_model"),
-                                                  name, **params))
-                metrics[phone] = {"committed_pages": faults(
-                    lambda action, **args: driver(phone, action, **args))}
-                # Separate cold namespace. Pin the snapshot, ingest against the
-                # following revision and quiesce before the unchanged relaunch.
-                measurement = driver(phone, "benchmark", days=90, samples=20)
-                metrics[phone].update(performance(measurement))
-        for name, observations in captures.items():
-            vault = observations["vault"]
-            require(vault["revision"] == cases[name]["revision"], "unrequested revision")
-            check_history(vault, CLOCKS[name])
-            compare(observations)
-        for name, observations in vectors.items():
-            pages = load((contract.ROOT / (name + ".json")).read_text())
-            require(observations["vault"]["revision"] == pages[-1]["response"]["revision"],
-                    "wrong fixture revision")
-            compare(observations, expected[name])
-        return metrics
-    finally:
-        require(driver("vault", "stop") == {"running": False}, "candidate vault still running")
+def capture(work, args):
+    observations = publish(work)
+    if args.command == "fast":
+        return {op: model_hashes(o["web"], "web") for op, o in observations.items()}
+    require(args.pro != args.duo, "two distinct simulators required")
+    run(ROOT, CARGO + ["-p", "pulsebridge-server", "--test", "canonical_feed_tests",
+                       "new_year_health_connect_nights_survive_interleaved_imports_and_vault_restart", "--", "--exact"])
+    run(ROOT, CARGO + ["-p", "pulsebridge-server", "--test", "canonical_feed_tests",
+                       "health_connect_provider_to_vault", "--", "--ignored", "--exact"])
+    run(ROOT, ["swift", "test", "--filter", "canonicalReplica"])
+    android = collect("android", args.android, work)
+    result = {}
+    raw = {}
+    for name in ("pro", "duo"):
+        ios = collect("ios", getattr(args, name), work)
+        raw[name] = {op: {**models, **ios[op], **android[op]} for op, models in observations.items()}
+        result[name] = verify_cases(raw[name])
+    require(result["pro"] == result["duo"], "simulator disagreement")
+    if args.evidence:
+        args.evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (args.evidence / "captures.json").open("xb") as output:
+            output.write(contract.encode(raw))
+    return result
+
+
+def verify_cases(cases):
+    require(set(cases) == set(OPERATIONS), "incomplete capture set")
+    expected = contract.replay()
+    for op, clock in CLOCKS.items():
+        check_history(cases[op]["vault"], clock)
+    require(cases["midnight"]["vault"]["revision"] > cases["new_year"]["vault"]["revision"],
+            "no midnight transition")
+    return {op: compare(value, expected.get(op)) for op, value in cases.items()}
+
+
+def volume(evidence=None, device=None):
+    env = os.environ.copy()
+    if evidence:
+        evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = evidence / "vault.jsonl"
+        env["CANONICAL_VOLUME_ROWS"] = str(path.resolve())
+    command = ["cargo", "run", "--release", "--locked", "--manifest-path",
+               "vault/Cargo.toml", "-p", "pulsebridge-core", "--example", "canonical_release"]
+    env.pop("CANONICAL_PHONE_PAGES", None)
+    if device:
+        env["CANONICAL_PHONE_PAGES"] = "1"
+    with subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                          stdin=subprocess.DEVNULL) as host:
+        try:
+            if device:
+                samples = measure_pages(device, int(host.stdout.readline()))
+            data = host.stdout.read()
+            require(host.wait() == 0, "Vault volume probe failed")
+        finally:
+            if host.poll() is None:
+                host.terminate()
+    if evidence:
+        with path.open("rb") as rows, gzip.open(str(path) + ".gz", "xb", compresslevel=1) as out:
+            shutil.copyfileobj(rows, out)
+        path.unlink()
+    result = load(data.decode())
+    require(result["records"] == SCALE, "wrong pinned row count")
+    if device:
+        result["durable_ns"] = samples
+    times = result["durable_ns" if device else "pages_ns"]
+    require(len(times) == 20 and all(type(n) is int and n > 0 for n in times), "missing 90-day reads")
+    result["p95_ns"] = sorted(times)[18]
+    print(json.dumps(result, sort_keys=True), flush=True)
+    require(result["p95_ns"] < 500_000_000, "90-day p95 reached 500 ms")
+    return result
+
+
+def verify(candidate, evidence):
+    # Never use a successful fast run or a small capture as release evidence.
+    from volume import check_volume
+    manifest = read(evidence / "manifest.json")
+    require(manifest["version"] == VERSION and
+            manifest["vault_sha256"] == hashlib.sha256(candidate.read_bytes()).hexdigest(),
+            "wrong candidate binary")
+    report = read(evidence / "captures.json")
+    require(set(report) == {"pro", "duo"} and verify_cases(report["pro"]) == verify_cases(report["duo"]),
+            "incomplete device matrix or simulator disagreement")
+    reference = volume()
+    check_volume(evidence, reference)
+    result = {}
+    for phone in DEVICES:
+        run_data = read(evidence / (phone + ".json"))
+        require(run_data["full"]["records"] == SCALE, "fixture-sized performance run")
+        movie = evidence / (phone + ".mp4")
+        require(movie.is_file(), "missing cold launch video")
+        seconds = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=duration", "-of", "csv=p=0", str(movie)])
+        result[phone] = performance(run_data)
+        require(float(seconds) * 1e9 >= result[phone]["offline_ns"], "incomplete cold launch video")
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--vault", type=Path, required=True, help="unpacked candidate executable")
-    parser.add_argument("--driver", type=Path, default=os.getenv("HEARTH_CANONICAL_DRIVER"),
-                        help="native release test driver (or HEARTH_CANONICAL_DRIVER)")
+    parser.add_argument("command", choices=["fast", "capture", "volume", "verify"])
+    parser.add_argument("--vault", type=Path)
+    parser.add_argument("--evidence", type=Path, default=os.getenv("HEARTH_CANONICAL_EVIDENCE"))
+    for device in DEVICES:
+        parser.add_argument("--" + device)
     args = parser.parse_args()
-    if not args.driver or not args.driver.is_file() or not os.access(args.driver, os.X_OK):
-        parser.error("an executable native release driver is required")
-    if not args.vault.is_file() or not os.access(args.vault, os.X_OK):
-        parser.error("an executable candidate vault is required")
-    with tempfile.TemporaryDirectory(prefix="canonical-qa-") as workspace:
-        metrics = run(Driver(args.driver.resolve(), workspace), args.vault.resolve())
-    print(json.dumps(metrics, sort_keys=True))
+    os.environ["PULSEBRIDGE_NO_KEYCHAIN"] = "1"
+    if args.command == "volume":
+        devices = [getattr(args, k) for k in DEVICES if getattr(args, k)]
+        if len(devices) > 1:
+            parser.error("measure one phone at a time")
+        volume(args.evidence, devices[0] if devices else None)
+        return
+    if args.command == "verify":
+        if not args.vault or not args.evidence:
+            parser.error("verify needs --vault and --evidence or HEARTH_CANONICAL_EVIDENCE")
+        result = verify(args.vault, args.evidence)
+    else:
+        if args.command == "capture" and not all(getattr(args, k) for k in DEVICES):
+            parser.error("capture needs --android emulator-PORT --pro UDID --duo UDID")
+        with tempfile.TemporaryDirectory(prefix="canonical-qa-") as directory:
+            result = capture(Path(directory), args)
+    print(json.dumps(result, sort_keys=True))
 
 
 if __name__ == "__main__":

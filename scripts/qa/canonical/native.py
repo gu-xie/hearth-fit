@@ -9,9 +9,11 @@ from pathlib import Path
 
 from measurements import require
 from parity import ROOT, load
+from scenario import CLOCKS
+from mark_journal import instrument
 
 HERE = Path(__file__).resolve().parent
-OPERATIONS = ("snapshot", "changes")
+OPERATIONS = ("snapshot", "changes", *CLOCKS)
 
 
 def run(work, command, **env):
@@ -34,61 +36,109 @@ def stage(work, *paths):
             shutil.copyfile(src, dest)
 
 
-def ios(work, device):
+def inputs(work, exports):
+    for case in CLOCKS:
+        name = case + ".json"
+        shutil.copyfile(exports / name, work / "docs/sync/fixtures/canonical-v1" / name)
+
+
+def ios(work, device, exports=None, port=None):
     require(re.fullmatch(r"[A-Fa-f0-9-]{36}", device), "expected simulator UDID")
     stage(work, "HearthFit", "Package.swift", "Package.resolved", "vault/bridges/ios/PulseBridgeKit",
           "docs/sync/fixtures")
+    # The simulator-only account fixture references this UI launcher, excluded by SwiftPM.
+    shutil.copyfile(work / "HearthFit/UI/AccountWebAuthSession.swift",
+                    work / "HearthFit/Core/AccountWebAuthSession.swift")
     tests = work / "Tests/HearthFitCoreTests"
     tests.mkdir(parents=True)
-    shutil.copyfile(HERE / "native/CanonicalCapture.swift", tests / "CanonicalCapture.swift")
-    run(work, ["xcodebuild", "test", "-scheme", "HearthFitCore",
+    if port is None:
+        inputs(work, exports)
+        name = "CanonicalCapture.swift"
+    else:
+        (work / "qa-port").write_text(str(port))
+        name = "CanonicalPages.swift"
+    shutil.copyfile(HERE / "native" / name, tests / name)
+    run(work, ["xcodebuild", "test", "-scheme", "HearthFitCore-Package",
                "-destination", "platform=iOS Simulator,id=" + device,
                "-derivedDataPath", str(work / "DerivedData"), "-parallel-testing-enabled", "NO",
                "-jobs", "2", "COMPILER_INDEX_STORE_ENABLE=NO", "DEBUG_INFORMATION_FORMAT=dwarf"])
 
 
-def android(work, device):
+def android(work, device, exports):
     require(re.fullmatch(r"emulator-[0-9]+", device), "expected Android emulator")
     stage(work, "android", "vault/contracts", "docs/sync/fixtures", "HearthFit/CardioReport.bundle")
     project = work / "android"
+    inputs(work, exports)
+    instrument(project)
     tests = project / "app/src/androidTest/java/app/hearthfit/android/ui/health"
     tests.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(HERE / "native/CanonicalCapture.kt", tests / "CanonicalCapture.kt")
+    for file in (HERE / "native").glob("*.kt"):
+        shutil.copyfile(file, tests / file.name)
     run(project, ["./gradlew", "--no-daemon", "--max-workers=2", "-Phearth.replicaGate",
                   ":app:assembleDebug", ":app:assembleDebugAndroidTest"])
     adb = ["adb", "-s", device]
     apks = project / "app/build/outputs/apk"
     for apk in ("debug/app-debug.apk", "androidTest/debug/app-debug-androidTest.apk"):
         run(apks, adb + ["install", "-r", "-t", apk])
-    result = subprocess.check_output(adb + [
-        "shell", "am", "instrument", "-w", "-e", "class",
-        "app.hearthfit.android.ui.health.CanonicalCapture",
-        "app.hearthfit.android.replicatest.test/androidx.test.runner.AndroidJUnitRunner",
-    ], stderr=subprocess.DEVNULL)
-    require(b"OK (1 test)" in result, "Android instrumentation did not complete")
+    def test(name, *args):
+        return subprocess.check_output(adb + [
+            "shell", "am", "instrument", "-w", "-e", "class",
+            "app.hearthfit.android.ui.health." + name, *args,
+            "app.hearthfit.android.replicatest.test/androidx.test.runner.AndroidJUnitRunner",
+        ], stderr=subprocess.DEVNULL)
+
+    require(b"OK (1 test)" in test("CanonicalCapture"), "Android capture failed")
+    for index in range(4):
+        for fault in ("before", "after"):
+            phase = f"{index}-{fault}"
+            result = test("CanonicalFaults", "-e", "boundary", phase)
+            marker = read_android(device, "boundary")
+            require(b"Process crashed" in result and marker == phase.encode(), "wrong process death")
+    result = test("CanonicalFaults", "-e", "boundary", "4-verify")
+    require(b"OK (1 test)" in result, "Android did not converge")
 
 
-def collect(platform, device=""):
-    """Call inside a single owned virtual device session. Never reuse old output."""
-    with tempfile.TemporaryDirectory(dir=Path.home() / "src", prefix="canonical-capture-") as directory:
+def read_android(device, file):
+    return subprocess.check_output(["adb", "-s", device, "exec-out", "run-as",
+        "app.hearthfit.android.replicatest", "cat", "cache/" + file], stderr=subprocess.DEVNULL)
+
+
+def collect(platform, device, exports):
+    # The simulator test bundle reads the staged inputs via #filePath. Keep
+    # them under the developer home, outside the host-only temporary sandbox.
+    with tempfile.TemporaryDirectory(dir=Path.home(), prefix="canonical-capture-") as directory:
         work = Path(directory)
-        if platform == "web":
-            run(ROOT / "cloud", ["npm", "test", "--", "canonicalWeb.test.ts"],
-                WEB_CANONICAL_CAPTURE_DIR=str(work), DASHBOARD_VIDEO="")
-            return {op: {"web": load((work / (op + ".json")).read_text())} for op in OPERATIONS}
         if platform == "ios":
-            ios(work, device)
+            ios(work, device, exports)
         else:
-            android(work, device)
+            android(work, device, exports)
         result = {}
         for op in OPERATIONS:
             result[op] = {}
             for role in (platform + "_store", platform + "_model"):
                 file = role + "-" + op + ".json"
-                if platform == "ios":
-                    raw = (work / file).read_bytes()
-                else:
-                    raw = subprocess.check_output(["adb", "-s", device, "exec-out", "run-as",
-                        "app.hearthfit.android.replicatest", "cat", "cache/" + file], stderr=subprocess.DEVNULL)
+                raw = (work / file).read_bytes() if platform == "ios" else read_android(device, file)
                 result[op][role] = load(raw.decode("utf-8"))
         return result
+
+
+def measure_pages(device, port):
+    if not device.startswith("emulator-"):
+        with tempfile.TemporaryDirectory(dir=Path.home(), prefix="canonical-pages-") as directory:
+            work = Path(directory)
+            ios(work, device, port=port)
+            return load((work / "durable.json").read_text())
+    require(re.fullmatch(r"emulator-[0-9]+", device), "expected emulator serial")
+    adb = ["adb", "-s", device]
+    local = subprocess.check_output(adb + ["reverse", "tcp:0", f"tcp:{port}"]).decode().strip()
+    require(local.isdecimal(), "could not allocate loopback bridge")
+    try:
+        result = subprocess.check_output(adb + [
+            "shell", "am", "instrument", "-w", "-e", "class",
+            "app.hearthfit.android.ui.health.CanonicalPages", "-e", "port", local,
+            "app.hearthfit.android.replicatest.test/androidx.test.runner.AndroidJUnitRunner",
+        ], stderr=subprocess.DEVNULL)
+        require(b"OK (1 test)" in result, "Android 90-day transport or publication failed")
+        return load(read_android(device, "durable.json").decode())
+    finally:
+        subprocess.check_call(adb + ["reverse", "--remove", "tcp:" + local])

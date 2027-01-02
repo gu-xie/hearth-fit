@@ -170,10 +170,18 @@ final class ReplicaDatabase {
         return rows
     }
 
+    #if os(macOS) && DEBUG
+    // Set only by the process-death test after opening its disposable database.
+    var beforeCommit: (() -> Void)?
+    #endif
+
     func transaction<T>(_ work: () throws -> T) throws -> T {
         try execute("BEGIN IMMEDIATE")
         do {
             let result = try work()
+            #if os(macOS) && DEBUG
+            beforeCommit?()
+            #endif
             try execute("COMMIT")
             return result
         } catch {

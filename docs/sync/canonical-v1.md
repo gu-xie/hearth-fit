@@ -1,6 +1,6 @@
 # Canonical dataset v1
 
-Vault 0.2.6 · #241 · #242. Normative for vault, paired iOS and Android replicas,
+Vault 0.2.7 · #241 · #242. Normative for vault, paired iOS and Android replicas,
 web and QA. [Synthetic vectors](fixtures/canonical-v1/) include every key and
 null. Run `python3 docs/sync/check_canonical.py` to replay both transfers,
 including a repeated page. No device queries or clock access are needed.

@@ -1,0 +1,104 @@
+# Canonical release QA for Vault 0.2.7
+
+Only use synthetic inputs and disposable virtual devices. Run from the repository root.
+The candidate must include Vault replication and the Android replica. The QA branch
+can run the hosted checks by itself. For local integration, use a clean archive of
+the combined tree so no signing material, device stores or user data are copied.
+
+```sh
+git fetch origin main p0/242-vault-replication p0/242-android-replica
+git merge-base --is-ancestor origin/main HEAD
+git merge-base --is-ancestor origin/p0/242-vault-replication origin/p0/242-android-replica
+tree=$(git merge-tree --write-tree HEAD origin/p0/242-android-replica) || exit 1
+work=$(mktemp -d "$HOME/canonical-qa.XXXXXXXX")
+git archive "$tree" | tar xf - -C "$work"
+cd "$work"
+npm ci --prefix cloud --no-audit --no-fund
+export PULSEBRIDGE_NO_KEYCHAIN=1
+python3 -m unittest discover -s scripts/qa/canonical -v
+python3 scripts/qa/canonical/release.py fast
+```
+
+The fast check exports actual SQLCipher rows and test-only dashboard inputs from
+the Rust tests. Chrome receives only the redacted report. It selects workout
+keys and Journal totals from the rendered dashboard. The independent verifier
+checks the Dec 29 to Jan 1 history, midnight and the later clock, plus both
+published contract vectors. The separate provider test sends an SDK sleep record
+through Android pending storage and the authenticated upload, checks the raw
+row, then reads the night via the paired and web boundaries. The Swift process
+decodes the paired read after a cache round trip.
+
+## Device run
+
+Use the Android SDK, JDK 17 or 21, Chrome, Swift and a matching simulator SDK.
+Put platform-tools on PATH. Open only one synthetic Android emulator and the
+iPhone 18 Pro and Duo simulators. Supply their serial and UDIDs below. Run the
+two iOS probes sequentially. Close devices owned by this run when finished.
+
+```sh
+qa=scripts/qa/canonical/release.py
+evidence=$(mktemp -d "$HOME/canonical-evidence.XXXXXXXX")
+python3 "$qa" capture --android "$ANDROID_SERIAL" --pro "$PRO_UDID" --duo "$DUO_UDID" --evidence "$evidence"
+python3 "$qa" volume --evidence "$evidence"
+python3 "$qa" volume --android "$ANDROID_SERIAL"
+python3 "$qa" volume --pro "$PRO_UDID"
+python3 "$qa" volume --duo "$DUO_UDID"
+```
+
+The capture command builds the test package outside the Xcode app project.
+Each run opens a fresh keyed database. It reopens after each page, then
+independently collects SQL rows and the screen models. Journal membership
+and totals come from TrainingJourney. Android instrumentation also kills
+the isolated process before and after each commit. The SwiftPM macOS exit
+tests inject these boundaries into the same SQLCipher code used on iOS.
+They measure no simulator launch time.
+
+The second command generates 24,000 days with 199 short workouts per day and
+two singleton rows, totaling 4,800,002 live keys. The bulk test starts at the
+published v1 table. Raw events, historical versions and repeated deliveries
+do not count toward this size. Its reference is the production Rust hash after
+a cold database reopen. The synthetic walk distribution stresses volume.
+The separate New Year run exercises real materialization, overlap and dedupe.
+
+The Android volume command needs the test APK installed by capture. The two
+simulator commands build an isolated Swift package. A fresh Rust process
+sends twenty different 90-day windows over loopback with an ephemeral reverse port on Android. Each
+window includes 18,000 dated records plus two singleton rows. A concurrent
+body-sample import must commit before the last encrypted response. The phone
+times request through SQLCipher publication, then independently reopens and
+checks 90 dates and the count. This measures the synthetic loopback transport,
+excluding the production relay. Only the phone clock qualifies for the device
+gate. The Vault-only command times query, v2 seal/open and decode on the host.
+
+## Blocking evidence
+
+Signing 0.2.7 invokes the verifier with the extracted executable. Set
+HEARTH_CANONICAL_EVIDENCE to a private evidence directory for that candidate.
+Keep all captures and movies outside version control. Missing evidence blocks
+signing. The separate 0.2.6 release has no dependency on this gate.
+
+* captures.json contains the five small six-way comparisons on both simulators.
+  The verifier rehashes the rows and checks rendered membership and totals.
+* manifest.json must contain version and vault_sha256 for the tested executable.
+* The volume command writes vault.jsonl.gz. The remaining streams are
+  ios_store, android_store, ios_model, android_model and web with the same
+  extension. Each starts with one JSON line containing role, version, revision,
+  reporting_date and reporting_time_zone. Rendered streams also include totals
+  keyed by journal_30d, journal_12m and journal_all. Subsequent lines are
+  ordered by kind and id, with record containing the semantic row. Rendered
+  lines also contain screens mapping every selected screen to its actual row,
+  including workout_details. Use a full outer join and reject unmatched keys.
+  The verifier streams the contract encoding and never accepts a client digest.
+* android.json, pro.json and duo.json must contain raw counters in the format
+  checked by measurements.py, with matching device-named MP4 recordings.
+  Use process start through the first populated Journal draw and record the
+  request count while offline. Full pull must include terminal publication and
+  independent verification after reopen. Collect unchanged bytes only after
+  ingestion quiesces. The Android draw hook is applied only to the isolated
+  source copy. Use the simulator probe described in ../ios-replica/README.md
+  for the iOS launch marker.
+
+The small capture, volume reference and native window tests are runnable
+here. The large phone and browser stream exporters and candidate-wide
+performance recording are still outstanding. A successful hosted run or a
+video of the small fixtures cannot clear the full release gate.
