@@ -1180,7 +1180,7 @@ fn query_raw_activity_samples(conn: &Connection) -> Result<Vec<ExportRawActivity
         "'{}'"
     };
     let updated_at_expr = if column_exists(conn, "raw_activity_samples", "updated_at")? {
-        "updated_at"
+        "CASE WHEN id GLOB 's3:*' THEN coalesce(updated_at,ingested_at) ELSE updated_at END"
     } else {
         "NULL"
     };
@@ -1259,7 +1259,7 @@ fn query_raw_hr_samples(conn: &Connection) -> Result<Vec<ExportRawHrSample>> {
         "1"
     };
     let updated_at_expr = if column_exists(conn, "raw_hr_samples", "updated_at")? {
-        "updated_at"
+        "CASE WHEN id GLOB 's3:*' THEN coalesce(updated_at,ingested_at) ELSE updated_at END"
     } else {
         "NULL"
     };

@@ -46,7 +46,7 @@ fn publish(state: &AppState, records: &[Value], high: i64, zone: &str) {
         let kind = r["kind"].as_str().unwrap();
         let id = r["id"].as_str().unwrap();
         let rev = r["revision"].as_i64().unwrap();
-        tx.execute("UPDATE canonical_v1_records SET valid_to=?3 WHERE kind=?1 AND id=?2 AND valid_to IS NULL",
+        tx.execute("UPDATE canonical_v1_records SET valid_to=?3, data_json=vault_pack(data_json) WHERE kind=?1 AND id=?2 AND valid_to IS NULL",
             params![kind,id,rev]).unwrap();
         tx.execute("INSERT INTO canonical_v1_records(kind,id,revision,reporting_date,data_json,replaced_by)
             VALUES(?1,?2,?3,?4,?5,?6)",params![kind,id,rev,r["data"]["date"].as_str(),
@@ -491,5 +491,50 @@ fn persisted_pairing_resumes_pinned_utf8_keys_across_restart() -> anyhow::Result
     )?;
     assert_eq!(second["records"], json!([sample]));
     assert!(second["changes_cursor"].is_string());
+    Ok(())
+}
+
+#[test]
+fn compressed_versions_resume_on_a_read_only_connection() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("archive.db");
+    let key = MasterKey::from_bytes([12; 32]);
+    let data = json!({"stages": ["深い睡眠".repeat(500)]}).to_string();
+    {
+        let db = Database::open_file(&path, &key)?;
+        db.conn()
+            .execute_batch("DELETE FROM canonical_v1_records")?;
+        db.conn().execute(
+            "INSERT INTO canonical_v1_records(kind,id,revision,data_json,valid_to)
+             VALUES ('day','a',1,vault_pack(?1),2),('day','b',1,vault_pack(?1),2),
+                    ('day','a',2,NULL,NULL),('day','b',2,'{}',NULL)",
+            [&data],
+        )?;
+    }
+    let db = Database::open_file_readonly(&path, &key)?;
+    for since in [None, Some(0)] {
+        // The compressed pair fits in the budget. The decoded pair does not.
+        let (first, more) = read(db.conn(), 1, 2, since, None, data.len() + 200).unwrap();
+        assert!(more);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].data.as_ref().unwrap().get(), data);
+        let (second, more) = read(
+            db.conn(),
+            1,
+            2,
+            since,
+            Some(first[0].key.clone()),
+            data.len() + 200,
+        )
+        .unwrap();
+        assert!(!more);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].key.id, "b");
+        assert_eq!(second[0].data.as_ref().unwrap().get(), data);
+    }
+    let (latest, _) = read(db.conn(), 2, 2, Some(1), None, PAGE_BYTES).unwrap();
+    assert_eq!(latest.len(), 2);
+    assert!(latest[0].data.is_none());
+    assert_eq!(latest[1].data.as_ref().unwrap().get(), "{}");
     Ok(())
 }
