@@ -383,8 +383,7 @@ final class TrainingSyncController {
     private var blockedSince: Date?
     private var pendingChoices: [String: VaultChoice] = [:]
     private var localDebounceTask: Task<Void, Never>?
-    private var trendsRefreshTask: Task<Bool, Never>?
-    private var pendingTrendsRefresh = false
+    let reports: VaultReportRefresh
     private var monitorContinuation: AsyncStream<ReplicaNetworkReachability>.Continuation?
     private var monitorTask: Task<Void, Never>?
 
@@ -409,6 +408,7 @@ final class TrainingSyncController {
         self.pathMonitor = pathMonitor
         self.credentialsProvider = credentialsProvider
         self.now = now
+        self.reports = VaultReportRefresh(now: now)
         self.localChangeDebounceNanoseconds = localChangeDebounceNanoseconds
 
         // Always connect local triage UI actions (compact iPhone + Duo) to WorkoutStore persistence
@@ -618,9 +618,7 @@ final class TrainingSyncController {
         localDebounceTask = nil
         inFlightTask?.cancel()
         inFlightTask = nil
-        trendsRefreshTask?.cancel()
-        trendsRefreshTask = nil
-        pendingTrendsRefresh = false
+        reports.reset(.trends)
 
         if switchedVault && healthV5.shouldUseVaultTrends {
             healthV5.trendsRepository = EmptyHealthV5TrendsRepository()
@@ -823,9 +821,7 @@ final class TrainingSyncController {
         localDebounceTask = nil
         inFlightTask?.cancel()
         inFlightTask = nil
-        trendsRefreshTask?.cancel()
-        trendsRefreshTask = nil
-        pendingTrendsRefresh = false
+        reports.reset(.trends)
         monitorTask?.cancel()
         monitorTask = nil
         monitorContinuation?.finish()
@@ -836,118 +832,56 @@ final class TrainingSyncController {
         }
     }
 
-    /// Fire-and-forget coalesced 90-day Vault trends refresh for SwiftUI lifecycle hooks.
     func triggerTrendsRefresh() {
-        guard isConfigured, activeTrendsClient != nil, let healthV5, healthV5.shouldUseVaultTrends else {
-            return
-        }
-        if trendsRefreshTask != nil {
-            pendingTrendsRefresh = true
-            return
-        }
-        trendsRefreshTask = Task { @MainActor [weak self] () -> Bool in
-            guard let self else { return false }
-            return await self.runTrendsRefreshLoop()
-        }
+        _ = trendsRefresh()
     }
 
-    /// Awaits completion of a coalesced single-flight 90-day Vault trends refresh.
-    /// Returns `true` if the Vault returned a valid E2EE trends response and updated `HealthV5Store`.
     @discardableResult
     func refreshTrendsNow() async -> Bool {
         refreshCredentialsIfNeeded()
-        guard isConfigured, activeTrendsClient != nil, let healthV5, healthV5.shouldUseVaultTrends else {
-            return false
-        }
-        if let existing = trendsRefreshTask {
-            pendingTrendsRefresh = true
-            let first = await existing.value
-            if let followUp = trendsRefreshTask {
-                return await followUp.value
-            }
-            return first
-        }
-        let task = Task { @MainActor [weak self] () -> Bool in
-            guard let self else { return false }
-            return await self.runTrendsRefreshLoop()
-        }
-        trendsRefreshTask = task
-        return await task.value
+        return await trendsRefresh()?.value ?? false
     }
 
     func waitForInFlightTrendsRefresh() async {
-        _ = await trendsRefreshTask?.value
+        await reports.wait(for: .trends)
     }
 
-    private func runTrendsRefreshLoop() async -> Bool {
-        var lastResult = false
-        defer {
-            trendsRefreshTask = nil
-            pendingTrendsRefresh = false
+    private func trendsRefresh() -> Task<Bool, Never>? {
+        guard isConfigured, let client = activeTrendsClient, let healthV5, healthV5.shouldUseVaultTrends else {
+            return nil
         }
-
-        var shouldRun = true
-        while shouldRun && !Task.isCancelled {
-            pendingTrendsRefresh = false
-            lastResult = await executeSingleTrendsRefresh()
-            shouldRun = pendingTrendsRefresh && isConfigured && activeTrendsClient != nil
-        }
-        return lastResult
-    }
-
-    private func executeSingleTrendsRefresh() async -> Bool {
-        guard isConfigured,
-              let client = activeTrendsClient,
-              let healthV5,
-              healthV5.shouldUseVaultTrends
-        else {
-            return false
-        }
-        let startFingerprint = activeFingerprint
         let targetDate = healthV5.currentDate
         let calendar = healthV5.calendar
-        let sleepGoalHours = healthV5.snapshot.bedtime.sleepGoal.hours
-
-        if !(healthV5.trendsRepository is VaultBackedHealthV5TrendsRepository) {
-            healthV5.trendsLoadState = .loading
-        }
-
-        do {
-            let response = try await client.fetchTrends(
-                through: targetDate,
-                days: 90,
-                calendar: calendar,
-                sleepGoalHours: sleepGoalHours
-            )
-            guard !Task.isCancelled,
-                  isConfigured,
-                  activeFingerprint == startFingerprint,
-                  healthV5.shouldUseVaultTrends
-            else {
-                return false
+        let goal = healthV5.snapshot.bedtime.sleepGoal
+        let request = VaultReportRefresh.Request(scope: activeFingerprint, date: targetDate,
+                                                 calendar: calendar, goalMinutes: goal.minutes)
+        return reports.refresh(.trends, request: request) { [weak self] in
+            guard let self, healthV5.shouldUseVaultTrends else { throw CancellationError() }
+            if !(healthV5.trendsRepository is VaultBackedHealthV5TrendsRepository) {
+                healthV5.trendsLoadState = .loading
             }
-            let repository = VaultBackedHealthV5TrendsRepository(
-                response: response,
-                calendar: calendar
-            )
-            healthV5.applyVaultTrends(repository, at: targetDate)
-            trendsRefreshCount += 1
-            return true
-        } catch {
-            guard !Task.isCancelled,
-                  isConfigured,
-                  activeFingerprint == startFingerprint,
-                  healthV5.shouldUseVaultTrends
-            else {
-                return false
+            do {
+                let response = try await client.fetchTrends(through: targetDate, days: 90,
+                    calendar: calendar, sleepGoalHours: goal.hours)
+                try Task.checkCancellation()
+                guard self.activeFingerprint == request.scope, healthV5.shouldUseVaultTrends else {
+                    throw CancellationError()
+                }
+                let repository = VaultBackedHealthV5TrendsRepository(response: response, calendar: calendar)
+                healthV5.applyVaultTrends(repository, at: targetDate)
+                self.trendsRefreshCount += 1
+            } catch {
+                try Task.checkCancellation()
+                guard self.activeFingerprint == request.scope, healthV5.shouldUseVaultTrends else {
+                    throw CancellationError()
+                }
+                if Self.transient(error) {
+                    if healthV5.trendsLoadState == .loading { healthV5.trendsLoadState = .idle }
+                } else {
+                    healthV5.markVaultTrendsFailed(error.localizedDescription)
+                }
+                throw error
             }
-            if Self.transient(error) {
-                if healthV5.trendsLoadState == .loading { healthV5.trendsLoadState = .idle }
-                scheduleRetry()
-            } else {
-                healthV5.markVaultTrendsFailed(error.localizedDescription)
-            }
-            return false
         }
     }
 

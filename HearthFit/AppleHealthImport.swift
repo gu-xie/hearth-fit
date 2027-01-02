@@ -91,7 +91,7 @@ final class AppleHealthImport {
     private(set) var phase: HistoryPhase = .recent
     private var foreground = UIApplication.shared.applicationState == .active
     private var failedLanes = Set<BackfillLane>()
-    let history = VaultHistoryStore()
+    let history: VaultHistoryStore
     private var refreshTask: Task<Void, Never>?
     private var retry = BackfillRetry()
     private var retryTask: Task<Void, Never>?
@@ -161,9 +161,14 @@ final class AppleHealthImport {
         localPersistence: LocalHealthStorePersistence = .application
     ) {
         self.trends = trends
+        self.history = VaultHistoryStore(reports: trends.reports)
         self.healthV5 = healthV5
         self.localPersistence = localPersistence
         self.localHealthStore = localPersistence.load()
+        trends.reports.importing = { [weak self] in
+            guard let self else { return false }
+            return self.refreshTask != nil || !self.running.isEmpty || self.retryTask != nil || self.waitingForVault
+        }
         restore()
         if ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"] == nil,
            let credentials = VaultCredentialsStore.resolveActiveCredentials() {
@@ -362,7 +367,8 @@ final class AppleHealthImport {
         enabled = false
         localReadEnabled = false
         generation = UUID()
-        sleepTask?.cancel()
+        localSleepTask?.cancel()
+        trends.reports.reset(.sleep)
         healthV5?.sleepHistory = SleepHistory()
         refreshTask?.cancel()
         refreshTask = nil
@@ -398,6 +404,7 @@ final class AppleHealthImport {
             routeConsent = true
             defer { routeConsent = false }
             await sync(.route)
+            refreshReportsWhenIdle()
         } catch { message = "Route access unavailable." }
     }
 
@@ -416,12 +423,25 @@ final class AppleHealthImport {
         running[BackfillLane(kind: .route, window: .all)]?.cancel()
     }
 
+    // The workout reader can backfill stored sessions independently of the
+    // anchored HealthKit upload. Only the last importer to finish resumes reads.
+    func workoutImportChanged(_ importing: Bool) {
+        trends.reports.importingWorkouts = importing
+        if !importing { refreshReportsWhenIdle() }
+    }
+
+    private func refreshReportsWhenIdle() {
+        guard foreground, !trends.reports.busy else { return }
+        refreshHistory()
+        trends.triggerTrendsRefresh()
+    }
+
     func didSyncVault() {
         if enabled && !failed.isEmpty { startRefresh() }
         else { refreshHistory() }
     }
 
-    private var sleepTask: Task<Void, Never>?
+    private var localSleepTask: Task<Void, Never>?
 
     private func restoreSleep(_ credentials: SyncCredentials) {
         guard let healthV5 else { return }
@@ -436,14 +456,14 @@ final class AppleHealthImport {
 
     func refreshSleep() {
         guard ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"] == nil, let healthV5 else { return }
-        sleepTask?.cancel()
+        localSleepTask?.cancel()
         let date = healthV5.currentDate
         let calendar = healthV5.calendar
         let goal = healthV5.snapshot.bedtime.sleepGoal.minutes
         guard let credentials = VaultCredentialsStore.resolveActiveCredentials() else {
             if localReadEnabled {
                 let local = localHealthStore
-                sleepTask = Task {
+                localSleepTask = Task {
                     let result = await Task.detached(priority: .utility) {
                         local.sleepHistory(now: date, calendar: calendar, goal: goal)
                     }.value
@@ -456,26 +476,39 @@ final class AppleHealthImport {
         if localHealthStore.cachedSleep?.vault != credentials.vaultPubkeyHex {
             healthV5.sleepHistory = SleepHistory()
         }
-        sleepTask = Task {
-            do {
-                let cache = try await AppleVaultTransport(credentials: credentials)
-                    .fetchSleepDetail(through: date, calendar: calendar, goal: SleepGoal(minutes: goal))
-                guard !Task.isCancelled,
-                      VaultCredentialsStore.resolveActiveCredentials()?.vaultPubkeyHex == credentials.vaultPubkeyHex,
-                      let feed = try cache.response(for: credentials.vaultPubkeyHex) else { return }
+        trends.reports.refreshSleep(using: AppleVaultTransport(credentials: credentials), through: date,
+                                    calendar: calendar, goal: SleepGoal(minutes: goal)) { [self] result in
+            guard let active = VaultCredentialsStore.resolveActiveCredentials(),
+                  active.vaultPubkeyHex == credentials.vaultPubkeyHex,
+                  active.deviceId == credentials.deviceId else { throw CancellationError() }
+            switch result {
+            case .success(let cache):
+                guard let feed = try cache.response(for: credentials.vaultPubkeyHex) else { throw CancellationError() }
                 // Merge into the live store, including any imports made while the request was in flight.
                 localHealthStore.cachedSleep = cache
                 try? localPersistence.save(localHealthStore)
                 healthV5.sleepHistory = SleepHistory(feed, now: date, calendar: calendar, goal: goal, syncedAt: cache.syncedAt)
-            } catch {
-                guard !Task.isCancelled, VaultCredentialsStore.resolveActiveCredentials()?.vaultPubkeyHex == credentials.vaultPubkeyHex else { return }
+            case .failure:
                 restoreSleep(credentials)
             }
         }
     }
 
-    func refreshHistory() {
+    // Only the history sheet needs all pages. A successful training sync or
+    // a HealthKit observer notification should not re-read years of reports.
+    private var historyVisible = false
+
+    func setHistoryVisible(_ visible: Bool) {
+        historyVisible = visible
+        if visible { refreshMergedHistory() }
+    }
+
+    private func refreshHistory() {
         refreshSleep()
+        if historyVisible { refreshMergedHistory() }
+    }
+
+    private func refreshMergedHistory() {
         if ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"] == nil,
            let credentials = VaultCredentialsStore.resolveActiveCredentials() {
             // Reading the account's merged history does not grant permission
@@ -496,8 +529,10 @@ final class AppleHealthImport {
         retryTask?.cancel()
         retryTask = nil
         retry.beginPass()
-        if foreground { refreshHistory() }
-        guard localReadEnabled || enabled else { return }
+        guard localReadEnabled || enabled else {
+            if foreground { refreshHistory() }
+            return
+        }
         let token = generation
         let task = Task { await refreshStreams() }
         refreshTask = task
@@ -516,6 +551,7 @@ final class AppleHealthImport {
                 if progress?.finished == true && !task.isCancelled && !waitingForVault { cancelScheduledImport() }
                 else { scheduleImport() }
             }
+            if !task.isCancelled { refreshReportsWhenIdle() }
         }
     }
 
@@ -539,13 +575,9 @@ final class AppleHealthImport {
                 guard !Task.isCancelled else { return }
                 publishProgress(force: true)
                 if waitingForVault { return }
-                if stage == .samples, lanes.first?.window == .recent, failed.isDisjoint(with: DailyPreview.kinds) {
-                    if needsPreview { await updateDailyPreview(clear: true) }
-                    trends.triggerTrendsRefresh()
-                }
-                if foreground && stage == .recent {
-                    refreshHistory()
-                    trends.triggerTrendsRefresh()
+                if needsPreview, stage == .samples, lanes.first?.window == .recent,
+                   failed.isDisjoint(with: DailyPreview.kinds) {
+                    await updateDailyPreview(clear: true)
                 }
             }
             phase = .finishing
@@ -593,12 +625,7 @@ final class AppleHealthImport {
             }
             guard !Task.isCancelled else { return }
             publishProgress(force: true, finishedQueue: true)
-            guard foreground, !waitingForVault else { return }
-            history.refresh(using: AppleVaultTransport(credentials: credentials))
-            refreshSleep()
-            await trends.refreshTrendsNow()
         } else if localReadEnabled {
-            refreshSleep()
             healthV5?.applyLocalHealthStore(localHealthStore)
         }
     }

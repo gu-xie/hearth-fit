@@ -41,6 +41,7 @@ struct VaultHistory: Codable, Equatable, Sendable {
 struct VaultHistoryReader: Sendable {
     let transport: AppleVaultTransport
     var calendar = Calendar(identifier: .gregorian)
+    var reports: VaultReportRefresh?
 
     private struct Feed: Decodable {
         let vaultRevision: Int64
@@ -111,8 +112,10 @@ struct VaultHistoryReader: Sendable {
                 URLQueryItem(name: "through", value: day(end)),
                 URLQueryItem(name: "tz_offset_minutes", value: String(calendar.timeZone.secondsFromGMT(for: end) / 60))
             ]
+            try await reports?.checkIdle()
             let trendsData = try await transport.perform(path: PairedVaultTrendsClient.canonicalPath, query: query)
             let trends = try JSONDecoder().decode(VaultTrendsResponse.self, from: trendsData)
+            try await reports?.checkIdle()
             let sleepData = try await transport.perform(path: "/api/v1/sync/canonical/health/sleep", query: query)
             let sleep = try decoder.decode(SleepPage.self, from: sleepData)
             let count = (calendar.dateComponents([.day], from: start, to: end).day ?? 0) + 1
@@ -181,11 +184,13 @@ final class VaultHistoryStore {
     private(set) var refreshing = false
     private var generation = UUID()
     private var scope: String?
-    private var task: Task<Void, Never>?
-    private var refreshAgain = false
+    private let reports: VaultReportRefresh
     var onRevoked: (() -> Void)?
 
-    init(cache: VaultHistoryCache = .application) { self.cache = cache }
+    init(cache: VaultHistoryCache = .application, reports: VaultReportRefresh = VaultReportRefresh()) {
+        self.cache = cache
+        self.reports = reports
+    }
 
     func restore(using credentials: SyncCredentials) {
         let next = credentials.vaultPubkeyHex + ":" + credentials.deviceId + ":" +
@@ -199,50 +204,41 @@ final class VaultHistoryStore {
     func clear() {
         generation = UUID()
         scope = nil
-        task?.cancel()
-        task = nil
+        reports.reset(.history)
         refreshing = false
-        refreshAgain = false
         unavailable = false
         snapshot = nil
         cache.clear()
     }
 
     @discardableResult
-    func refresh(using transport: AppleVaultTransport) -> Task<Void, Never> {
+    func refresh(using transport: AppleVaultTransport) -> Task<Bool, Never> {
         restore(using: transport.credentials)
-        if let task {
-            refreshAgain = true
-            return task
-        }
-        refreshing = true
         let token = generation
-        let pending = Task {
-            guard generation == token else { return }
-            repeat {
-                refreshAgain = false
-                do {
-                    let history = try await VaultHistoryReader(transport: transport).read(through: .now, cached: snapshot)
-                    guard token == generation else { return }
-                    if snapshot != history {
-                        try cache.save(history, using: transport.credentials)
-                        snapshot = history
-                    }
-                    unavailable = false
-                } catch SyncClientError.deviceRevoked {
-                    guard token == generation else { return }
+        let date = reports.now()
+        let reader = VaultHistoryReader(transport: transport, reports: reports)
+        let request = VaultReportRefresh.Request(scope: scope, date: date, calendar: reader.calendar)
+        return reports.refresh(.history, request: request) { [self] in
+            refreshing = true
+            defer { if generation == token { refreshing = false } }
+            do {
+                let history = try await reader.read(through: date, cached: snapshot)
+                try Task.checkCancellation()
+                if snapshot != history {
+                    try cache.save(history, using: transport.credentials)
+                    snapshot = history
+                }
+                unavailable = false
+            } catch {
+                try Task.checkCancellation()
+                if case SyncClientError.deviceRevoked = error {
                     clear()
                     onRevoked?()
-                    return
-                } catch {
-                    guard token == generation else { return }
+                } else if !(error is CancellationError) {
                     unavailable = true
                 }
-            } while refreshAgain
-            refreshing = false
-            task = nil
+                throw error
+            }
         }
-        task = pending
-        return pending
     }
 }

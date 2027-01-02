@@ -105,7 +105,8 @@ private struct VaultHistoryView: View {
                         .disabled(history.refreshing)
                 }
             }
-            .onAppear { importer.refreshHistory() }
+            .onAppear { importer.setHistoryVisible(true) }
+            .onDisappear { importer.setHistoryVisible(false) }
         }
     }
 }
