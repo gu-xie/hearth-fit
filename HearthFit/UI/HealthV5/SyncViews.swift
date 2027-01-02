@@ -44,6 +44,7 @@ struct SyncChip: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(label)
                     .accessibilityIdentifier("sync.chip")
                     .transition(.opacity)
                 }

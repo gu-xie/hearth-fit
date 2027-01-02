@@ -181,7 +181,7 @@ struct HealthSettingsView: View {
                     ? "arrow.triangle.2.circlepath" : status == SyncCopy.waiting ? "clock" : "minus"
                 HealthV5AdaptiveRow(spacing: 4) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(kind.onboardingDisplayTitle).fontWeight(.medium)
+                        Text(inventoryTitle(kind)).fontWeight(.medium)
                         if !off, let value = importer.inventory[kind], let last = value.last {
                             let date = Calendar.current.isDateInToday(last) ? SyncCopy.today
                                 : last.formatted(date: .abbreviated, time: .omitted)
@@ -208,6 +208,15 @@ struct HealthSettingsView: View {
             Text(SyncCopy.dataByType).font(.headline).textCase(nil)
         } footer: {
             Color.clear.frame(height: HealthV5Layout.bottomClearanceTarget)
+        }
+    }
+
+    private func inventoryTitle(_ kind: AppleReadType) -> String {
+        // Use the shared summary labels. Access keeps the full HealthKit names.
+        switch kind {
+        case .heartRateVariabilitySDNN: SyncCopy.hrv
+        case .distanceWalkingRunning: SyncCopy.distance
+        default: kind.onboardingDisplayTitle
         }
     }
 
