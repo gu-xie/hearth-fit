@@ -1,7 +1,9 @@
+import { TODAY_READINGS_JS } from "../canonical";
 import { TODAY_SLEEP_JS } from "../../routes/todaySleep";
 
 export const DASHBOARD_VIEWS_JS = String.raw`
 ${TODAY_SLEEP_JS}
+${TODAY_READINGS_JS}
 function priorMedian(read) {
   const start=offset(today,-28);
   const values=days.filter(d=>d.date<today && d.date>=start)
@@ -16,7 +18,8 @@ function baseline(key) {
   return priorMedian(day=>day[key]);
 }
 function dial(key,name,value,max,missing=false) {
-  const format=key==="sleep"?duration:num;
+  const format=v=>v==null ? (report.canonical?"–":"—") : key==="sleep" ? duration(v) :
+    key==="strain" ? v.toLocaleString("en-US",{maximumFractionDigits:3}) : num(v);
   const ring=svg("svg",{viewBox:"0 0 92 92",width:88,height:88,"aria-hidden":"true"});
   const circle={cx:46,cy:46,r:39,fill:"none","stroke-width":6.5,pathLength:100};
   const known=Number.isFinite(value);
@@ -46,6 +49,7 @@ function cell(date,compact=false) {
   const [glyph,name,abbr]=kinds[kind];
   const button=btn("",()=>openDay(date),"ov-cell");
   button.dataset.kind=kind;
+  button.dataset.date=date;
   button.setAttribute("aria-label",full(date)+" · "+name);
   button.title=button.getAttribute("aria-label");
   if (date===today) button.setAttribute("aria-current","date");
@@ -57,9 +61,9 @@ function cell(date,compact=false) {
   return button;
 }
 function ribbon() {
-  const date=wakeDate();
-  const d=dayMap.get(date) || {};
-  const overnight=overnightDay(report);
+  const date=wakeDate(Date.now(),report.canonical?.reporting_time_zone);
+  const d={...dayMap.get(date),...(report.canonical ? todayReadings(report) : {})};
+  const overnight=report.canonical ? (d.sleep>0?d:null) : overnightDay(report);
   const r=overnight?.readiness;
   const verdict=d.day_off?"Time to recover":r==null?"Follow your usual plan":
     r>=75?"Good day to train hard":r>=55?"Good day for steady training":"Lighter day suggested";
@@ -88,7 +92,8 @@ function ribbon() {
   const evidence=[hrv?"HRV "+num(hrv.value)+" ms"+difference(hrv.value,
     day=>day.hrv?.find(h=>h.series===hrv.series)?.value):"",
     d.resting!=null?"resting HR "+num(d.resting)+" bpm"+difference(d.resting,day=>day.resting):"",
-    overnight?duration(overnight.sleep)+" asleep":""].filter(Boolean).join(", ");
+    overnight?duration(overnight.sleep)+" asleep":"",
+    report.canonical && d.steps!=null ? num(d.steps)+" steps":""].filter(Boolean).join(", ");
   const intro=box("ov-intro",label("Training estimate"),el("h2","",verdict),sub(evidence));
   if (overnight && r==null) {
     const count=days.filter(day=>day.date<=today && day.date>=offset(today,-27) && day.sleep!=null).length;
@@ -98,7 +103,8 @@ function ribbon() {
   const rings=box("ov-rings",dial("readiness","Recovery",r,100,!overnight),dial("strain","Strain",d.strain,target),
     dial("sleep","Sleep",overnight?.sleep,report.sleep_goal_minutes || 480,!overnight));
   const week=box("ov-week");
-  for(let n=0;n<7;n++) week.append(cell(offset(sunday(today),n),true));
+  const start=report.canonical?calendarStart(today,7):sunday(today);
+  for(let n=0;n<7;n++) week.append(cell(offset(start,n),true));
   rove(week,[...week.querySelectorAll("button:enabled")]);
   section.append(box("ov-today",intro,rings,box("",week,suggestion())));
   return section;

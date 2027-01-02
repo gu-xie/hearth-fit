@@ -8,22 +8,22 @@ function startAnalytics(initial) {
   const life = new AbortController();
   const banner = el("div");
   let screen = mountAnalyticsOverview(root,null);
-  let model, slots, timer, busy = false, stamp, assembledAt;
+  let model, slots, busy = false, pending = false;
+  const watcher = watchDashboard(()=>refresh());
   const session = healthV2.createSession(root,reset,banner);
   const scopeId = initial.scope;
   function reset(leaving) {
-    clearTimeout(timer);
+    watcher.dispose();
     life.abort();
     screen?.();
     slots?.destroy();
-    screen = slots = model = stamp = undefined;
+    screen = slots = model = undefined;
     main.classList.remove("analytics");
     if (leaving && location.hash) history.replaceState(null,"",location.pathname);
   }
   window.addEventListener("pageshow",event=>{
     if (event.persisted) location.reload();
   });
-  window.addEventListener("online",()=>refresh(),{signal:life.signal});
 
   async function check(response) {
     const {data,scope,status,expires} = response;
@@ -81,8 +81,14 @@ function startAnalytics(initial) {
           rows.length!==workouts.filter(w=>w.kind===kind).length ||
           rows.some(w=>index.get(w.key)?.kind!==kind || index.get(w.key).date!==w.date)) throw Error();
     }
-    return {...overview,days,workouts,strength,cardio,
-      sources:[...new Set(workouts.flatMap(w=>w.sources))],details:[]};
+    if (overview.canonical && (overview.canonical.today.date!==overview.through ||
+        workouts.some(w=>!w.hr_sources))) throw Error();
+    const sources=overview.canonical ? connectedSources(overview.canonical.source_counts) :
+      [...new Set(workouts.flatMap(w=>w.sources))];
+    // A strength category alone does not put a workout into Muscles.
+    // Include warmup-only sessions, whose working set count is zero.
+    const lifts=overview.canonical ? strength.filter(w=>index.get(w.key).working_sets!==null) : strength;
+    return {...overview,days,workouts,strength:lifts,cardio,sources,details:[]};
   }
   async function detail(selector,signal,save=true) {
     const current = model;
@@ -94,12 +100,15 @@ function startAnalytics(initial) {
     // Sleep uses the existing night/trends contract. Discard its duplicate
     // workout list. Bound the detail cache even during a full CSV export.
     const report = typeof selector==="string" ? {...data.report,workouts:[]} : data.report;
-    if (typeof selector!=="string" && report.workout?.key!==id) throw Error();
+    if (typeof selector!=="string") {
+      if (report.workout?.key!==id) throw Error();
+      if (current.canonical) report.workout.timeZone=current.canonical.reporting_time_zone;
+    }
     if (!save) return report;
     const entry = {id,report};
     current.details.splice(0,current.details.length,...rememberDetail(current.details,entry));
     await snapshot(scopeId,undefined,()=>!session.stopped && current===model,
-      {entry,revision:current.vault_revision,through:current.through});
+      {entry,version:current.canonical?.version,revision:current.vault_revision,through:current.through});
     return report;
   }
   function show(saved,changed) {
@@ -121,6 +130,7 @@ function startAnalytics(initial) {
       return;
     }
     model = {...report,offline};
+    if (report.canonical) model.workouts = report.workouts.map(w=>({...w,timeZone:report.canonical.reporting_time_zone}));
     slots?.destroy();
     slots = createWorkoutSlots((key,signal,save)=>detail({kind:"workout",key},signal,save),model);
     const views = {...slots,...createHealthSlots(model,slots,session.leave,detail),
@@ -130,10 +140,10 @@ function startAnalytics(initial) {
     else screen = mountAnalyticsOverview(root,model,views);
   }
   async function refresh(first) {
-    if (busy || session.stopped) return;
+    if (session.stopped) return;
+    if (busy) { pending = true; return; }
     busy = true;
-    clearTimeout(timer);
-    let response, retry = true;
+    let response;
     try {
       response = first || await read({kind:"overview"});
       await check(response);
@@ -142,20 +152,20 @@ function startAnalytics(initial) {
         startDashboard(response);
         return;
       }
-      if (first) await session.update(first); // Arm expiry before paging.
+      watcher.enable(response);
+      if (first) {
+        const restored=await session.update(first); // Arm expiry before paging.
+        if (restored && !restored.offline) return show(restored,true);
+      }
       const overview = response.data.report;
       if (overview?.kind!=="overview") throw Error();
-      const next = JSON.stringify({...overview,snapshot_at:0});
-      // Preferences and older training edits can change without a new
-      // canonical revision. Re-read those pages on the vault cache cadence.
-      const changed = next!==stamp || !model || Date.now()-assembledAt>=300000;
-      const report = changed ? await assemble(overview) : {...model,snapshot_at:overview.snapshot_at};
-      delete report.offline;
-      const saved = await session.update(response,report);
+      // snapshot_at describes transport time. Only the vault can identify a
+      // new projection. Never rewrite a complete snapshot for a repeated read.
+      const changed = !model || overview.vault_revision!==model.vault_revision ||
+        overview.canonical?.version!==model.canonical?.version || (!overview.canonical && overview.through!==model.through);
+      const report = changed ? await assemble(overview) : undefined;
+      const saved = await session.update(response,report,!changed);
       show(saved,changed);
-      if (changed) assembledAt = Date.now();
-      stamp = next;
-      retry = false;
     } catch {
       // Restore only against an authenticated scope, including when a later
       // page failed. A partial read must never replace the last good report.
@@ -163,7 +173,9 @@ function startAnalytics(initial) {
       show(await session.update(fallback),false);
     } finally {
       busy = false;
-      if (!session.stopped) timer = setTimeout(()=>refresh(),retry?5000:30000);
+      // A notification can arrive during any page. Coalesce it, but never
+      // lose the last edit or publish pages from two different revisions.
+      if (pending) { pending = false; refresh(); }
     }
   }
   refresh(initial);

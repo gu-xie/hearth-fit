@@ -6,7 +6,7 @@ mod catalog;
 
 use super::effort::Set;
 use crate::db::Database;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::DateTime;
 use hearth_dedupe::{CanonicalWorkout, Ecosystem};
 use rusqlite::OptionalExtension;
@@ -213,6 +213,62 @@ impl Recap {
             }));
         }
         self.session
+    }
+}
+
+/// Project only the sets attached to the shared workout. Keep raw set IDs,
+/// labels outside the catalog and free-form titles inside the vault.
+#[derive(Default)]
+pub(super) struct History(BTreeMap<Exercise, Best>);
+
+impl History {
+    pub(super) fn session(
+        &mut self,
+        db: &Database,
+        sets: &[Value],
+        split: Option<&str>,
+    ) -> Result<Session> {
+        let mut recap = Recap::default();
+        recap.session.split = split.and_then(split_name);
+        // Membership, reps and mass are canonical. Join only the web detail
+        // fields omitted by v1, by set ID in this same read transaction.
+        let mut detail = db.conn().prepare_cached(
+            "SELECT completed_index,is_warmup,logged_at FROM training_sets WHERE id=?1 AND is_deleted=0"
+        )?;
+        let mut ordered = Vec::with_capacity(sets.len());
+        for row in sets {
+            let id = row["id"].as_str().context("missing canonical set id")?;
+            let metadata = detail
+                .query_row([id], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, bool>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                })
+                .optional()?;
+            let (index, warmup, logged) = metadata.unwrap_or((i64::MAX, false, None));
+            let logged = logged
+                .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                .map(|t| t.timestamp_millis());
+            let exercise = Exercise::lookup(
+                row["exercise"]
+                    .as_str()
+                    .context("missing canonical exercise")?,
+            );
+            let set = Set {
+                reps: row["reps"].as_i64().context("missing canonical reps")?,
+                load: row["weight_g"].as_i64().unwrap_or(0) as f64 / 1000.,
+                warmup,
+                rir: None,
+            };
+            ordered.push((index, exercise, set, logged));
+        }
+        ordered.sort_by_key(|(index, ..)| *index);
+        for (_, exercise, set, logged) in ordered {
+            recap.add(exercise, set, logged);
+        }
+        Ok(recap.finish(&mut self.0))
     }
 }
 

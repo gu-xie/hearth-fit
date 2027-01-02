@@ -194,6 +194,15 @@ export async function resolveSessionFromRequest(
   return result;
 }
 
+// A remote revocation must clear an open dashboard even if health data
+// never changes again. The notification carries no session identifier.
+async function reauthorizeDashboards(c: Context<AppEnv>, userId: string) {
+  const ns = c.env.WEB_RELAY;
+  if (!ns) return;
+  const vault = await c.get("store").findPrimaryVaultForUser(userId);
+  if (vault) await ns.get(ns.idFromName(vault.id)).fetch("https://internal/reauthorize");
+}
+
 export const requireSession: MiddlewareHandler<AppEnv> = async (c, next) => {
   const session = await resolveSessionFromRequest(c);
   if (!session) {
@@ -297,6 +306,7 @@ export function createAuthRouter(oauthClient: GoogleOAuthClient) {
     if (!deleted) {
       return c.json({ error: "session not found", code: "session_not_found" }, 404);
     }
+    await reauthorizeDashboards(c, session.user.id).catch(() => undefined);
     if (targetId === session.session.id && session.session.kind === "web") {
       const secure = isSecureCookie(c.env ?? {}, c.req.raw);
       c.header("Set-Cookie", formatCookie(sessionCookieName(secure), "", 0, secure, "Lax"));
@@ -344,6 +354,7 @@ export function createAuthRouter(oauthClient: GoogleOAuthClient) {
     const { revokedSessions, revokedDevices } = await c
       .get("store")
       .logoutEverywhere(userId, nowIso);
+    await reauthorizeDashboards(c, userId).catch(() => undefined);
 
     if (session) {
       const secure = isSecureCookie(c.env ?? {}, c.req.raw);

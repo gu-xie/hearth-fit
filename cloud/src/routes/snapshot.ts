@@ -29,13 +29,19 @@ export const SNAPSHOT_JS = `
           // Append only to an already authenticated matching snapshot.
           // A late detail cannot recreate storage after logout.
           if (detail && result?.report.kind==="overview" &&
-              result.report.vault_revision===detail.revision && result.report.through===detail.through) {
+              result.report.canonical?.version===detail.version && result.report.vault_revision===detail.revision && result.report.through===detail.through) {
             result.report.details = rememberDetail(result.report.details,detail.entry);
             store.put(result,"latest");
           }
           // Compare and replace in the same transaction across all tabs.
-          if (candidate && (!result || (candidate.synced > result.synced &&
-              candidate.report.vault_revision >= result.report.vault_revision))) {
+          // V1 has its own monotonic sequence, independent of legacy dedupe.
+          // A delayed response from an old tab must never undo the migration.
+          const version=candidate?.report.canonical?.version ?? 0;
+          const prior=result?.report.canonical?.version ?? 0;
+          const revision=candidate?.report.vault_revision;
+          const previous=result?.report.vault_revision;
+          if (candidate && (!result || version>prior || (version===prior &&
+              (revision>previous || (!version && revision===previous && candidate.synced>result.synced))))) {
             result = { scope, synced:candidate.synced, report:candidate.report };
             store.put(result,"latest");
           }

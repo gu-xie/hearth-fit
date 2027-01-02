@@ -16,10 +16,10 @@ async function visit(data: unknown, now?: number) {
   if (now !== undefined) window.Date.now = () => now;
   const { document } = window;
   const root = document.querySelector("#app")!;
-  const timers: Array<() => void> = [];
+  const timers: number[] = [];
   const calls: string[] = [];
   window.setTimeout = ((cb: () => void, delay: number) => {
-    if ([1000,2000,4000,5000,8000,16000,30000].includes(delay)) timers.push(cb);
+    if ([1000,2000,4000,5000,8000,16000,30000].includes(delay)) timers.push(delay);
     return 1;
   }) as typeof window.setTimeout;
   window.fetch = async (path, options) => {
@@ -38,7 +38,12 @@ async function visit(data: unknown, now?: number) {
     root, calls,
     next(value: unknown) { data = value; },
     click: (selector: string) => root.querySelector<HTMLButtonElement>(selector)!.click(),
-    async poll(next: unknown) { data = next; await timers.shift()!(); },
+    async poll(next: unknown) {
+      expect(timers).toEqual([]);
+      data = next;
+      window.dispatchEvent(new window.Event("online"));
+      await new Promise(resolve=>setImmediate(resolve));
+    },
   };
 }
 

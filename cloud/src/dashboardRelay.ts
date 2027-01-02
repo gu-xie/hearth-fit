@@ -30,6 +30,18 @@ export class DashboardRelay {
     this.phone = new PhoneRelay(ctx);
   }
 
+  // A watcher can only receive this fixed signal. Never relay Mac frames,
+  // revision numbers, identifiers or report data to the browser socket.
+  private invalidate(unlinked = false) {
+    for (const socket of this.ctx.getWebSockets("watch")) {
+      try {
+        if (socket.deserializeAttachment() > Date.now()) socket.send("changed");
+        else { socket.close(1000); continue; }
+        if (unlinked) socket.close(1000);
+      } catch { /* Already disconnected. */ }
+    }
+  }
+
   private active() {
     return this.ctx.getWebSockets("dashboard").find(s => s.readyState === WebSocket.OPEN);
   }
@@ -66,21 +78,28 @@ export class DashboardRelay {
 
   webSocketClose(socket: WebSocket, code: number) {
     if (this.ctx.getTags(socket).includes("phone")) return this.phone.disconnect(socket);
-    if (this.ctx.getTags(socket).includes("dashboard")) console.info("dashboard socket closed", code);
+    if (this.ctx.getTags(socket).includes("dashboard")) {
+      console.info("dashboard socket closed", code);
+      const current = this.active();
+      if (!current || current === socket) this.invalidate();
+    }
     this.disconnect(socket);
   }
 
   webSocketError(socket: WebSocket) {
     if (this.ctx.getTags(socket).includes("phone")) return this.phone.disconnect(socket);
+    if (this.ctx.getTags(socket).includes("dashboard")) this.invalidate();
     this.disconnect(socket);
   }
 
   webSocketMessage(socket: WebSocket, data: string | ArrayBuffer) {
     const tags = this.ctx.getTags(socket);
+    if (tags.includes("watch")) return socket.close(1008, "read only");
     if (tags.includes("phone")) return this.phone.message(socket, data);
     if (tags.includes("updates")) return this.updates.message(socket, data);
     if (typeof data !== "string" || data.length > 8_000_000) return;
     try {
+      if (data === '{"type":"changed"}' && socket === this.active()) return this.invalidate();
       const { id, state, report } = JSON.parse(data);
       const read = this.pending.get(id);
       if (!read || !read.sent || read.socket !== socket) return;
@@ -109,14 +128,32 @@ export class DashboardRelay {
     const path = new URL(request.url).pathname;
     if (path.startsWith("/updates/")) return this.updates.fetch(request);
     if (path.startsWith("/phone/")) return this.phone.fetch(request);
+    if (path === "/watch" && request.headers.get("Upgrade") === "websocket") {
+      const expires = Date.parse(request.headers.get("X-Dashboard-Expires") ?? "");
+      if (!(expires > Date.now())) return new Response(null, { status: 401 });
+      const [client, watcher] = Object.values(new WebSocketPair());
+      this.ctx.acceptWebSocket(watcher, ["watch"]);
+      watcher.serializeAttachment(expires);
+      return new Response(null, { status: 101, webSocket: client, headers });
+    }
+    if (path === "/reauthorize") {
+      this.invalidate();
+      return new Response(null, { status: 204 });
+    }
+    if (path === "/unlinked") {
+      this.invalidate(true);
+      for (const old of this.ctx.getWebSockets("dashboard")) this.disconnect(old);
+      return new Response(null, { status: 204 });
+    }
     if (path === "/connect" && request.headers.get("Upgrade") === "websocket") {
       const [client, mac] = Object.values(new WebSocketPair());
       for (const old of this.ctx.getWebSockets("dashboard")) this.disconnect(old);
       this.ctx.acceptWebSocket(mac, ["dashboard"]);
       // Older Macs deny unknown fields and would disconnect on a v2 selector.
       if (request.headers.get("X-Analytics-Version") === "2") mac.serializeAttachment("analytics-v2");
+      this.invalidate();
       return new Response(null, { status: 101, webSocket: client, headers: {
-        ...headers, "X-Analytics-Units": "1",
+        ...headers, "X-Analytics-Units": "1", "X-Analytics-Canonical": "1",
       } });
     }
     const mac = this.active();

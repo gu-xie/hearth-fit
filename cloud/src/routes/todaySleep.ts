@@ -32,15 +32,25 @@ function overnightDay(report, now = Date.now()) {
   if (report.sleep_date === date && !lastNight([report.sleep_night],report.sleep_goal_minutes,now)) return null;
   return day;
 }
-function watchWakeDate(refresh, signal) {
-  let date = wakeDate(), timer;
+function watchWakeDate(refresh, signal, timeZone) {
+  let date = wakeDate(Date.now(),timeZone), timer;
   function check() {
     clearTimeout(timer);
-    const now = new Date(Date.now());
-    const next = new Date(now);
-    next.setHours(24,0,0,0);
+    const now = Date.now();
+    const current = wakeDate(now,timeZone);
+    // Locate the next civil date, even when the vault and this browser
+    // are on opposite sides of a DST change. No refresh before then.
+    let next = new Date(now).setHours(24,0,0,0);
+    if (timeZone) {
+      let lo = now;
+      next = now + 36*3600000;
+      while (next-lo>1) {
+        const mid = Math.floor((lo+next)/2);
+        if (wakeDate(mid,timeZone)===current) lo=mid;
+        else next=mid;
+      }
+    }
     timer = setTimeout(check,next-now);
-    const current = wakeDate(now);
     if (current !== date) {
       date = current;
       refresh();

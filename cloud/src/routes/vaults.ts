@@ -216,6 +216,23 @@ export function createVaultsRouter() {
   // Account-authenticated Vault Discovery & Unlink
   // --------------------------------------------------------------------------
 
+  // Invalidation only. All data still passes through an authenticated HTTP
+  // read, including the post-read check for session or link replacement.
+  router.get("/dashboard/events", requireSession, async (c) => {
+    const { user, session } = c.get("session")!;
+    if (session.kind !== "web" || !c.req.url.startsWith("https://") ||
+        c.req.header("Origin") !== publicBaseUrl(c.env) || c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
+      return c.json({ code: "web_socket_required" }, 403);
+    }
+    const vault = await c.get("store").findPrimaryVaultForUser(user.id);
+    if (!vault) return c.json({ state: "unlinked" }, 404);
+    const ns = c.env.WEB_RELAY;
+    if (!ns) return c.json({ code: "relay_unavailable" }, 503);
+    return ns.get(ns.idFromName(vault.id)).fetch("https://internal/watch", {
+      headers: { Upgrade: "websocket", "X-Dashboard-Expires": session.expires_at },
+    });
+  });
+
   // Authenticated read-only entry. Resolve the primary server-side, never from
   // a browser-supplied ID. No owner credentials, keys or relay URLs go to the UI.
   router.get("/dashboard", requireSession, async (c) => {
@@ -254,6 +271,7 @@ export function createVaultsRouter() {
       const offline = () => c.json({ state: "offline", name: vault.device_name, progress });
       const ns = c.env.WEB_RELAY;
       if (!ns) return offline();
+      c.header("X-Dashboard-Events", "1");
       const preferAnalytics = c.req.header("X-Dashboard-Prefer") === "analytics-v2";
       let data: { state: string; report?: unknown } | undefined;
       try {
@@ -327,6 +345,8 @@ export function createVaultsRouter() {
     if (!unlinked) {
       return c.json({ error: "active vault not found", code: "vault_not_found" }, 404);
     }
+    const ns = c.env.WEB_RELAY;
+    if (ns) await ns.get(ns.idFromName(vaultId)).fetch("https://internal/unlinked").catch(() => undefined);
     return c.json({
       ok: true,
       unlinked_vault_id: vaultId,
@@ -430,6 +450,8 @@ export function createVaultsRouter() {
     const { revokedDevices } = await c
       .get("store")
       .unlinkVault(auth.user.id, auth.vault.id, nowIso);
+    const ns = c.env.WEB_RELAY;
+    if (ns) await ns.get(ns.idFromName(auth.vault.id)).fetch("https://internal/unlinked").catch(() => undefined);
     return c.json({
       ok: true,
       unlinked_vault_id: auth.vault.id,

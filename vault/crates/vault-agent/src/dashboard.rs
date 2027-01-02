@@ -9,7 +9,10 @@ mod legacy;
 use legacy::summary;
 #[cfg(feature = "analytics-v2")]
 use pulsebridge_core::web_analytics::{Cache, Selector};
-use pulsebridge_server::{account::AccountTunnelDesiredConfig, state::AppState};
+use pulsebridge_server::{
+    account::AccountTunnelDesiredConfig,
+    state::{AppState, SseEvent},
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 #[cfg(any(test, feature = "analytics-v2"))]
@@ -92,8 +95,45 @@ fn read_report(state: &AppState, projections: &ReportState, request: Read) -> Re
         )
 }
 
+// No event payload leaves the Mac. A lagged receiver also invalidates: one
+// fresh authenticated overview covers every intervening commit.
+async fn invalidated(events: &mut Option<tokio::sync::broadcast::Receiver<SseEvent>>) {
+    use tokio::sync::broadcast::error::RecvError;
+    if let Some(rx) = events {
+        loop {
+            match rx.recv().await {
+                Ok(event)
+                    if matches!(
+                        event.event.as_str(),
+                        "canonical_health_ingested"
+                            | "canonical_triage_updated"
+                            | "canonical_triage_conflict_resolved"
+                            | "sync_completed"
+                            | "training_sync_completed"
+                            | "sync_conflict_resolved"
+                            | "route_attached"
+                            | "triage_updated"
+                            | "policy_updated"
+                            | "vault_pause_changed"
+                            | "device_paired"
+                            | "device_revoked"
+                            | "pair_updated"
+                    ) =>
+                {
+                    return
+                }
+                Ok(_) => continue,
+                Err(RecvError::Lagged(_)) => return,
+                Err(RecvError::Closed) => break,
+            }
+        }
+    }
+    std::future::pending().await
+}
+
 async fn session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     mut ws: tokio_tungstenite::WebSocketStream<S>,
+    mut events: Option<tokio::sync::broadcast::Receiver<SseEvent>>,
     active: impl Fn() -> bool,
     paused: impl Fn() -> bool,
     project: impl Fn(Read) -> Result<Value> + Clone + Send + 'static,
@@ -131,6 +171,10 @@ async fn session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                     timeout(IO_TIMEOUT, ws.send(Message::Text(reply.to_string().into()))).await??;
                 }
                 continue;
+            }
+            _ = invalidated(&mut events) => {
+                if !active() { break; }
+                json!({"type":"changed"})
             }
             data = ws.next() => {
                 let Some(message) = data else { break };
@@ -199,15 +243,23 @@ async fn serve(state: &AppState, cfg: AccountTunnelDesiredConfig) -> Result<()> 
         .headers()
         .get("X-Analytics-Units")
         .is_some_and(|v| v == "1");
+    #[cfg(feature = "analytics-v2")]
+    let canonical = _response
+        .headers()
+        .get("X-Analytics-Canonical")
+        .is_some_and(|v| v == "1");
     let reader = state.clone();
     #[cfg(not(feature = "analytics-v2"))]
     let cache = ReportState;
     #[cfg(feature = "analytics-v2")]
     let cache = Arc::new(Mutex::new(
-        Cache::new(cfg.vault_id.clone()).with_display_units(units),
+        Cache::new(cfg.vault_id.clone())
+            .with_display_units(units)
+            .with_canonical(canonical),
     ));
     session(
         ws,
+        Some(state.events_tx.subscribe()),
         || linked(state, &cfg),
         || state.is_paused(),
         move |r| read_report(&reader, &cache, r),
@@ -338,7 +390,7 @@ mod tests {
         let (a, b) = tokio::io::duplex(4096);
         let ws = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
         let mut peer = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
-        let task = tokio::spawn(session(ws, || true, || false, |_| Ok(Value::Null)));
+        let task = tokio::spawn(session(ws, None, || true, || false, |_| Ok(Value::Null)));
         assert!(peer.next().await.unwrap().unwrap().is_ping());
         // Deliberately never flush tungstenite's automatic pong.
         tokio::time::advance(DEADLINE - Wait::from_secs(1)).await;
@@ -353,7 +405,7 @@ mod tests {
         let (a, b) = tokio::io::duplex(4096);
         let ws = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
         let mut peer = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
-        let task = tokio::spawn(session(ws, || true, || false, |_| Ok(json!({}))));
+        let task = tokio::spawn(session(ws, None, || true, || false, |_| Ok(json!({}))));
         for _ in 0..6 {
             assert!(peer.next().await.unwrap().unwrap().is_ping());
             peer.flush().await.unwrap();
@@ -373,6 +425,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dashboard_invalidations_never_forward_event_payloads() {
+        use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+        let (a, b) = tokio::io::duplex(4096);
+        let ws = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+        let mut peer = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+        let (tx, rx) = tokio::sync::broadcast::channel(8);
+        let task = tokio::spawn(session(
+            ws,
+            Some(rx),
+            || true,
+            || false,
+            |_| Ok(Value::Null),
+        ));
+        assert!(peer.next().await.unwrap().unwrap().is_ping());
+        tx.send(SseEvent {
+            event: "training_sync_completed".into(),
+            data: json!({"private":"never relay"}),
+            timestamp: String::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            peer.next().await.unwrap().unwrap().into_text().unwrap(),
+            r#"{"type":"changed"}"#
+        );
+        peer.close(None).await.unwrap();
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
     async fn duplicate_requests_share_only_matching_projections() {
         use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
         let (a, b) = tokio::io::duplex(4096);
@@ -382,6 +463,7 @@ mod tests {
         let wait = Arc::new(Mutex::new(wait));
         let task = tokio::spawn(session(
             ws,
+            None,
             || true,
             || false,
             move |_| {
@@ -438,6 +520,7 @@ mod tests {
         let wait = Arc::new(std::sync::Mutex::new(wait));
         let task = tokio::spawn(session(
             ws,
+            None,
             || true,
             move || flag.load(Ordering::SeqCst),
             move |_| {

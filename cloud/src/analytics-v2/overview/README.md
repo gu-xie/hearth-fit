@@ -18,8 +18,10 @@ its short days and recent workouts arrays. Set `report.strength` to the strength
 range rows keyed by workout key (for muscle filters). Keep inclusive ISO
 `from` and `through`, day kinds, step-inclusive daily cardio, active duration
 in ms, distance in metres and working volume in kg. Use the vault's auto-rated effort and strain. The browser never estimates effort from HR.
-The shell classifies the complete, unfiltered history on display, including offline
-snapshots from older vaults. Walking and hikes at up to 2 m/s (or without usable
+Canonical v1 supplies the reporting zone, Today result, day labels, source counts
+and workout HR provenance. Use the seven reporting dates ending today and the
+strictly-after-anniversary window for 1Y. Only legacy reports and snapshots
+need the shell's day classifier. Walking and hikes at up to 2 m/s (or without usable
 pace) remain light activity in the timeline. Only faster hikes count as cardio.
 Steps and walks retain their load but cannot create a training day. If a day
 changes, the shell recomputes the affected 14-day suggestions for both the

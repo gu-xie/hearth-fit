@@ -36,6 +36,28 @@ describe("account Worker and live read-only relay", () => {
   });
   afterEach(async () => fixture.dispose());
 
+  it("restricts dashboard invalidations to same-origin web sessions and fixed signals", async () => {
+    const watch = (headers: Record<string,string>) => fixture.mf.dispatchFetch(path+"/events", {
+      headers: { Upgrade:"websocket", ...headers },
+    });
+    expect((await watch({origin})).status).toBe(401);
+    expect((await watch({cookie,origin:"https://other.invalid"})).status).toBe(403);
+    const mac=(await open()).webSocket!;
+    mac.accept();
+    const browser=(await watch({cookie,origin})).webSocket!;
+    browser.accept();
+    const messages:string[]=[];
+    browser.addEventListener("message",e=>messages.push(String(e.data)));
+    mac.send(JSON.stringify({type:"changed",notes:"must not leave the vault"}));
+    mac.send(JSON.stringify({type:"changed"}));
+    await expect.poll(()=>messages).toEqual(["changed"]);
+    const closed=new Promise(resolve=>browser.addEventListener("close",resolve));
+    browser.send(JSON.stringify({type:"changed"}));
+    await closed;
+    expect(messages).toEqual(["changed"]);
+    mac.close(1000);
+  });
+
   it("reports an update only for a connected legacy Mac below the analytics release", async () => {
     const request = () => fixture.mf.dispatchFetch(path, {
       headers: { cookie, "X-Dashboard-Offset": "0", "X-Dashboard-Prefer": "analytics-v2" },
