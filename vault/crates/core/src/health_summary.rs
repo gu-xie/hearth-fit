@@ -556,11 +556,18 @@ fn history_window_dates(target_date: NaiveDate) -> Vec<NaiveDate> {
 /// Computes the complete local §11 Health summary for `target_date`.
 pub fn compute_health_summary(target_date: NaiveDate, input: &HealthSummaryInput) -> HealthSummary {
     let sleep = compute_sleep_summary(target_date, &input.sleep_entries, input.tz_offset_minutes);
-    let hrv = compute_hrv_summary(target_date, &input.hrv_samples, &input.policy);
-    let resting_hr =
-        compute_resting_hr_summary(target_date, &input.resting_hr_samples, &input.policy);
-    let readiness =
-        compute_readiness_summary(&input.config, &sleep, hrv.selected.as_ref(), &resting_hr);
+    let hrv = compute_hrv_summary(target_date, &daily_hrv(&input.hrv_samples), &input.policy);
+    let resting_hr = compute_resting_hr_summary(
+        target_date,
+        &daily_rhr(&input.resting_hr_samples, &input.policy),
+    );
+    let readiness = compute_readiness_summary(
+        &input.config,
+        sleep.last_night.as_ref(),
+        sleep.sleep_baseline_days,
+        hrv.selected.as_ref(),
+        &resting_hr,
+    );
     let readiness_components =
         compute_vault_readiness_components(&input.config, &sleep, &hrv, &resting_hr);
     let strain = compute_strain_summary(
@@ -584,6 +591,74 @@ pub fn compute_health_summary(target_date: NaiveDate, input: &HealthSummaryInput
         resting_hr,
         strain,
         daily_activity,
+    }
+}
+
+/// A page needs daily readings and rolling baselines, not 90 copies of
+/// the feed's overlapping seven-day histories. Compute each input day once.
+pub(crate) struct TrendInputs<'a> {
+    input: &'a HealthSummaryInput,
+    nights: BTreeMap<NaiveDate, SleepNightSummary>,
+    hrv: DailyHrv,
+    rhr: BTreeMap<NaiveDate, SelectedDailyRhr>,
+    workouts: BTreeMap<NaiveDate, Vec<&'a CanonicalWorkoutSummaryInput>>,
+    activity: BTreeMap<NaiveDate, &'a DailyActivityInput>,
+}
+
+pub(crate) struct TrendReading<'a> {
+    pub readiness: ReadinessSummary,
+    pub last_night: Option<&'a SleepNightSummary>,
+    pub hrv: HrvSummary,
+    pub resting_hr: RestingHrSummary,
+    pub daily_load: Option<f64>,
+    pub activity: Option<&'a DailyActivityInput>,
+}
+
+impl<'a> TrendInputs<'a> {
+    pub fn new(input: &'a HealthSummaryInput) -> Self {
+        let mut workouts = BTreeMap::<_, Vec<_>>::new();
+        for w in &input.canonical_workouts {
+            workouts.entry(w.date).or_default().push(w);
+        }
+        Self {
+            input,
+            nights: sleep_days(&input.sleep_entries, input.tz_offset_minutes)
+                .into_iter()
+                .filter_map(|(date, (night, _))| Some((date, night?)))
+                .collect(),
+            hrv: daily_hrv(&input.hrv_samples),
+            rhr: daily_rhr(&input.resting_hr_samples, &input.policy),
+            workouts,
+            activity: input.daily_activity.iter().map(|a| (a.date, a)).collect(),
+        }
+    }
+
+    pub fn reading(&self, date: NaiveDate) -> TrendReading<'_> {
+        let (start, end) = baseline_window_bounds(date);
+        let last_night = self.nights.get(&date);
+        let hrv = compute_hrv_summary(date, &self.hrv, &self.input.policy);
+        let resting_hr = compute_resting_hr_summary(date, &self.rhr);
+        let readiness = compute_readiness_summary(
+            &self.input.config,
+            last_night,
+            self.nights.range(start..=end).count(),
+            hrv.selected.as_ref(),
+            &resting_hr,
+        );
+        let activity = self.activity.get(&date).copied();
+        let workouts = self
+            .workouts
+            .get(&date)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        TrendReading {
+            readiness,
+            last_night,
+            hrv,
+            resting_hr,
+            daily_load: compute_day_strain(workouts, activity).daily_load,
+            activity,
+        }
     }
 }
 
@@ -645,6 +720,20 @@ fn build_sleep_session_summary(date: NaiveDate, entry: &SleepEntryInput) -> Slee
         stage_totals_ms,
         sources,
     }
+}
+
+pub(crate) fn sleep_days(
+    entries: &[SleepEntryInput],
+    offset: i32,
+) -> BTreeMap<NaiveDate, (Option<SleepNightSummary>, Vec<SleepNightSummary>)> {
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for entry in entries {
+        groups.entry(entry.sleep_date).or_default().push(entry);
+    }
+    groups
+        .into_iter()
+        .map(|(date, entries)| (date, select_sleep_for_date(date, &entries, offset)))
+        .collect()
 }
 
 fn select_sleep_for_date(
@@ -777,31 +866,23 @@ fn compute_sleep_summary(
     }
 }
 
-struct DailySeriesSample {
+pub(crate) struct DailySeriesSample {
     value: f64,
     latest_ts_ms: i64,
     device_kind: HealthDeviceKind,
     source_label: String,
 }
 
-fn compute_hrv_summary(
-    target_date: NaiveDate,
-    samples: &[HrvSampleInput],
-    policy: &WatchPriorityPolicy,
-) -> HrvSummary {
-    let (baseline_start, baseline_end) = baseline_window_bounds(target_date);
-    let history_dates = history_window_dates(target_date);
+pub(crate) type DailyHrv = BTreeMap<(String, String), BTreeMap<NaiveDate, DailySeriesSample>>;
 
-    // Group strictly by `(normalized_method, device_id)` -> `recorded_date` -> valid samples.
+pub(crate) fn daily_hrv(samples: &[HrvSampleInput]) -> DailyHrv {
+    // Group strictly by (normalized method, device) and date before rolling baselines.
     type SeriesKey = (String, String);
     let mut grouped: BTreeMap<SeriesKey, BTreeMap<NaiveDate, Vec<&HrvSampleInput>>> =
         BTreeMap::new();
 
     for sample in samples {
         if !sample.value_ms.is_finite() || sample.value_ms <= 0.0 {
-            continue;
-        }
-        if sample.recorded_date < baseline_start || sample.recorded_date > target_date {
             continue;
         }
         let method = normalize_hrv_method(&sample.method);
@@ -817,10 +898,7 @@ fn compute_hrv_summary(
             .push(sample);
     }
 
-    let mut baselines: Vec<HrvBaselineSeries> = Vec::new();
-    let mut today_candidates: Vec<(u8, String, String, SelectedHrvMetric)> = Vec::new();
-    let mut all_sources: BTreeSet<String> = BTreeSet::new();
-
+    let mut series = DailyHrv::new();
     for ((method, device_id), by_date) in &grouped {
         let mut daily_values: BTreeMap<NaiveDate, DailySeriesSample> = BTreeMap::new();
         for (&date, day_samples) in by_date {
@@ -845,10 +923,28 @@ fn compute_hrv_summary(
             );
         }
 
-        if daily_values.is_empty() {
-            continue;
-        }
+        series.insert((method.clone(), device_id.clone()), daily_values);
+    }
+    series
+}
 
+pub(crate) fn compute_hrv_summary(
+    target_date: NaiveDate,
+    series: &DailyHrv,
+    policy: &WatchPriorityPolicy,
+) -> HrvSummary {
+    let (baseline_start, baseline_end) = baseline_window_bounds(target_date);
+    let history_dates = history_window_dates(target_date);
+    let mut baselines: Vec<HrvBaselineSeries> = Vec::new();
+    let mut today_candidates: Vec<(u8, String, String, SelectedHrvMetric)> = Vec::new();
+    let mut all_sources: BTreeSet<String> = BTreeSet::new();
+
+    for ((method, device_id), daily_values) in series {
+        let Some((_, representative)) =
+            daily_values.range(baseline_start..=target_date).next_back()
+        else {
+            continue;
+        };
         let baseline_vals: Vec<f64> = daily_values
             .range(baseline_start..=baseline_end)
             .map(|(_, d)| d.value)
@@ -860,10 +956,6 @@ fn compute_hrv_summary(
             None
         };
 
-        let representative = daily_values
-            .get(&target_date)
-            .or_else(|| daily_values.values().next_back())
-            .unwrap();
         let device_kind = representative.device_kind;
         let source_label = representative.source_label.clone();
         all_sources.insert(source_label.clone());
@@ -935,28 +1027,21 @@ fn compute_hrv_summary(
     }
 }
 
-struct SelectedDailyRhr {
+pub(crate) struct SelectedDailyRhr {
     bpm: f64,
     device_id: String,
     source_label: String,
 }
 
-fn compute_resting_hr_summary(
-    target_date: NaiveDate,
+pub(crate) fn daily_rhr(
     samples: &[RestingHrSampleInput],
     policy: &WatchPriorityPolicy,
-) -> RestingHrSummary {
-    let (baseline_start, baseline_end) = baseline_window_bounds(target_date);
-    let history_dates = history_window_dates(target_date);
-
+) -> BTreeMap<NaiveDate, SelectedDailyRhr> {
     // Group valid samples by date -> device_id.
     let mut by_date_device: BTreeMap<NaiveDate, BTreeMap<String, Vec<&RestingHrSampleInput>>> =
         BTreeMap::new();
     for sample in samples {
         if !sample.bpm.is_finite() || sample.bpm <= 0.0 {
-            continue;
-        }
-        if sample.recorded_date < baseline_start || sample.recorded_date > target_date {
             continue;
         }
         let device_id = sample.device_id.trim().to_string();
@@ -972,8 +1057,6 @@ fn compute_resting_hr_summary(
     }
 
     let mut selected_by_date: BTreeMap<NaiveDate, SelectedDailyRhr> = BTreeMap::new();
-    let mut all_sources: BTreeSet<String> = BTreeSet::new();
-
     for (date, devices_map) in &by_date_device {
         let mut candidates: Vec<(u8, String, SelectedDailyRhr)> = Vec::new();
         for (device_id, dev_samples) in devices_map {
@@ -1002,11 +1085,23 @@ fn compute_resting_hr_summary(
 
         candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         if let Some((_, _, winner)) = candidates.into_iter().next() {
-            all_sources.insert(winner.source_label.clone());
             selected_by_date.insert(*date, winner);
         }
     }
 
+    selected_by_date
+}
+
+pub(crate) fn compute_resting_hr_summary(
+    target_date: NaiveDate,
+    selected_by_date: &BTreeMap<NaiveDate, SelectedDailyRhr>,
+) -> RestingHrSummary {
+    let (baseline_start, baseline_end) = baseline_window_bounds(target_date);
+    let history_dates = history_window_dates(target_date);
+    let all_sources: BTreeSet<_> = selected_by_date
+        .range(baseline_start..=target_date)
+        .map(|(_, sample)| sample.source_label.clone())
+        .collect();
     let baseline_vals: Vec<f64> = selected_by_date
         .range(baseline_start..=baseline_end)
         .map(|(_, d)| d.bpm)
@@ -1167,20 +1262,20 @@ fn compute_vault_readiness_components(
 
 fn compute_readiness_summary(
     config: &HealthSummaryConfig,
-    sleep: &SleepSummary,
+    last_night_sleep: Option<&SleepNightSummary>,
+    sleep_baseline_days: usize,
     selected_hrv: Option<&SelectedHrvMetric>,
     resting_hr: &RestingHrSummary,
 ) -> ReadinessSummary {
     let sleep_goal_hours = config.effective_sleep_goal_hours();
     let mut missing_reasons: Vec<String> = Vec::new();
-    let last_night_sleep = sleep.last_night.as_ref();
 
     let last_night_sleep_hours = last_night_sleep
         .filter(|s| s.asleep_duration_ms > 0)
         .map(|s| s.asleep_duration_ms as f64 / 3_600_000.0);
 
     let sleep_score = match last_night_sleep_hours.filter(|h| h.is_finite() && *h > 0.0) {
-        Some(hours_asleep) if sleep.sleep_baseline_days >= BASELINE_MIN_DAYS => {
+        Some(hours_asleep) if sleep_baseline_days >= BASELINE_MIN_DAYS => {
             compute_sleep_component_score(hours_asleep, sleep_goal_hours)
         }
         Some(_) => {
@@ -1264,7 +1359,7 @@ fn compute_readiness_summary(
         inputs: ReadinessInputs {
             sleep_goal_hours,
             last_night_sleep_hours,
-            sleep_baseline_days: sleep.sleep_baseline_days,
+            sleep_baseline_days,
             hrv_value_ms: selected_hrv.map(|h| h.value_ms),
             hrv_baseline_ms: selected_hrv.and_then(|h| h.baseline_median_ms),
             hrv_baseline_days: selected_hrv.map_or(0, |h| h.baseline_days),
@@ -1759,20 +1854,31 @@ mod tests {
             sources: vec!["Watch Alpha".to_string()],
         });
 
-        let summary = compute_health_summary(
-            target,
-            &HealthSummaryInput {
-                config: HealthSummaryConfig::default(),
-                policy,
-                tz_offset_minutes: 0,
-                sleep_entries,
-                hrv_samples,
-                resting_hr_samples: rhr_samples,
-                canonical_workouts: workouts,
-                daily_activity: activities,
-                unresolved_triage_ids: vec!["triage_1".to_string()],
-            },
-        );
+        let input = HealthSummaryInput {
+            config: HealthSummaryConfig::default(),
+            policy,
+            tz_offset_minutes: 0,
+            sleep_entries,
+            hrv_samples,
+            resting_hr_samples: rhr_samples,
+            canonical_workouts: workouts,
+            daily_activity: activities,
+            unresolved_triage_ids: vec!["triage_1".to_string()],
+        };
+        let page = TrendInputs::new(&input);
+        // Walk past both edges so future readings cannot leak into earlier
+        // windows and expired devices disappear with their last baseline.
+        for offset in -29..=29 {
+            let date = target + Duration::days(offset);
+            let reading = page.reading(date);
+            let feed = compute_health_summary(date, &input);
+            assert_eq!(reading.readiness, feed.readiness);
+            assert_eq!(reading.last_night, feed.sleep.last_night.as_ref());
+            assert_eq!(reading.hrv, feed.hrv);
+            assert_eq!(reading.resting_hr, feed.resting_hr);
+            assert_eq!(reading.daily_load, feed.strain.daily_load);
+        }
+        let summary = compute_health_summary(target, &input);
 
         // Readiness: 0.40 * 85.0 + 0.30 * 85.0 + 0.30 * 90.0 = 34.0 + 25.5 + 27.0 = 86.5
         assert!(summary.readiness.is_estimate);
@@ -4882,7 +4988,8 @@ mod tests {
             &HealthSummaryConfig {
                 sleep_goal_hours: -4.0,
             },
-            &empty_sleep,
+            empty_sleep.last_night.as_ref(),
+            empty_sleep.sleep_baseline_days,
             Some(&bad_hrv),
             &bad_rhr,
         );

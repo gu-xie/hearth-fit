@@ -130,6 +130,37 @@ struct PersistedEngineState {
     processed_batch_ids: Vec<String>,
 }
 
+// Detail reports need the same committed policy and sleep winners as the
+// feed. Read just those fields from the authoritative snapshot, without
+// constructing an engine, replaying workouts or loading triage history.
+#[derive(Default, Deserialize)]
+pub(crate) struct SleepState {
+    pub policy: DevicePriorityPolicy,
+    pub sleep_sessions: Vec<(RecordKey, SleepSession)>,
+}
+
+#[derive(Default, Deserialize)]
+pub(crate) struct PolicyState {
+    pub policy: DevicePriorityPolicy,
+}
+
+pub(crate) fn report_state<T: serde::de::DeserializeOwned + Default>(
+    db: &Database,
+) -> Result<(T, i64)> {
+    let row: Option<(String, i64)> = db
+        .conn()
+        .query_row(
+            "SELECT state_json, canonical_revision FROM dedupe_engine_state WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    match row {
+        Some((json, revision)) => Ok((serde_json::from_str(&json)?, revision)),
+        None => Ok((T::default(), 0)),
+    }
+}
+
 impl From<&EngineStateSnapshot> for PersistedEngineState {
     fn from(s: &EngineStateSnapshot) -> Self {
         Self {
@@ -1241,6 +1272,17 @@ pub fn get_canonical_daily_totals(
     Ok(engine.compute_daily_totals(start_ms, end_ms))
 }
 
+/// Widen the text range for both the source RFC3339 offset and the report
+/// offset. Day assignment still uses the parsed instant and report offset.
+pub(crate) fn activity_bounds(
+    (start, end): (chrono::NaiveDate, chrono::NaiveDate),
+) -> (String, String) {
+    (
+        (start - chrono::Duration::days(2)).to_string(),
+        (end + chrono::Duration::days(3)).to_string(),
+    )
+}
+
 /// Build the passive index once, when a report actually needs it. Daily
 /// summaries never consume HR points. Pad local dates for RFC3339 offsets.
 pub(crate) fn passive_intervals(
@@ -1249,39 +1291,64 @@ pub(crate) fn passive_intervals(
     window: Option<(chrono::NaiveDate, chrono::NaiveDate)>,
 ) -> Result<Vec<ReconciledPassiveInterval>> {
     let (lo, hi) = window
-        .map(|(start, end)| {
-            (
-                (start - chrono::Duration::days(2)).to_string(),
-                (end + chrono::Duration::days(3)).to_string(),
-            )
-        })
+        .map(activity_bounds)
         .unwrap_or_else(|| (String::new(), "Z".to_string()));
     // The activity table already enforces uniqueness on (ecosystem,
     // origin_record_id). The reconciler sorts by time and key itself. Avoid
     // sorting in SQL and copying every key into a second index for reports.
     let mut activity = Vec::new();
-    let mut deleted = BTreeSet::new();
-    for tomb in &snapshot.passive_tombstones {
-        deleted.insert((tomb.ecosystem, tomb.origin_prefix.clone()));
+    // Full exports visit every HR point. Load deleted keys once there,
+    // but only look up ancestors of the requested rows in a window.
+    let mut deleted: BTreeSet<_> = snapshot
+        .passive_tombstones
+        .iter()
+        .map(|tomb| (tomb.ecosystem, tomb.origin_prefix.clone()))
+        .collect();
+    if window.is_none() {
+        let mut stmt = db.conn().prepare(
+            "SELECT ecosystem,origin_record_id FROM raw_activity_samples WHERE is_deleted=1",
+        )?;
+        for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (eco, id) = row?;
+            if let Some(eco) = parse_vault_ecosystem(&eco) {
+                deleted.insert((eco, id));
+            }
+        }
     }
-    let mut stmt = db.conn().prepare(
-        "SELECT ecosystem,origin_record_id FROM raw_activity_samples WHERE is_deleted=1",
+    let lookup_parents: bool = window.is_some()
+        && db.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM raw_activity_samples WHERE is_deleted=1)",
+            [],
+            |row| row.get(0),
+        )?;
+    let mut lookup = db.conn().prepare(
+        "SELECT EXISTS(SELECT 1 FROM raw_activity_samples
+         WHERE is_deleted=1 AND ecosystem=?1 AND origin_record_id=?2)",
     )?;
-    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-        let (eco, id) = row?;
-        if let Some(eco) = parse_vault_ecosystem(&eco) {
-            deleted.insert((eco, id));
+    let mut blocked = |key: &RecordKey| -> Result<bool> {
+        if !lookup_parents && deleted.is_empty() {
+            return Ok(false);
         }
-    }
-    let blocked = |key: &RecordKey| {
-        if deleted.is_empty() {
-            return false;
+        let ecosystem = match key.ecosystem {
+            DedupeEcosystem::AppleHealth => "ios",
+            DedupeEcosystem::HealthConnect => "android",
+            DedupeEcosystem::HearthFit => return Ok(false),
+        };
+        let id = key.origin_record_id.as_str();
+        // A live activity row cannot itself be deleted (unique origin).
+        if !deleted.is_empty() && deleted.contains(&(key.ecosystem, id.to_owned())) {
+            return Ok(true);
         }
-        let id = &key.origin_record_id;
-        deleted.contains(&(key.ecosystem, id.clone()))
-            || id
-                .match_indices(':')
-                .any(|(i, _)| deleted.contains(&(key.ecosystem, id[..i].to_owned())))
+        for (i, _) in id.match_indices(':') {
+            let prefix = &id[..i];
+            if (!deleted.is_empty() && deleted.contains(&(key.ecosystem, prefix.to_owned())))
+                || (lookup_parents
+                    && lookup.query_row([ecosystem, prefix], |row| row.get::<_, bool>(0))?)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     };
     let mut device_kinds: HashMap<String, DeviceKind> = HashMap::new();
     {
@@ -1301,7 +1368,13 @@ pub(crate) fn passive_intervals(
              WHERE is_deleted = 0 AND metric_type IN
                ('steps','active_calories_kcal','active_energy_burned','distance_walk_run_m',
                 'distance_meters','distance','distance_cycling_m','distance_swimming_m','heart_rate_bpm','heart_rate')
-               AND start_time < ?2 AND end_time >= ?1",
+               AND start_time >= ?1 AND start_time < ?2 AND end_time >= ?1
+             UNION ALL
+             SELECT ecosystem, origin_record_id, device_id, device_tier, metric_type,
+                    start_time, end_time, int_value, real_value
+             FROM raw_activity_samples
+             WHERE is_deleted = 0 AND start_time < ?1 AND end_time >= ?1
+               AND substr(start_time,1,10) < substr(end_time,1,10)",
         )?;
         let rows = stmt.query_map(params![lo, hi], |r| {
             Ok((
@@ -1378,7 +1451,7 @@ pub(crate) fn passive_intervals(
                     device_kind,
                 ),
             };
-            if !blocked(&sample.key) {
+            if !blocked(&sample.key)? {
                 activity.push(sample);
             }
         }
@@ -1441,7 +1514,7 @@ pub(crate) fn passive_intervals(
                     device_kind,
                 ),
             };
-            if !blocked(&sample.key) {
+            if !blocked(&sample.key)? {
                 samples.insert(sample.key.clone(), sample);
             }
         }

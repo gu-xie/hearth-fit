@@ -11,19 +11,20 @@
 //!   without altering any formula.
 
 use crate::canonical_triage::{
-    build_health_summary_input, format_sample_source_label, query_health_sample_tombstone_rev,
-    record_health_sample_tombstone, CanonicalTrendMetricBaseline, MAX_TRENDS_DAYS,
-    MAX_TZ_OFFSET_MINUTES, MIN_TZ_OFFSET_MINUTES,
+    format_sample_source_label, hrv_inputs, query_health_sample_tombstone_rev, reconciled_nights,
+    record_health_sample_tombstone, rhr_inputs, sleep_inputs, summary_policy,
+    CanonicalTrendMetricBaseline, MAX_TRENDS_DAYS, MAX_TZ_OFFSET_MINUTES, MIN_TZ_OFFSET_MINUTES,
 };
 use crate::db::Database;
-use crate::dedupe_bridge::{get_canonical_revision, load_dedupe_engine};
+use crate::dedupe_bridge::{get_canonical_revision, report_state, PolicyState, SleepState};
 use crate::health_read_set::{
     is_deferred_excluded_metric, load_health_read_set_contract, HealthMetricFamily,
     HealthReadPhase, HealthReadType,
 };
 use crate::health_summary::{
-    compute_health_summary, compute_median, normalize_hrv_method, HealthDeviceKind,
-    SleepStageSegmentInput, SleepStageTotalsMs, BASELINE_MIN_DAYS, BASELINE_WINDOW_DAYS,
+    compute_hrv_summary, compute_median, compute_resting_hr_summary, daily_hrv, daily_rhr,
+    normalize_hrv_method, sleep_days, HealthDeviceKind, SleepStageSegmentInput, SleepStageTotalsMs,
+    BASELINE_MIN_DAYS, BASELINE_WINDOW_DAYS,
 };
 use anyhow::{bail, Result};
 use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, TimeZone, Utc};
@@ -1821,41 +1822,26 @@ pub(crate) fn build_sleep(
         bail!("invalid_sleep_goal: sleep_goal_hours must be finite and positive");
     }
 
-    let engine = load_dedupe_engine(db)?;
-    let vault_revision = get_canonical_revision(db)?;
-    let canonical_workouts = engine.canonical_workouts();
-    let triage_items = engine.triage_items();
+    let (state, vault_revision) = report_state::<SleepState>(db)?;
+    let sessions = state.sleep_sessions.into_iter().collect();
+    let winners = reconciled_nights(&sessions, &state.policy);
 
     let baseline_from = through - Duration::days(BASELINE_WINDOW_DAYS);
     let baseline_through = through - Duration::days(1);
     let compute_start = from - Duration::days(30);
 
-    let summary_input = build_health_summary_input(
-        db,
-        &engine,
-        canonical_workouts,
-        triage_items,
-        compute_start,
-        through,
-        tz_offset_minutes,
-        sleep_goal_hours,
-    )?;
-
+    let entries = sleep_inputs(&winners, tz_offset_minutes, compute_start, through);
+    let mut selected = sleep_days(&entries, tz_offset_minutes);
     let total_days = (through - compute_start).num_days() + 1;
     let mut baseline_sleep_minutes_vals = Vec::new();
     let mut days = Vec::with_capacity(total_days as usize);
 
     for offset in 0..total_days {
         let date = compute_start + Duration::days(offset);
-        let summary = compute_health_summary(date, &summary_input);
+        let (night, naps) = selected.remove(&date).unwrap_or_default();
 
         if date >= baseline_from && date <= baseline_through {
-            if let Some(night) = summary
-                .sleep
-                .last_night
-                .as_ref()
-                .filter(|n| n.asleep_duration_ms > 0)
-            {
+            if let Some(night) = &night {
                 baseline_sleep_minutes_vals.push(night.asleep_duration_ms as f64 / 60_000.0);
             }
         }
@@ -1879,8 +1865,8 @@ pub(crate) fn build_sleep(
                 sources: s.sources,
             };
 
-        let main_sleep = summary.sleep.last_night.map(map_session);
-        let naps = summary.sleep.naps.into_iter().map(map_session).collect();
+        let main_sleep = night.map(map_session);
+        let naps = naps.into_iter().map(map_session).collect();
 
         days.push(CanonicalSleepDayDetail {
             headline: String::new(),
@@ -1892,7 +1878,8 @@ pub(crate) fn build_sleep(
 
     crate::sleep_report::enrich(
         db,
-        &engine,
+        &sessions,
+        &winners,
         &mut days,
         sleep_goal_hours,
         tz_offset_minutes * 60,
@@ -1993,25 +1980,13 @@ pub fn build_canonical_health_hrv(
 ) -> Result<CanonicalHealthHrvResponse> {
     let _ = validate_health_range(from, through, tz_offset_minutes)?;
 
-    let engine = load_dedupe_engine(db)?;
-    let vault_revision = get_canonical_revision(db)?;
-    let canonical_workouts = engine.canonical_workouts();
-    let triage_items = engine.triage_items();
+    let (state, vault_revision) = report_state::<PolicyState>(db)?;
+    let policy = summary_policy(&state.policy);
 
     let baseline_from = through - Duration::days(BASELINE_WINDOW_DAYS);
     let baseline_through = through - Duration::days(1);
-    let lookback_start = from.min(baseline_from);
-
-    let summary_input = build_health_summary_input(
-        db,
-        &engine,
-        canonical_workouts,
-        triage_items,
-        lookback_start,
-        through,
-        tz_offset_minutes,
-        crate::health_summary::DEFAULT_SLEEP_GOAL_HOURS,
-    )?;
+    let samples = hrv_inputs(db, baseline_from, through)?;
+    let hrv = compute_hrv_summary(through, &daily_hrv(&samples), &policy);
 
     // Exact §11 per-(device_id, method) baselines anchored at `through`!
     struct HrvBaselineInfo {
@@ -2021,9 +1996,8 @@ pub fn build_canonical_health_hrv(
         source_label: String,
         device_kind: HealthDeviceKind,
     }
-    let through_summary = compute_health_summary(through, &summary_input);
     let mut baseline_by_key: BTreeMap<(String, String), HrvBaselineInfo> = BTreeMap::new();
-    for b in through_summary.hrv.baselines {
+    for b in hrv.baselines {
         let norm_method = normalize_hrv_method(&b.method);
         let median = if b.baseline_days >= BASELINE_MIN_DAYS {
             b.baseline_median_ms.filter(|v| v.is_finite())
@@ -2251,25 +2225,15 @@ pub fn build_canonical_health_rhr(
 ) -> Result<CanonicalHealthRhrResponse> {
     let span = validate_health_range(from, through, tz_offset_minutes)?;
 
-    let engine = load_dedupe_engine(db)?;
-    let vault_revision = get_canonical_revision(db)?;
-    let canonical_workouts = engine.canonical_workouts();
-    let triage_items = engine.triage_items();
+    let (state, vault_revision) = report_state::<PolicyState>(db)?;
+    let policy = summary_policy(&state.policy);
 
     let baseline_from = through - Duration::days(BASELINE_WINDOW_DAYS);
     let baseline_through = through - Duration::days(1);
     let lookback_start = from.min(baseline_from);
 
-    let summary_input = build_health_summary_input(
-        db,
-        &engine,
-        canonical_workouts,
-        triage_items,
-        lookback_start,
-        through,
-        tz_offset_minutes,
-        crate::health_summary::DEFAULT_SLEEP_GOAL_HOURS,
-    )?;
+    let samples = rhr_inputs(db, lookback_start, through)?;
+    let selected = daily_rhr(&samples, &policy);
 
     // Load raw RHR samples in [from, through] grouped by date.
     let from_s = from.format("%Y-%m-%d").to_string();
@@ -2329,24 +2293,21 @@ pub fn build_canonical_health_rhr(
 
     for offset in 0..span {
         let date = from + Duration::days(offset);
-        let summary = compute_health_summary(date, &summary_input);
-        if let Some(ref src) = summary.resting_hr.selected_source_label {
+        let summary = compute_resting_hr_summary(date, &selected);
+        if let Some(ref src) = summary.selected_source_label {
             all_sources.insert(src.clone());
         }
         if date == through {
             through_baseline = CanonicalTrendMetricBaseline::from_raw(
-                summary.resting_hr.baseline_median_bpm,
-                summary.resting_hr.baseline_days,
+                summary.baseline_median_bpm,
+                summary.baseline_days,
             );
         }
         days.push(CanonicalRhrDailyDetail {
             date,
-            selected_bpm: summary
-                .resting_hr
-                .latest_bpm
-                .filter(|v| v.is_finite() && *v > 0.0),
-            selected_device_id: summary.resting_hr.selected_device_id,
-            selected_source_label: summary.resting_hr.selected_source_label,
+            selected_bpm: summary.latest_bpm.filter(|v| v.is_finite() && *v > 0.0),
+            selected_device_id: summary.selected_device_id,
+            selected_source_label: summary.selected_source_label,
             samples: raw_by_date.remove(&date).unwrap_or_default(),
         });
     }

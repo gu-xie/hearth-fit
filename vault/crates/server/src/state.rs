@@ -89,6 +89,7 @@ pub struct AppState {
     pub(crate) auth_db: Arc<Mutex<Database>>,
     pub(crate) status_db: Arc<Mutex<Database>>,
     pub(crate) phone_reports: Arc<Reports>,
+    pub(crate) trends_reports: Arc<Reports>,
     pub(crate) owner_reports: Arc<Reports>,
     // The web analytics cache tracks PRAGMA data_version on this connection.
     pub dashboard_db: Arc<Mutex<Database>>,
@@ -227,6 +228,8 @@ impl AppState {
         let auth_db = reader()?;
         let status_db = reader()?;
         let phone_reports = Reports::new(reader()?);
+        // A long feed or sleep read must not occupy the Trends reader.
+        let trends_reports = Reports::new(reader()?);
         let owner_reports = Reports::new(reader()?);
         let dashboard_db = reader()?;
         let account_db = reader()?;
@@ -286,6 +289,7 @@ impl AppState {
             auth_db,
             status_db,
             phone_reports,
+            trends_reports,
             owner_reports,
             dashboard_db,
             ingest_gate: Arc::new(tokio::sync::Semaphore::new(1)),

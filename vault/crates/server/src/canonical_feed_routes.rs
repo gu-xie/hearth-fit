@@ -170,9 +170,16 @@ async fn phone_report<T: Serialize + 'static>(
     error: &'static str,
     read: impl FnOnce(&pulsebridge_core::db::Database) -> anyhow::Result<T> + Send + 'static,
 ) -> Response {
-    let result = state.phone_reports.query(key, move |db| {
-        read(db).map_err(|e| ReportError(StatusCode::INTERNAL_SERVER_ERROR, error, e.to_string()))
-    }).await;
+    let reader = match key {
+        Report::Trends(..) => &state.trends_reports,
+        _ => &state.phone_reports,
+    };
+    let result = reader
+        .query(key, move |db| {
+            read(db)
+                .map_err(|e| ReportError(StatusCode::INTERNAL_SERVER_ERROR, error, e.to_string()))
+        })
+        .await;
     let bytes = match result {
         Ok(bytes) => bytes,
         Err(error) => return error.into_response(),
