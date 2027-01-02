@@ -220,7 +220,7 @@ export const DASHBOARD_JS = `
         root.append(el("p", null, "Health, Trends and Workouts are still available."), summaries);
       } else if (data.state === "unlinked") {
         title.textContent = "Set up your Mac vault";
-        root.append(el("a", {className:"btn btn-primary", href:"https://github.com/gu-xie/hearth-fit/releases/download/vault-v0.2.3/Hearth-Fit-Vault-0.2.3-build5-arm64.dmg"}, "Download Hearth Fit Vault"));
+        root.append(el("a", {className:"btn btn-primary", href:"https://github.com/gu-xie/hearth-fit/releases/download/vault-v0.2.5/Hearth-Fit-Vault-0.2.5-build8-arm64.dmg"}, "Download Hearth Fit Vault"));
         root.append(rail([
           ["Install", "Open the download and drag Hearth Fit Vault into Applications."],
           ["On your Mac", "Open Hearth Fit Vault and choose Continue with Google. Already using it offline? Choose Link to Google account in the menu bar."],
