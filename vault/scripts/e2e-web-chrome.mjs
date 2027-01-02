@@ -261,6 +261,10 @@ async function main() {
       () => cdp.eval(`document.querySelector('[data-testid="audit-walk-totals"]')?.textContent`),
       "walk totals",
     );
+    const walkRange = await cdp.eval(`document.querySelector('[data-testid="audit-minute-range"]')?.textContent`);
+    if (walkRange !== "2026-12-30 · 10:15–10:29 CST") {
+      throw new Error(`Unexpected minute range: ${walkRange}`);
+    }
     if (!walkTotals.includes("1,420") || !walkTotals.includes("1,386")) {
       throw new Error(`Unexpected minute walk totals: ${walkTotals}`);
     }

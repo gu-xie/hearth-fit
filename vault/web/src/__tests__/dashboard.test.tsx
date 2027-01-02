@@ -3,7 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { VaultWelcome } from "../views/VaultWelcome";
 import { App } from "../App";
 
-function mockFetch(overrides?: { unpaired?: boolean; triageResolved?: boolean; withHistory?: boolean }) {
+function mockFetch(overrides?: {
+  unpaired?: boolean;
+  triageResolved?: boolean;
+  withHistory?: boolean;
+  legacyAudit?: boolean;
+  auditDate?: string;
+}) {
   let unpaired = overrides?.unpaired ?? false;
   let triageResolved = overrides?.triageResolved ?? false;
   let policyVersion = 2;
@@ -182,10 +188,14 @@ function mockFetch(overrides?: { unpaired?: boolean; triageResolved?: boolean; w
             { export_ios: "none", export_android: "gap_fill" },
             { export_ios: "none", export_android: "none" },
           ] : [],
-          raw_dual_minutes: [
+          date: overrides?.legacyAudit ? undefined : overrides?.auditDate ?? "2027-01-01",
+          raw_dual_minutes: overrides?.legacyAudit ? [
             { start_time: "2026-12-30T16:15:00Z", end_time: "2026-12-30T16:16:00Z", ecosystem: "ios", device_id: "apple_watch_ultra_3", steps: 82 },
-            { start_time: "2026-12-30T16:15:00Z", end_time: "2026-12-30T16:16:00Z", ecosystem: "android", device_id: "fitbit_air", steps: 79 },
-          ],
+          ] : overrides?.withHistory ? [
+            { start_time: "2027-01-02T05:59:00Z", end_time: "2027-01-02T06:00:00Z", ecosystem: "ios", device_id: "apple_watch_ultra_3", steps: 82 },
+            { start_time: "2027-01-01T23:59:10-06:00", end_time: "2027-01-01T23:59:40-06:00", ecosystem: "android", device_id: "fitbit_air", steps: 79 },
+            { start_time: "2027-01-01T13:00:00Z", end_time: "2027-01-01T13:01:00Z", ecosystem: "ios", device_id: "apple_watch_ultra_3", steps: 10 },
+          ] : [],
         });
       }
       if (url.includes("/api/v1/policy") && method === "POST") {
@@ -212,6 +222,10 @@ function mockFetch(overrides?: { unpaired?: boolean; triageResolved?: boolean; w
 }
 
 describe("PulseBridge Web Dashboard", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("orders recorded workouts and counts export decisions by destination", async () => {
     mockFetch({ withHistory: true });
     const { container } = render(<App />);
@@ -223,7 +237,55 @@ describe("PulseBridge Web Dashboard", () => {
     expect(screen.getByTestId("audit-hc-lane-status")).toHaveTextContent("gap fill · 1, none · 1");
   });
 
+  it("groups readings by reported minute across offsets and labels the actual range", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-01-01T18:00:00Z"));
+    mockFetch({ withHistory: true });
+    render(<App />);
+    await screen.findByTestId("unified-steps");
+    fireEvent.click(screen.getByTestId("nav-audit"));
+    expect(screen.getByText("2027-01-01 · 07:00–23:59 CST")).toBeInTheDocument();
+    expect(screen.getAllByTestId(/^minute-bar-/)).toHaveLength(2);
+    fireEvent.click(screen.getByTestId("minute-bar-23:59"));
+    expect(screen.getByTestId("selected-minute-summary")).toHaveTextContent("23:59 · Apple 82 · Fitbit 79");
+  });
+
+  it("warns about the fixed demo window and hides legacy readings on other days", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-01-01T18:00:00Z"));
+    mockFetch({ legacyAudit: true, withHistory: true });
+    render(<App />);
+    await screen.findByTestId("unified-steps");
+    fireEvent.click(screen.getByTestId("nav-audit"));
+    expect(screen.getByText(/fixed 15-minute demo window/)).toBeVisible();
+    expect(screen.getByTestId("audit-walk-totals")).toHaveTextContent("2027-01-01");
+    expect(screen.queryByText(/No minute readings available/)).toBeNull();
+    expect(screen.queryByTestId("selected-minute-summary")).toBeNull();
+    expect(screen.queryByTestId(/^minute-bar-/)).toBeNull();
+    expect(screen.getByTestId("audit-apple-lane-status")).toHaveTextContent("none · 2");
+  });
+
+  it("shows matching legacy minutes with a limited coverage warning", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-30T18:00:00Z"));
+    mockFetch({ legacyAudit: true });
+    render(<App />);
+    await screen.findByTestId("unified-steps");
+    fireEvent.click(screen.getByTestId("nav-audit"));
+    expect(screen.getByText(/fixed 15-minute demo window/)).toBeVisible();
+    expect(screen.getByTestId("audit-minute-range")).toHaveTextContent("2026-12-30 · 10:15 CST");
+    expect(screen.getByTestId("audit-walk-totals")).toHaveTextContent("iOS 82 steps");
+  });
+
+  it("hides readings when the server reports a different date", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-01-01T18:00:00Z"));
+    mockFetch({ withHistory: true, auditDate: "2026-12-30" });
+    render(<App />);
+    await screen.findByTestId("unified-steps");
+    fireEvent.click(screen.getByTestId("nav-audit"));
+    expect(screen.getByText(/different reporting date/)).toBeVisible();
+    expect(screen.queryByTestId(/^minute-bar-/)).toBeNull();
+  });
+
   it("does not invent workouts, unpair actions or exports for empty history", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-01-01T18:00:00Z"));
     mockFetch({ unpaired: true, triageResolved: true });
     render(<App />);
     expect(await screen.findByText("No workouts recorded for this day.")).toBeInTheDocument();
@@ -234,6 +296,7 @@ describe("PulseBridge Web Dashboard", () => {
     expect(screen.getByText(/No active dual-recorded/)).toBeInTheDocument();
     expect(screen.queryByTestId("unpaired-studio-banner")).toBeNull();
     fireEvent.click(screen.getByTestId("nav-audit"));
+    expect(screen.getByText("2027-01-01 · No minute readings available.")).toBeInTheDocument();
     expect(screen.getAllByText("No interval decisions recorded.")).toHaveLength(2);
     expect(screen.queryByText(/Canonical winner|written cleanly|Suppressed \(native/)).toBeNull();
   });
@@ -298,6 +361,7 @@ describe("PulseBridge Web Dashboard", () => {
       render(<App />);
       expect(await screen.findByText("Wed, Dec 30, 2026")).toHaveAttribute("datetime", "2026-12-30");
       expect(fetch).toHaveBeenCalledWith(`/api/v1/overview?date=${expected}`, expect.anything());
+      expect(fetch).toHaveBeenCalledWith(`/api/v1/audit?date=${expected}`, expect.anything());
       fireEvent.click(screen.getByTestId("nav-triage"));
       expect(screen.queryByText("Wed, Dec 30, 2026")).toBeNull();
     } finally {
