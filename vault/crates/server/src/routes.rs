@@ -92,6 +92,7 @@ fn device_sync_routes(state: &AppState) -> Router<AppState> {
         .route("/api/v1/workouts/{origin_id}/route", post(attach_route))
         .merge(training_device_routes())
         .merge(canonical_device_routes())
+        .merge(crate::replication::routes())
         .merge(account_device_routes())
         .merge(ai_keys_device_routes())
         .layer(middleware::from_fn_with_state(state.clone(), track_upload))
@@ -197,6 +198,7 @@ pub(crate) fn json_err(status: StatusCode, code: &str, message: impl Into<String
 }
 
 pub(crate) struct AuthedDevice {
+    pub(crate) pairing_digest: String,
     pub(crate) device_id: String,
     pub(crate) ecosystem: Ecosystem,
     pub(crate) e2ee_pubkey_hex: Option<String>,
@@ -259,7 +261,7 @@ pub(crate) fn authenticate_device_on(
         .conn()
         .query_row(
             "SELECT id, ecosystem, e2ee_public_key_hex, revoked_at FROM devices WHERE api_token_hash = ?1",
-            [hash],
+            [&hash],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()
@@ -278,6 +280,7 @@ pub(crate) fn authenticate_device_on(
     let ecosystem = Ecosystem::parse(&eco_s)
         .ok_or_else(|| json_err(StatusCode::INTERNAL_SERVER_ERROR, "bad_eco", "Invalid device ecosystem"))?;
     Ok(AuthedDevice {
+        pairing_digest: hash,
         device_id,
         ecosystem,
         e2ee_pubkey_hex: pubkey,
@@ -475,7 +478,8 @@ pub(crate) async fn seal_phone_report(
             Ok(auth) => auth,
             Err(response) => return response,
         };
-        if current.device_id != device.device_id
+        if current.pairing_digest != device.pairing_digest
+            || current.device_id != device.device_id
             || current.e2ee_pubkey_hex != device.e2ee_pubkey_hex
             || current.ecosystem != device.ecosystem
         {
@@ -939,17 +943,20 @@ async fn sync_push(
     let Ok(mut db) = state.db.lock() else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
     };
+    let before = db.conn().total_changes();
     match SyncEngine::push_batch(&mut db, &dev.device_id, dev.ecosystem, &req) {
         Ok(resp) => {
-            let _ = db.append_audit(
-                "ok",
-                "sync",
-                &format!(
-                    "{} pushed {} samples, {} workouts, {} deletions",
-                    dev.device_id, resp.accepted_samples, resp.accepted_workouts, resp.processed_deletions
-                ),
-            );
-            state.emit_event("sync_completed", serde_json::json!({ "device_id": dev.device_id }));
+            if db.conn().total_changes() != before {
+                let _ = db.append_audit(
+                    "ok",
+                    "sync",
+                    &format!(
+                        "{} pushed {} samples, {} workouts, {} deletions",
+                        dev.device_id, resp.accepted_samples, resp.accepted_workouts, resp.processed_deletions
+                    ),
+                );
+                state.emit_event("sync_completed", serde_json::json!({ "device_id": dev.device_id }));
+            }
             encode_maybe_e2ee(
                 &state,
                 &dev,

@@ -20,7 +20,8 @@ hex.workspace = true
 hkdf.workspace = true
 iana-time-zone = "0.1"
 rand.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["functions"] }
+miniz_oxide = "0.8"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

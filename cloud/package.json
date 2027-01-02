@@ -11,6 +11,7 @@
     "check:wrangler": "wrangler deploy --env=\"\" --dry-run --outdir .wrangler/dry-run && wrangler deploy --env staging --dry-run --outdir .wrangler/dry-run-staging && wrangler deploy --env production --dry-run --outdir .wrangler/dry-run-prod",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "bench:replication": "esbuild src/__tests__/replicationRelay.ts --platform=node --format=esm --bundle --packages=external --outfile=.wrangler/replicationRelay.mjs && cargo test --release --locked --manifest-path ../vault/Cargo.toml -p pulsebridge-vault --lib canonical_relay_benchmark -- --ignored --nocapture",
     "test:watch": "vitest",
     "db:migrate:local": "wrangler d1 migrations apply hearth-fit-account-db --local",
     "db:migrate:staging": "wrangler d1 migrations apply hearth-fit-account-staging-db --remote --env staging",

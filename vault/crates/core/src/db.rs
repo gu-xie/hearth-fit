@@ -8,7 +8,9 @@ const SLEEP_REPORT_SCHEMA_VERSION: i64 = 10;
 const FIELD_EDIT_SCHEMA_VERSION: i64 = 11;
 const REPORT_RANGE_SCHEMA_VERSION: i64 = 12;
 const CANONICAL_V1_SCHEMA_VERSION: i64 = 13;
-pub const LATEST_SCHEMA_VERSION: i64 = CANONICAL_V1_SCHEMA_VERSION;
+const SOURCE_METRICS_SCHEMA_VERSION: i64 = 14;
+const ARCHIVE_SCHEMA_VERSION: i64 = 15;
+pub const LATEST_SCHEMA_VERSION: i64 = ARCHIVE_SCHEMA_VERSION;
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_initial.sql");
 const MIGRATION_0003: &str = include_str!("../migrations/0003_hearthfit_training.sql");
@@ -84,6 +86,7 @@ impl Database {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .with_context(|| format!("opening read-only SQLCipher database {}", path.display()))?;
+        crate::canonical_v1::archive::register(&conn)?;
         let hex_key = master_key.to_hex();
         conn.pragma_update(None, "key", format!("x'{hex_key}'"))
             .context("setting SQLCipher PRAGMA key")?;
@@ -101,6 +104,7 @@ impl Database {
             return Ok(None);
         };
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        crate::canonical_v1::archive::register(&conn)?;
         conn.pragma_update(None, "key", format!("x'{}'", master_key.to_hex()))?;
         conn.pragma_update(None, "busy_timeout", 5000)?;
         conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
@@ -133,6 +137,7 @@ impl Database {
         file_backed: bool,
         max_version: i64,
     ) -> Result<Self> {
+        crate::canonical_v1::archive::register(&conn)?;
         let hex_key = master_key.to_hex();
         conn.pragma_update(None, "key", format!("x'{hex_key}'"))
             .context("setting SQLCipher PRAGMA key")?;
@@ -483,6 +488,27 @@ impl Database {
             tx.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
                 rusqlite::params![CANONICAL_V1_SCHEMA_VERSION, Utc::now().to_rfc3339()],
+            )?;
+            tx.commit()?;
+        }
+        if max_version >= SOURCE_METRICS_SCHEMA_VERSION
+            && self.schema_version()? < SOURCE_METRICS_SCHEMA_VERSION
+        {
+            let tx = self.conn.unchecked_transaction()?;
+            crate::canonical_v1::install_source_metrics(&tx)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                rusqlite::params![SOURCE_METRICS_SCHEMA_VERSION, Utc::now().to_rfc3339()],
+            )?;
+            tx.commit()?;
+        }
+        if max_version >= ARCHIVE_SCHEMA_VERSION && self.schema_version()? < ARCHIVE_SCHEMA_VERSION {
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute_batch(include_str!("../migrations/0015_archive.sql"))?;
+            crate::canonical_v1::install_archives(&tx)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                rusqlite::params![ARCHIVE_SCHEMA_VERSION, Utc::now().to_rfc3339()],
             )?;
             tx.commit()?;
         }

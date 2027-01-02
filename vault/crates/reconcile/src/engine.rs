@@ -285,6 +285,7 @@ impl SyncEngine {
             });
         }
 
+        let before = tx.total_changes();
         let mut accepted_samples = 0usize;
         let mut accepted_workouts = 0usize;
         let mut processed_deletions = 0usize;
@@ -297,7 +298,8 @@ impl SyncEngine {
                 "INSERT INTO tombstones (ecosystem, entity_type, origin_record_id, classification, revision, deleted_at)
                  VALUES (?1, ?2, ?3, ?4, 1, ?5)
                  ON CONFLICT(ecosystem, entity_type, origin_record_id)
-                 DO UPDATE SET classification = excluded.classification, revision = tombstones.revision + 1, deleted_at = excluded.deleted_at",
+                 DO UPDATE SET classification = excluded.classification, revision = tombstones.revision + 1, deleted_at = excluded.deleted_at
+                 WHERE classification IS NOT excluded.classification",
                 params![
                     ecosystem.as_str(),
                     del.entity_type,
@@ -314,7 +316,7 @@ impl SyncEngine {
                         // using exact prefix comparison so `_`/`%` in record IDs cannot act as SQL LIKE wildcards.
                         tx.execute(
                             "UPDATE raw_activity_samples SET is_deleted = 1
-                             WHERE ecosystem = ?1
+                             WHERE ecosystem = ?1 AND is_deleted = 0
                                AND (origin_record_id = ?2 OR substr(origin_record_id, 1, length(?2) + 1) = (?2 || ':'))",
                             params![ecosystem.as_str(), del.origin_record_id],
                         )?;
@@ -322,7 +324,7 @@ impl SyncEngine {
                     "workout" => {
                         tx.execute(
                             "UPDATE raw_workouts SET is_deleted = 1, sync_version = sync_version + 1
-                             WHERE ecosystem = ?1 AND origin_record_id = ?2",
+                             WHERE ecosystem = ?1 AND origin_record_id = ?2 AND is_deleted = 0",
                             params![ecosystem.as_str(), del.origin_record_id],
                         )?;
                     }
@@ -369,6 +371,11 @@ impl SyncEngine {
                  ON CONFLICT(ecosystem, origin_record_id) DO UPDATE SET
                     device_id = excluded.device_id,
                     device_tier = excluded.device_tier,
+                    metric_type = excluded.metric_type,
+                    start_zone_offset_sec = excluded.start_zone_offset_sec,
+                    end_zone_offset_sec = excluded.end_zone_offset_sec,
+                    tz_name = excluded.tz_name,
+                    recording_method = excluded.recording_method,
                     start_time = excluded.start_time,
                     end_time = excluded.end_time,
                     int_value = excluded.int_value,
@@ -376,7 +383,11 @@ impl SyncEngine {
                     source_revision = excluded.source_revision,
                     ingested_at = excluded.ingested_at
                  WHERE excluded.source_revision >= raw_activity_samples.source_revision
-                   AND raw_activity_samples.is_deleted = 0",
+                   AND raw_activity_samples.is_deleted = 0
+                   AND (device_id, device_tier, metric_type, start_time, end_time,
+                        start_zone_offset_sec, end_zone_offset_sec, tz_name, int_value,
+                        real_value, recording_method, source_revision)
+                       IS NOT (?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
                 params![
                     id,
                     ecosystem.as_str(),
@@ -421,17 +432,17 @@ impl SyncEngine {
             let _ = parse_epoch_sec(&w.start_time)?;
             let _ = parse_epoch_sec(&w.end_time)?;
             let subtype = normalize_activity(ecosystem, &w.raw_activity_type, w.is_indoor);
-            let existing_id: Option<(String, i64, i64, i64, Option<String>)> = tx
+            let existing_id: Option<(String, i64, i64, i64, Option<String>, bool)> = tx
                 .query_row(
-                    "SELECT id, source_revision, route_revision, source_route_revision, user_edited_fields_json FROM raw_workouts
+                    "SELECT id, source_revision, route_revision, source_route_revision, user_edited_fields_json, is_deleted FROM raw_workouts
                      WHERE ecosystem = ?1 AND origin_record_id = ?2",
                     params![ecosystem.as_str(), w.origin_record_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
                 )
                 .optional()?;
 
-            let workout_id = if let Some((id, cur_rev, cur_route_rev, cur_source_route_rev, user_edited_json)) = existing_id {
-                if w.source_revision < cur_rev {
+            let workout_id = if let Some((id, cur_rev, cur_route_rev, cur_source_route_rev, user_edited_json, deleted)) = existing_id {
+                if deleted || w.source_revision < cur_rev {
                     continue;
                 }
                 let edited_fields = pulsebridge_core::cardio_backfill::parse_user_edited_fields(
@@ -461,17 +472,18 @@ impl SyncEngine {
                 let gps_changed = !keep_route
                     && !w.gps_points.is_empty()
                     && stored_gps_json.as_deref() != Some(incoming_gps_json.as_str());
-                let next_route_status = if keep_route {
-                    RouteStatus::Complete.as_str()
-                } else {
-                    w.route_status.as_str()
-                };
+                // Keep an attached route's status and measurements together.
+                let preserve_route = cur_source_route_rev > w.route_revision
+                    || (keep_route && stored_gps_json.as_deref().is_some_and(|v| v != "[]"));
                 let next_source_route_rev = cur_source_route_rev.max(w.route_revision);
                 let next_route_rev = if gps_changed && cur_route_rev > 0 {
                     (cur_route_rev + 1).max(w.route_revision)
                 } else {
                     cur_route_rev.max(w.route_revision)
                 };
+                let stream_changed = Self::upsert_workout_streams(
+                    &tx, &id, w, next_route_rev, keep_route, &now,
+                )?;
                 tx.execute(
                     "UPDATE raw_workouts SET
                         device_id = ?1,
@@ -485,12 +497,36 @@ impl SyncEngine {
                         active_calories_kcal = CASE WHEN ?25 = 1 THEN active_calories_kcal ELSE ?12 END,
                         total_calories_kcal = CASE WHEN ?25 = 1 THEN total_calories_kcal ELSE ?13 END,
                         avg_hr_bpm = ?14, max_hr_bpm = ?15, elevation_gain_m = COALESCE(?16, elevation_gain_m),
-                        route_status = ?17, route_revision = ?18, source_route_revision = ?19,
+                        route_status = COALESCE(?17, route_status), route_revision = ?18, source_route_revision = ?19,
                         sync_version = sync_version + 1, source_revision = ?20,
                         originating_app = COALESCE(?21, originating_app),
                         device_kind = COALESCE(?22, device_kind),
+                        start_zone_offset_sec = ?27, end_zone_offset_sec = ?28,
+                        source_metrics_known = 1, source_total_kcal = ?13,
+                        source_avg_hr = ?14, source_max_hr = ?15,
                         cardio_backfill_version = 0
-                     WHERE id = ?26 AND is_deleted = 0",
+                     WHERE id = ?26 AND is_deleted = 0 AND (
+                        ?29 OR
+                        (device_id, is_indoor, start_time, end_time, elapsed_duration_sec,
+                         active_duration_sec, reported_distance_m, gps_distance_m, elevation_gain_m,
+                         route_status, route_revision, source_route_revision, source_revision,
+                         originating_app, device_kind, start_zone_offset_sec, end_zone_offset_sec)
+                        IS NOT (?1, ?4, ?6, ?7, ?8, ?9, ?10, COALESCE(?11, gps_distance_m),
+                                COALESCE(?16, elevation_gain_m), COALESCE(?17, route_status), ?18, ?19, ?20,
+                                COALESCE(?21, originating_app), COALESCE(?22, device_kind), ?27, ?28)
+                        OR (NOT ?23 AND title IS NOT ?5)
+                        OR (NOT ?24 AND (raw_activity_type, canonical_subtype) IS NOT (?2, ?3))
+                        OR (NOT ?25 AND active_calories_kcal IS NOT ?12)
+                        OR CASE WHEN source_metrics_known = 0 THEN
+                            (NOT ?25 AND ?13 IS NOT NULL AND total_calories_kcal IS NOT ?13)
+                            OR (?14 IS NOT NULL AND avg_hr_bpm IS NOT ?14)
+                            OR (?15 IS NOT NULL AND max_hr_bpm IS NOT ?15)
+                        ELSE
+                            (NOT ?25 AND source_total_kcal IS NOT ?13)
+                            OR source_avg_hr IS NOT ?14
+                            OR source_max_hr IS NOT ?15
+                        END
+                     )",
                     params![
                         w.device_id,
                         w.raw_activity_type,
@@ -502,13 +538,13 @@ impl SyncEngine {
                         w.elapsed_duration_sec,
                         w.active_duration_sec,
                         w.reported_distance_m,
-                        w.gps_distance_m,
+                        w.gps_distance_m.filter(|_| !preserve_route),
                         w.active_calories_kcal,
                         w.total_calories_kcal,
                         w.avg_hr_bpm,
                         w.max_hr_bpm,
-                        w.elevation_gain_m,
-                        next_route_status,
+                        w.elevation_gain_m.filter(|_| !preserve_route),
+                        (!preserve_route).then(|| w.route_status.as_str()),
                         next_route_rev,
                         next_source_route_rev,
                         w.source_revision,
@@ -517,10 +553,12 @@ impl SyncEngine {
                         i32::from(preserve_title),
                         i32::from(preserve_type),
                         i32::from(preserve_calories),
-                        id
+                        id,
+                        w.start_zone_offset_sec,
+                        w.end_zone_offset_sec,
+                        stream_changed
                     ],
                 )?;
-                Self::upsert_workout_streams(&tx, &id, w, next_route_rev, keep_route, &now)?;
                 id
             } else {
                 let id = format!("w_{}", Uuid::new_v4().simple());
@@ -532,8 +570,8 @@ impl SyncEngine {
                         elapsed_duration_sec, active_duration_sec, reported_distance_m, gps_distance_m,
                         active_calories_kcal, total_calories_kcal, avg_hr_bpm, max_hr_bpm, elevation_gain_m,
                         route_status, route_revision, source_route_revision, sync_version, source_revision, is_deleted, ingested_at,
-                        originating_app, device_kind
-                     ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,1,?25,0,?26,?27,?28)",
+                        originating_app, device_kind, source_metrics_known, source_total_kcal, source_avg_hr, source_max_hr
+                     ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,1,?25,0,?26,?27,?28,1,?17,?18,?19)",
                     params![
                         id,
                         ecosystem.as_str(),
@@ -572,33 +610,35 @@ impl SyncEngine {
             accepted_workouts += 1;
         }
 
-        // 5. Recompute cardio calories, source display names & HR zones for any unmigrated workouts,
-        //    then reconcile pairings, unified intervals, sync_targets, sync_outbox, and mirror_components!
-        let _ = pulsebridge_core::cardio_backfill::run_cardio_workout_backfill_on_conn(&tx)?;
-        Self::reconcile_all_in_tx(&tx, &now)?;
+        // A fresh transport ID alone must not create a receipt, acknowledge a
+        // device, rerun backfill, rebuild intervals or publish a revision.
+        if tx.total_changes() != before {
+            let _ = pulsebridge_core::cardio_backfill::run_cardio_workout_backfill_on_conn(&tx)?;
+            Self::reconcile_all_in_tx(&tx, &now)?;
 
-        // 6. Record batch receipt and device last_ack_at
-        tx.execute(
-            "INSERT INTO sync_batches (batch_id, device_id, ecosystem, accepted_samples, accepted_workouts, processed_deletions, received_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                req.batch_id,
-                device_id,
-                ecosystem.as_str(),
-                accepted_samples as i64,
-                accepted_workouts as i64,
-                processed_deletions as i64,
-                now
-            ],
-        )?;
-        tx.execute(
-            "UPDATE devices SET last_ack_at = ?1 WHERE id = ?2",
-            params![now, device_id],
-        )?;
+            // 6. Record batch receipt and device last_ack_at
+            tx.execute(
+                "INSERT INTO sync_batches (batch_id, device_id, ecosystem, accepted_samples, accepted_workouts, processed_deletions, received_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    req.batch_id,
+                    device_id,
+                    ecosystem.as_str(),
+                    accepted_samples as i64,
+                    accepted_workouts as i64,
+                    processed_deletions as i64,
+                    now
+                ],
+            )?;
+            tx.execute(
+                "UPDATE devices SET last_ack_at = ?1 WHERE id = ?2",
+                params![now, device_id],
+            )?;
+            crate::dedupe_bridge::sync_in_transaction(&tx)?;
+        }
 
         let (active_pairs, needs_review_count, has_outbound_changes) =
             Self::summary_counts(&tx, ecosystem)?;
-        crate::dedupe_bridge::sync_in_transaction(&tx)?;
         tx.commit()?;
 
         Ok(PushBatchResponse {
@@ -935,8 +975,15 @@ impl SyncEngine {
         route_rev: i64,
         preserve_existing_gps: bool,
         now: &str,
-    ) -> Result<()> {
-        let hr_json = serde_json::to_string(&w.hr_samples)?;
+    ) -> Result<bool> {
+        let hr_json = if w.hr_samples.is_empty() {
+            tx.query_row(
+                "SELECT hr_samples_json FROM workout_streams WHERE workout_id = ?1",
+                [workout_id], |r| r.get::<_, String>(0),
+            ).optional()?.unwrap_or_else(|| "[]".to_string())
+        } else {
+            serde_json::to_string(&w.hr_samples)?
+        };
         let gps_json = if preserve_existing_gps {
             tx.query_row(
                 "SELECT gps_points_json FROM workout_streams WHERE workout_id = ?1",
@@ -950,19 +997,21 @@ impl SyncEngine {
         };
         let pauses_json = serde_json::to_string(&w.pause_intervals)?;
         let sha = sha256_hex(format!("{hr_json}|{gps_json}|{pauses_json}").as_bytes());
-        tx.execute(
+        let changed = tx.execute(
             "INSERT INTO workout_streams (workout_id, hr_samples_json, gps_points_json, pause_intervals_json, route_revision, stream_sha256, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(workout_id) DO UPDATE SET
-                hr_samples_json = CASE WHEN excluded.hr_samples_json != '[]' THEN excluded.hr_samples_json ELSE workout_streams.hr_samples_json END,
+                hr_samples_json = excluded.hr_samples_json,
                 gps_points_json = excluded.gps_points_json,
                 pause_intervals_json = excluded.pause_intervals_json,
                 route_revision = excluded.route_revision,
                 stream_sha256 = excluded.stream_sha256,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at
+             WHERE (hr_samples_json, gps_points_json, pause_intervals_json, route_revision)
+                IS NOT (?2, ?3, ?4, ?5)",
             params![workout_id, hr_json, gps_json, pauses_json, route_rev, sha, now],
         )?;
-        Ok(())
+        Ok(changed != 0)
     }
 
     /// Re-runs pairing and boundary-partitioned interval reconciliation in read-only mode.
@@ -1105,7 +1154,11 @@ impl SyncEngine {
             .collect();
 
         let observations = Self::load_passive_observations_in_tx(tx)?;
-        tx.execute("DELETE FROM canonical_intervals", [])?;
+        // Interval IDs encode metric and boundaries. Keep stable rows and
+        // remove only boundaries that disappeared after a move or deletion.
+        let mut stale = tx.prepare("SELECT id FROM canonical_intervals")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
 
         for metric in [
             MetricType::Steps,
@@ -1121,13 +1174,22 @@ impl SyncEngine {
                 let start_iso = fmt_epoch_sec(iv.start_sec);
                 let end_iso = fmt_epoch_sec(iv.end_sec);
                 let cid = format!("iv:{}:{}:{}", metric.as_str(), iv.start_sec, iv.end_sec);
-                tx.execute(
+                stale.remove(&cid);
+                tx.prepare_cached(
                     "INSERT INTO canonical_intervals (
                         id, metric_type, start_time, end_time, policy_version,
                         winning_ecosystem, winning_device_id, int_value, real_value,
                         is_estimated, coverage_ios, coverage_android, export_ios, export_android, updated_at
-                     ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
-                    params![
+                     ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+                     ON CONFLICT(id) DO UPDATE SET
+                        policy_version = ?5, winning_ecosystem = ?6, winning_device_id = ?7,
+                        int_value = ?8, real_value = ?9, is_estimated = ?10,
+                        coverage_ios = ?11, coverage_android = ?12, export_ios = ?13,
+                        export_android = ?14, updated_at = ?15
+                     WHERE (policy_version, winning_ecosystem, winning_device_id, int_value,
+                            real_value, is_estimated, coverage_ios, coverage_android, export_ios, export_android)
+                        IS NOT (?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                )?.execute(params![
                         cid,
                         metric.as_str(),
                         start_iso,
@@ -1148,6 +1210,9 @@ impl SyncEngine {
             }
         }
 
+        for id in stale {
+            tx.prepare_cached("DELETE FROM canonical_intervals WHERE id=?1")?.execute([id])?;
+        }
         Ok(())
     }
 

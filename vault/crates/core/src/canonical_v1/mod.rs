@@ -1,6 +1,7 @@
 //! The writer publishes one immutable version per changed key. Readers pin a
 //! revision and seek by the keys documented in docs/sync/canonical-v1.md.
 mod activity;
+pub(crate) mod archive;
 mod days;
 mod workouts;
 #[cfg(any(test, feature = "analytics-v2"))]
@@ -24,6 +25,32 @@ pub(crate) fn install(tx: &Transaction<'_>) -> Result<()> {
         "INSERT INTO canonical_v1_meta VALUES(1,0,?1,?1,NULL,NULL)",
         [zone.name()],
     )?;
+    install_source_triggers(tx, false)?;
+    tx.execute_batch(
+        "CREATE TRIGGER v1_device_added AFTER INSERT ON devices BEGIN
+        INSERT INTO canonical_v1_dirty VALUES('sources','','') ON CONFLICT DO NOTHING; END;
+        CREATE TRIGGER v1_device_updated AFTER UPDATE OF revoked_at,ecosystem ON devices BEGIN
+        INSERT INTO canonical_v1_dirty VALUES('sources','','') ON CONFLICT DO NOTHING; END;
+        CREATE TRIGGER v1_device_removed AFTER DELETE ON devices BEGIN
+        INSERT INTO canonical_v1_dirty VALUES('sources','','') ON CONFLICT DO NOTHING; END;",
+    )?;
+    dedupe_bridge::reconcile_sources(tx)?;
+    publish(tx, Utc::now().timestamp_millis())?;
+    Ok(())
+}
+
+pub(crate) fn install_source_metrics(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(include_str!("../../migrations/0014_source_metrics.sql"))?;
+    install_triggers(tx, "raw_workouts", "workouts", "''", "''", false)?;
+    // Training-only edits signal publication without becoming the v1 high water.
+    install_triggers(tx, "vault_revision_state", "revision", "''", "''", false)
+}
+
+pub(crate) fn install_archives(tx: &Transaction<'_>) -> Result<()> {
+    install_source_triggers(tx, true)
+}
+
+fn install_source_triggers(tx: &Transaction<'_>, archive: bool) -> Result<()> {
     // Fixed schema identifiers only. Group high-volume samples by UTC date,
     // including the old date of a correction, without copying sample payloads.
     for (table, family, first, last) in [
@@ -76,68 +103,93 @@ pub(crate) fn install(tx: &Transaction<'_>) -> Result<()> {
         ("raw_body_samples", "revision", "''", "''"),
         ("raw_vital_samples", "revision", "''", "''"),
     ] {
-        let raw = table.starts_with("raw_");
-        let mut columns = Vec::new();
-        if raw {
-            // Only the schema's own column names are used to construct SQL.
-            let mut stmt = tx.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
-            for col in stmt.query_map([table], |r| r.get::<_, String>(0))? {
-                let col = col?;
-                ensure!(col.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-                columns.push(col);
+        if archive {
+            if !table.starts_with("raw_") {
+                continue;
+            }
+            for op in ["INSERT", "DELETE", "UPDATE"] {
+                tx.execute_batch(&format!("DROP TRIGGER v1_{table}_{op}"))?;
             }
         }
-        for op in ["INSERT", "DELETE", "UPDATE"] {
-            let mut sql = format!("CREATE TRIGGER v1_{table}_{op} AFTER {op} ON {table} ");
-            if raw && op == "UPDATE" {
-                // Ingest timestamps and internal sync counters change on replay.
-                let changes = columns
-                    .iter()
-                    .filter(|c| {
-                        !matches!(c.as_str(), "ingested_at" | "updated_at" | "sync_version")
-                    })
-                    .map(|c| format!("old.{c} IS NOT new.{c}"))
-                    .collect::<Vec<_>>()
-                    .join(" OR ");
-                sql.push_str(&format!("WHEN {changes} "));
-            }
-            sql.push_str("BEGIN ");
-            if raw && op != "INSERT" {
-                let pairs = columns
-                    .iter()
-                    .map(|c| format!("'{c}',old.{c}"))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                sql.push_str(&format!("INSERT INTO canonical_v1_source_history(family,source_id,source_revision,superseded_at,old_json)
-                    SELECT '{table}',old.id,old.source_revision,revision+1,json_object({pairs}) FROM canonical_v1_meta;"));
-            }
-            for side in ["old", "new"] {
-                if (op == "INSERT" && side == "old") || (op == "DELETE" && side == "new") {
-                    continue;
-                }
-                // Explicit conflict target also works inside an outer UPSERT.
-                let group = if family == "preferences" {
-                    format!("CASE WHEN {side}.pref_key IN ('reporting_time_zone','sleep_goal_minutes','age_years','max_heart_rate_bpm')
-                        OR {side}.scope='strength_profile' THEN 'all' ELSE 'revision' END")
-                } else {
-                    format!("'{family}'")
-                };
-                sql.push_str(&format!("INSERT INTO canonical_v1_dirty VALUES({group},coalesce({},''),coalesce({},'')) ON CONFLICT DO NOTHING;",
-                    first.replace('@',side),last.replace('@',side)));
-            }
-            tx.execute_batch(&(sql + " END;"))?;
+        install_triggers(tx, table, family, first, last, archive)?;
+    }
+    Ok(())
+}
+
+fn install_triggers(
+    tx: &Transaction<'_>,
+    table: &str,
+    family: &str,
+    first: &str,
+    last: &str,
+    archive: bool,
+) -> Result<()> {
+    let raw = table.starts_with("raw_");
+    let mut columns = Vec::new();
+    if raw {
+        // Only the schema's own column names are used to construct SQL.
+        let mut stmt = tx.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
+        for col in stmt.query_map([table], |r| r.get::<_, String>(0))? {
+            let col = col?;
+            ensure!(col.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+            columns.push(col);
         }
     }
-    tx.execute_batch(
-        "CREATE TRIGGER v1_device_added AFTER INSERT ON devices BEGIN
-        INSERT INTO canonical_v1_dirty VALUES('sources','','') ON CONFLICT DO NOTHING; END;
-        CREATE TRIGGER v1_device_updated AFTER UPDATE OF revoked_at,ecosystem ON devices BEGIN
-        INSERT INTO canonical_v1_dirty VALUES('sources','','') ON CONFLICT DO NOTHING; END;
-        CREATE TRIGGER v1_device_removed AFTER DELETE ON devices BEGIN
-        INSERT INTO canonical_v1_dirty VALUES('sources','','') ON CONFLICT DO NOTHING; END;",
-    )?;
-    dedupe_bridge::reconcile_sources(tx)?;
-    publish(tx, Utc::now().timestamp_millis())?;
+    for op in ["INSERT", "DELETE", "UPDATE"] {
+        let mut sql = format!("CREATE TRIGGER v1_{table}_{op} AFTER {op} ON {table} ");
+        if raw && op == "UPDATE" {
+            // Ingest timestamps and internal sync counters change on replay.
+            let changes = columns
+                .iter()
+                .filter(|c| {
+                    !matches!(c.as_str(), "ingested_at" | "updated_at" | "sync_version")
+                })
+                .map(|c| format!("old.{c} IS NOT new.{c}"))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            sql.push_str(&format!("WHEN {changes} "));
+        }
+        sql.push_str("BEGIN ");
+        if raw && op != "INSERT" {
+            let pairs = columns
+                .iter()
+                .map(|c| {
+                    if archive && c == "updated_at" && matches!(table, "raw_activity_samples" | "raw_hr_samples") {
+                        "'updated_at',CASE WHEN old.id GLOB 's3:*' THEN coalesce(old.updated_at,old.ingested_at) ELSE old.updated_at END".to_string()
+                    } else {
+                        format!("'{c}',old.{c}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            // Finishing cardio enrichment is part of the same source write.
+            // Reproject it, but never archive the intermediate display row.
+            let source_change = if table == "raw_workouts" && op == "UPDATE" {
+                " WHERE new.cardio_backfill_version <= old.cardio_backfill_version"
+            } else {
+                ""
+            };
+            let json = format!("json_object({pairs})");
+            let payload = if archive { format!("vault_pack({json})") } else { json };
+            sql.push_str(&format!("INSERT INTO canonical_v1_source_history(family,source_id,source_revision,superseded_at,old_json)
+                SELECT '{table}',old.id,old.source_revision,revision+1,{payload} FROM canonical_v1_meta{source_change};"));
+        }
+        for side in ["old", "new"] {
+            if (op == "INSERT" && side == "old") || (op == "DELETE" && side == "new") {
+                continue;
+            }
+            // Explicit conflict target also works inside an outer UPSERT.
+            let group = if family == "preferences" {
+                format!("CASE WHEN {side}.pref_key IN ('reporting_time_zone','sleep_goal_minutes','age_years','max_heart_rate_bpm')
+                    OR {side}.scope='strength_profile' THEN 'all' ELSE 'revision' END")
+            } else {
+                format!("'{family}'")
+            };
+            sql.push_str(&format!("INSERT INTO canonical_v1_dirty VALUES({group},coalesce({},''),coalesce({},'')) ON CONFLICT DO NOTHING;",
+                first.replace('@',side),last.replace('@',side)));
+        }
+        tx.execute_batch(&(sql + " END;"))?;
+    }
     Ok(())
 }
 
@@ -170,6 +222,7 @@ fn safe_numbers(v: &Value) -> bool {
 }
 
 struct Writer<'a> {
+    archive: bool,
     conn: &'a Connection,
     revision: i64,
     zone: Tz,
@@ -198,7 +251,13 @@ impl Writer<'_> {
         if old.flatten() == raw {
             return Ok(false);
         }
-        self.conn.prepare_cached("UPDATE canonical_v1_records SET valid_to=?3 WHERE kind=?1 AND id=?2 AND valid_to IS NULL")?
+        let close = if self.archive {
+            "UPDATE canonical_v1_records SET valid_to=?3, data_json=vault_pack(data_json)
+             WHERE kind=?1 AND id=?2 AND valid_to IS NULL"
+        } else {
+            "UPDATE canonical_v1_records SET valid_to=?3 WHERE kind=?1 AND id=?2 AND valid_to IS NULL"
+        };
+        self.conn.prepare_cached(close)?
             .execute(params![kind,id,self.revision])?;
         self.conn.prepare_cached("INSERT INTO canonical_v1_records(kind,id,revision,reporting_date,data_json,replaced_by) VALUES(?1,?2,?3,?4,?5,?6)")?
             .execute(params![kind,id,self.revision,date,raw,replacement])?;
@@ -323,6 +382,7 @@ pub(crate) fn publish(tx: &Transaction<'_>, now: i64) -> Result<i64> {
         return Ok(previous);
     }
     let writer = Writer {
+        archive: archive::installed(tx)?,
         conn: tx,
         revision: previous + 1,
         zone,
