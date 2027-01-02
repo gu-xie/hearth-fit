@@ -173,3 +173,11 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
+
+// The synthetic loopback vault must observe a fresh upload in this test invocation.
+tasks.withType<Test>().configureEach {
+    if (System.getenv("HEARTH_QA_PORT") != null) {
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf("uses a process-local test vault") { true }
+    }
+}

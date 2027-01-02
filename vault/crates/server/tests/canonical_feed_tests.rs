@@ -5395,3 +5395,68 @@ async fn new_year_health_connect_nights_survive_interleaved_imports_and_vault_re
         }
     }
 }
+
+// Invoked explicitly in the Android job. The SQL assertion also fails if Gradle
+// skips the test. The pairing exists in memory for this one child process only.
+#[tokio::test]
+#[ignore = "requires Android SDK and Gradle"]
+async fn health_connect_provider_to_vault() {
+    let key = MasterKey::from_bytes([0x47; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner = state.owner_token.clone();
+    let db = state.db.clone();
+    let app = build_router(state);
+    let (android, public) = enroll_phone(&app, &owner, "qa-hc", "android", "Android", "B").await;
+    let (ios, _) = enroll_phone(&app, &owner, "qa-hk", "ios", "iOS", "A").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let router = app.clone();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let vault_key = public.clone();
+    let status = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("./gradlew")
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../android"))
+            .args([
+                "--no-daemon",
+                "--max-workers=2",
+                "-Pkotlin.compiler.execution.strategy=in-process",
+                ":app:testDebugUnitTest",
+                "--tests",
+                "*CanonicalProviderTest",
+            ])
+            .env("HEARTH_QA_PORT", port.to_string())
+            .env("HEARTH_QA_PUBLIC", vault_key)
+            .env("HEARTH_QA_PHONE", android.keypair.secret_hex())
+            .env("HEARTH_QA_DEVICE", android.token)
+            .status()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    server.abort();
+    assert!(status.success());
+    let raw: i64 = db
+        .lock()
+        .unwrap()
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM raw_sleep_sessions WHERE origin_record_id='night-2027-01-01'
+         AND is_deleted=0 AND asleep_duration_ms=28800000 AND stages_json!='[]'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(raw, 1);
+    let (_, nights) = e2ee_get_typed::<CanonicalHealthSleepResponse>(
+        &app,
+        &ios,
+        &public,
+        "/api/v1/sync/canonical/health/sleep",
+        "from=2027-01-01&through=2027-01-01&tz_offset_minutes=-360",
+    )
+    .await;
+    let night = nights.days[0].main_sleep.as_ref().unwrap();
+    assert_eq!(night.asleep_duration_ms, 28_800_000);
+    assert_eq!(night.stages.len(), 2);
+}
