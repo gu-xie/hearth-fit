@@ -47,7 +47,9 @@ function createWorkoutSlots(readDetail, report) {
         const d=await readDetail(w.key,signal);
         if (stopped || signal.aborted) return;
         if (d?.workout?.key!==w.key) throw new Error();
-        workoutAnalytics.renderDetail(host,d,preferences(state),change,
+        // The day projection also corrects suggestions in cached details.
+        const detail=ctx.day ? {...d,tomorrow:ctx.day.tomorrow} : d;
+        workoutAnalytics.renderDetail(host,detail,preferences(state),change,
           ex=>ctx.go({view:"strength",ex}));
       } catch {
         if (stopped || signal.aborted) return;

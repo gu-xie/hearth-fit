@@ -1,0 +1,16 @@
+{
+  "walkingPaceMaxMetersPerSecond": 2,
+  "cases": [
+    {"id":"steps-only","steps":15000,"workouts":[],"kind":"rest"},
+    {"id":"walk-only","steps":12000,"workouts":[{"activity":"walking","durationSeconds":1800,"distanceMeters":2100}],"kind":"rest"},
+    {"id":"strength-and-walk","steps":18000,"workouts":[{"activity":"traditional_strength","durationSeconds":1200},{"activity":"walking","durationSeconds":3600}],"kind":"strength"},
+    {"id":"ride","steps":100,"workouts":[{"activity":"cycling_indoor","durationSeconds":1800}],"kind":"cardio"},
+    {"id":"walking-pace-hike","steps":9000,"workouts":[{"activity":"hiking","durationSeconds":3600,"distanceMeters":5000}],"kind":"rest"},
+    {"id":"boundary-hike","steps":8000,"workouts":[{"activity":"hiking","durationSeconds":1800,"distanceMeters":3600}],"kind":"rest"},
+    {"id":"fast-hike","steps":8000,"workouts":[{"activity":"hiking","durationSeconds":1800,"distanceMeters":4000}],"kind":"cardio"},
+    {"id":"unknown-pace-hike","steps":1000,"workouts":[{"activity":"hiking","durationSeconds":1800}],"kind":"rest"},
+    {"id":"slow-run","steps":3000,"workouts":[{"activity":"running_outdoor","durationSeconds":1800,"distanceMeters":2500}],"kind":"cardio"},
+    {"id":"strength-and-run","steps":5000,"workouts":[{"activity":"traditional_strength","durationSeconds":1800},{"activity":"running_indoor","durationSeconds":900}],"kind":"mixed"}
+  ],
+  "suggestion":{"history":["steps-only","walk-only","walking-pace-hike"],"tomorrow":"rest"}
+}

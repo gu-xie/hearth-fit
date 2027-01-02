@@ -1,3 +1,4 @@
+import { DAY_KIND_JS } from "./dayKind";
 import { MODEL_JS } from "./model";
 import { CHARTS_JS } from "./charts";
 import { DASHBOARD_VIEWS_JS } from "./dashboard";
@@ -59,6 +60,8 @@ function mountOverviewScreen(root, report, slots) {
     root.replaceChildren(loading);
     return destroy;
   }
+  ${DAY_KIND_JS}
+  report=classifyHistory(report);
   ${MODEL_JS}
   ${CHARTS_JS}
   ${DASHBOARD_VIEWS_JS}
@@ -163,13 +166,14 @@ function mountOverviewScreen(root, report, slots) {
       body.append(steps);
       const content=box("");
       body.append(content);
-      if (slots.detail) mountSlot(slots.detail,content,{...context(detail.signal),workout:w});
+      if (slots.detail) mountSlot(slots.detail,content,{...context(detail.signal),workout:w,day:dayMap.get(w.date)});
       else content.append(sub(full(w.date)+" · "+duration(w.duration/60000)+" · Strain "+num(w.strain)));
     } else {
       const day=dayMap.get(state.day);
       body.append(label(kinds[day?.kind||"missing"][1]));
-      if (day) body.append(box("ov-row", "Recovery "+num(day.readiness),"Strain "+num(day.strain),
-        "Sleep "+duration(day.sleep), "Steps "+num(day.steps)));
+      if (day) body.append(box("ov-row",
+        el("span","","Recovery "+num(day.readiness)),el("span","","Strain "+num(day.strain)),
+        el("span","","Sleep "+duration(day.sleep)),el("span","","Steps "+num(day.steps))));
       body.append(workoutList(data.perDay.get(state.day)||[]),
         btn("View this day",()=>range(state.day,state.day)));
     }
@@ -191,7 +195,7 @@ function mountOverviewScreen(root, report, slots) {
       main.append(banner);
       mountSlot(slots.banner,banner,context());
     }
-    if (workouts.length) main.append(ribbon());
+    if (workouts.length || days.some(d=>d.steps!=null)) main.append(ribbon());
     if (state.view!=="account") {
       const bar=scope();
       main.append(bar);

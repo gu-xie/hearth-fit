@@ -19,7 +19,7 @@ export function fixture() {
     for (const type of ["strength","cardio"]) {
       if (kind!=="mixed" && kind!==type && !(kind==="light" && type==="cardio")) continue;
       const lift=type==="strength";
-      const activity=lift?"strength":kind==="light"?"walk":i%3?"run":"ride";
+      const activity=lift?"strength":kind==="light"?"walking":i%3?"run":"ride";
       const minutes=kind==="light"?18:i?35+i*37%46:60;
       // Sample projected #93 efforts. HR sessions spent the whole time in zone 3.
       const effort=lift?7:kind==="light"?2:[0,15,35,60,90,125,160,200,250,310].filter(n=>minutes*3>=n).length;
@@ -28,7 +28,7 @@ export function fixture() {
       const volume=lift?7600+i*241%3800:null;
       workouts.push({key,date,activity,kind:type,start:time+(lift?9:15)*3600000,duration:minutes*60000,
         sources:[lift?"Hearth Fit":i%2?"Apple Health":"Garmin"],possible_duplicate:i%57===1,
-        distance:lift?null:minutes*(activity==="walk"?80:activity==="run"?185:405),energy:minutes*8,
+        distance:lift?null:minutes*(activity==="walking"?80:activity==="run"?185:405),energy:minutes*8,
         avg:kind==="light"?null:142,peak:kind==="light"?null:152,gain:lift?null:20,
         has_route:!lift && i%4!==2,has_hr:kind!=="light",effort,
         effort_method:lift?"auto_sets":kind==="light"?"auto_no_hr":"auto_hr",strain,

@@ -130,7 +130,7 @@ function workoutList(rows) {
   for (const w of rows) {
     const row=btn("",()=>openWorkout(w.key,row),"ov-workout");
     row.dataset.workout=w.key;
-    row.append(el("span","",full(w.date)),el("strong","",title(w.split||w.activity)),
+    row.append(el("span","",full(w.date)),el("strong","",title(w.split||w.activity)+(isWalk(w)?" · Light activity":"")),
       el("span","",duration(w.duration/60000)),el("span","","Strain "+num(w.strain)),el("span","","↗"));
     list.append(row);
   }

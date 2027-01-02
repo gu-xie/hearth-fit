@@ -143,67 +143,63 @@ pub(super) fn target(recovery: Option<f64>, baseline: Option<f64>) -> f64 {
     }
 }
 
+/// Only a measured pace above 2 m/s makes a hike cardio. An explicit walk
+/// stays a walk regardless of speed, and a slow run is still a run.
+fn walking(activity: WorkoutSubtype, duration_ms: i64, distance_m: Option<f64>) -> bool {
+    const WALKING_MAX_MPS: f64 = 2.0;
+    match activity {
+        WorkoutSubtype::Walking => true,
+        WorkoutSubtype::Hiking => !distance_m.is_some_and(|m| {
+            duration_ms > 0 && m.is_finite() && m * 1000.0 > WALKING_MAX_MPS * duration_ms as f64
+        }),
+        _ => false,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Day {
     pub strength: f64,
     pub cardio: f64,
-    minutes: i64,
     lifting: bool,
     aerobic: bool,
-    non_walk: bool,
+    walked: bool,
+    other: bool,
 }
 
 impl Day {
-    pub(super) fn add(&mut self, kind: &str, walk: bool, active_ms: i64, strain: f64) {
-        self.minutes += (active_ms as f64 / 60_000.0).round() as i64;
-        // WeekActivity groups *all* non-strength imports under cardio.
+    pub(super) fn add(
+        &mut self,
+        kind: &str,
+        activity: WorkoutSubtype,
+        duration_ms: i64,
+        distance_m: Option<f64>,
+        strain: f64,
+    ) {
+        // The load buckets still include every workout, independent of day type.
         if kind == "strength" {
             self.strength += strain;
             self.lifting = true;
         } else {
             self.cardio += strain;
-            self.aerobic = true;
-            self.non_walk |= !walk;
+            if walking(activity, duration_ms, distance_m) {
+                self.walked = true;
+            } else if kind == "cardio" {
+                self.aerobic = true;
+            } else {
+                self.other = true;
+            }
         }
     }
 
-    pub(super) fn classify(
-        &self,
-        steps: Option<i64>,
-        active_minutes: Option<i64>,
-        has_sleep_or_recovery: bool,
-        planned: bool,
-    ) -> &'static str {
-        if self.lifting && self.aerobic {
-            return "mixed";
-        }
-        if self.aerobic && !self.non_walk {
-            return "light";
-        }
-        if !self.lifting
-            && !self.aerobic
-            && steps.is_none()
-            && active_minutes.is_none()
-            && !has_sleep_or_recovery
-        {
-            return if planned { "planned" } else { "missing" };
-        }
-        let cardio = self.cardio + steps.unwrap_or(0).max(0) as f64 / 1000.0;
-        let dominant = (self.strength + cardio) * 0.60;
-        if dominant > 0.0 && self.strength >= dominant {
-            "strength"
-        } else if dominant > 0.0 && cardio >= dominant && (self.aerobic || cardio >= 3.0) {
-            "cardio"
-        } else if self.strength > 0.0 && cardio > 0.0 && self.strength.max(cardio) < dominant {
-            "mixed"
-        } else if self.lifting {
-            "strength"
-        } else if self.aerobic {
-            "cardio"
-        } else if self.minutes.max(active_minutes.unwrap_or(0)) >= 20 {
-            "light"
-        } else {
-            "rest"
+    pub(super) fn classify(&self, has_readings: bool, planned: bool) -> &'static str {
+        match (self.lifting, self.aerobic) {
+            (true, true) => "mixed",
+            (true, false) => "strength",
+            (false, true) => "cardio",
+            _ if self.other => "light",
+            _ if self.walked || has_readings => "rest",
+            _ if planned => "planned",
+            _ => "missing",
         }
     }
 }
@@ -355,27 +351,37 @@ mod tests {
     }
 
     #[test]
-    fn phone_week_fixture_and_dominant_share_boundaries() {
-        let mut lift = Day::default();
-        lift.add("strength", false, 3_000_000, 6.0);
-        assert_eq!(lift.classify(Some(4000), None, false, false), "strength");
-        assert_eq!(lift.classify(Some(6000), None, false, false), "mixed");
-        assert_eq!(lift.classify(Some(9000), None, false, false), "cardio");
-        lift.add("cardio", true, 300_000, 0.5);
-        assert_eq!(lift.classify(None, None, false, false), "mixed");
-        let mut walk = Day::default();
-        walk.add("cardio", true, 1_680_000, 11.2);
-        assert_eq!(walk.classify(Some(10000), None, false, false), "light");
-        walk.add("cardio", false, 3_000_000, 70.);
-        assert_eq!(walk.classify(None, None, false, false), "cardio");
-        let day = Day::default();
-        assert_eq!(day.classify(None, None, false, false), "missing");
-        assert_eq!(day.classify(None, None, false, true), "planned");
-        assert_eq!(day.classify(None, None, true, false), "rest");
-        assert_eq!(day.classify(Some(0), None, false, false), "rest");
-        assert_eq!(day.classify(Some(2999), Some(19), false, false), "rest");
-        assert_eq!(day.classify(Some(2999), Some(20), false, false), "light");
-        assert_eq!(day.classify(Some(3000), None, false, false), "cardio");
+    fn workout_identity_is_independent_of_load() {
+        let mut day = Day::default();
+        assert_eq!(day.classify(false, false), "missing");
+        assert_eq!(day.classify(false, true), "planned");
+        assert_eq!(day.classify(true, true), "rest");
+        day.add(kind(Walking), Walking, 1000, Some(10.), 11.2);
+        day.add(kind(Hiking), Hiking, 0, Some(5000.), 0.);
+        assert_eq!(day.classify(false, false), "rest");
+        day.add(kind(TraditionalStrength), TraditionalStrength, 0, None, 0.);
+        assert_eq!(day.classify(false, false), "strength");
+        assert_eq!(day.cardio, 11.2);
+        day.add(kind(Rowing), Rowing, 1000, None, 0.);
+        assert_eq!(day.classify(false, false), "mixed");
+
+        for activity in [Yoga, Pilates, Flexibility, Other] {
+            let mut day = Day::default();
+            day.add(kind(activity), activity, 1800000, None, 25.);
+            assert_eq!(day.classify(true, false), "light");
+        }
+        for activity in [
+            CyclingOutdoor,
+            Rowing,
+            Elliptical,
+            SwimmingIndoor,
+            Hiit,
+            StairClimbing,
+        ] {
+            let mut day = Day::default();
+            day.add(kind(activity), activity, 1800000, None, 25.);
+            assert_eq!(day.classify(true, false), "cardio");
+        }
     }
 
     #[test]

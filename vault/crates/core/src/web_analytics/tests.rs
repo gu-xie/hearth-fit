@@ -42,6 +42,83 @@ fn fixture() -> Result<Database> {
 }
 
 #[test]
+fn walking_history_is_rest_in_daily_week_overview_and_suggestions() -> Result<()> {
+    let vectors: Value =
+        serde_json::from_str(include_str!("../../../../contracts/week-day-kind.json"))?;
+    let cases = vectors["cases"].as_array().unwrap();
+    let suggestion = &vectors["suggestion"];
+    let history = suggestion["history"].as_array().unwrap();
+    let today = date_from_timestamp_ms(NOW, 0);
+    let first = today - Duration::days(30);
+    let mut db = Database::open_in_memory(&MasterKey::from_bytes([19; 32]))?;
+    // Leave a gap so only the dedicated suggestion history is in the last 14 days.
+    let examples = cases
+        .iter()
+        .enumerate()
+        .map(|(i, case)| (first + Duration::days(i as i64), case));
+    let recent = history.iter().rev().enumerate().map(|(i, id)| {
+        (
+            today - Duration::days(i as i64),
+            cases.iter().find(|c| c["id"] == *id).unwrap(),
+        )
+    });
+    for (date, case) in examples.chain(recent) {
+        db.conn().execute("INSERT INTO raw_activity_samples(id,ecosystem,origin_record_id,device_id,device_tier,metric_type,start_time,end_time,int_value,ingested_at)
+            VALUES (?1,'ios',?1,'watch','watch','steps',?2,?3,?4,'now')",
+            params![date.to_string(),format!("{date}T06:00:00Z"),format!("{date}T07:00:00Z"),case["steps"].as_i64()])?;
+        for (j, w) in case["workouts"].as_array().unwrap().iter().enumerate() {
+            let start = date.and_hms_opt(8 + j as u32 * 2, 0, 0).unwrap().and_utc();
+            let seconds = w["durationSeconds"].as_i64().unwrap();
+            let end = start + Duration::seconds(seconds);
+            db.conn().execute("INSERT INTO raw_workouts(id,ecosystem,origin_record_id,device_id,raw_activity_type,canonical_subtype,
+                title,start_time,end_time,elapsed_duration_sec,active_duration_sec,reported_distance_m,active_calories_kcal,route_status,ingested_at)
+                VALUES (?1,'ios',?1,'watch',?2,?2,'synthetic',?3,?4,?5,?5,?6,123,'none','now')",
+                params![format!("{date}-{j}"), w["activity"].as_str(), start.to_rfc3339(), end.to_rfc3339(), seconds, w["distanceMeters"].as_f64()])?;
+        }
+    }
+    sync_vault_to_dedupe_engine(&mut db)?;
+    db.conn().execute_batch("PRAGMA query_only=ON")?;
+    let mut cache = Cache::new("synthetic".into());
+    let mut read = |selector| cache.read(&db, NOW + 12 * 3_600_000, 0, Some(&selector), None);
+    let range = Range {
+        from: first,
+        through: today,
+        page: 0,
+    };
+    let daily = read(Selector::Daily(range.clone()))?;
+    let overview = read(Selector::Overview {})?;
+    for (i, case) in cases.iter().enumerate() {
+        let day = &daily["days"][i];
+        assert_eq!(day["kind"], case["kind"], "{}", case["id"]);
+        assert_eq!(day["steps"], case["steps"]);
+        assert_eq!(overview["days"][59 + i], *day);
+    }
+    assert_eq!(daily["days"][0]["strain"], 15.);
+    let walk = &daily["days"][1];
+    assert_eq!(walk["strain"], 24.); // 30 minutes at effort 2 plus 12k steps
+    assert_eq!(walk["cardio"], 24.);
+    let recent = Range {
+        from: today - Duration::days(history.len() as i64 - 1),
+        ..range
+    };
+    let week = read(Selector::Week(recent.clone()))?;
+    assert_eq!(week["weeks"][0]["rest"], history.len());
+    assert_eq!(week["weeks"][0]["workouts"], 2);
+    assert_eq!(overview["tomorrow"], suggestion["tomorrow"]);
+    assert_eq!(daily["days"][30]["tomorrow"], suggestion["tomorrow"]);
+    let workouts = read(Selector::Workouts(recent))?;
+    let rows = &workouts["workouts"];
+    assert_eq!(rows[1]["activity"], "walking");
+    assert_eq!(rows[1]["energy"], 123.);
+    assert_eq!(rows[1]["strain"], 12.);
+    let detail = read(Selector::Workout {
+        key: rows[0]["key"].as_str().unwrap().into(),
+    })?;
+    assert_eq!(detail["tomorrow"], suggestion["tomorrow"]);
+    Ok(())
+}
+
+#[test]
 fn shared_contract_covers_every_read_kind_without_private_fields() -> Result<()> {
     let db = fixture()?;
     db.conn().execute_batch("PRAGMA query_only=ON")?;
