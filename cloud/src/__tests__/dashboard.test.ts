@@ -111,6 +111,9 @@ describe("web entry (#84, criterion 30)", () => {
     const web = await signInWeb(app, env);
     const { root, poll } = await visit(web.sessionCookieHeader!);
     expect(root.textContent).toContain("Open Hearth Fit Vault");
+    expect(root.querySelector<HTMLAnchorElement>('a[href$=".dmg"]')?.href).toBe(
+      "https://github.com/gu-xie/hearth-fit/releases/download/vault-v0.2.5/Hearth-Fit-Vault-0.2.5-build8-arm64.dmg",
+    );
     expect(root.textContent).toContain("offline phone isn’t visible");
     const vault = await linkPrimaryVault(app, env, web.sessionCookieValue!);
     now += VAULT_ONLINE_WINDOW_MS + 1;
