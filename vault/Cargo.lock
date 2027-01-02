@@ -2418,7 +2418,7 @@ dependencies = [
 
 [[package]]
 name = "pulsebridge-compare"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "pulsebridge-core",
  "serde",
@@ -2426,7 +2426,7 @@ dependencies = [
 
 [[package]]
 name = "pulsebridge-core"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "base64",
@@ -2451,7 +2451,7 @@ dependencies = [
 
 [[package]]
 name = "pulsebridge-reconcile"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2466,7 +2466,7 @@ dependencies = [
 
 [[package]]
 name = "pulsebridge-server"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -2504,7 +2504,7 @@ dependencies = [
 
 [[package]]
 name = "pulsebridge-vault"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "axum",
