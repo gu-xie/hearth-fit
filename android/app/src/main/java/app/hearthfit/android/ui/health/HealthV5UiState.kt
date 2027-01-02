@@ -229,6 +229,7 @@ internal data class HealthV5UiState(
     val trendLoading: Boolean = false,
     val trendError: String? = null,
     val vaultConflicts: List<VaultConflict> = emptyList(),
+    val savedChoiceIds: Set<String> = emptySet(),
     val resolvingConflictId: String? = null,
     val conflictError: String? = null,
     val syncError: String? = null,
@@ -427,19 +428,12 @@ internal data class HealthV5UiState(
         return listOfNotNull(travelPrefix, driverDetail).joinToString(" ")
     }
 
-    val hasAnyConflict: Boolean get() = vaultConflicts.isNotEmpty() || core.conflicts.isNotEmpty()
-
-    val totalOpenAlerts: Int
-        get() = vaultConflicts.size + core.conflicts.size + core.unresolved + staleAlerts.size
-
-    val shouldCollapseAlerts: Boolean get() = totalOpenAlerts >= 3
-
-    val badgeText: String?
-        get() = when {
-            hasAnyConflict -> "!"
-            totalOpenAlerts > 0 -> totalOpenAlerts.toString()
-            else -> null
-        }
+    val reviewChoices get() = vaultConflicts.filter { it.status == "open" && it.mergeChoice != null }
+    val reviewCount get() = reviewChoices.count { it.id !in savedChoiceIds } + reviewWorkouts.size
+    val hasAnyConflict get() = reviewChoices.isNotEmpty() || core.conflicts.isNotEmpty()
+    val totalOpenAlerts get() = reviewCount + staleAlerts.size
+    val shouldCollapseAlerts get() = totalOpenAlerts >= 3
+    val badgeText get() = reviewCount.takeIf { it > 0 }?.toString()
 
     val canGoBack: Boolean get() = showTrends || core.canGoBack
     val canUndo: Boolean get() = core.previous != null
@@ -729,7 +723,7 @@ internal data class HealthV5UiState(
         get() = core.route.workouts.filter { !it.needsReview }
 
     val reviewWorkouts: List<UnifiedWorkout>
-        get() = core.route.workouts.filter { it.needsReview }
+        get() = core.route.workouts.filter { it.needsReview && it.recordings.size >= 2 }
 
     val strengthStrainLoad: Double
         get() = roundOneDecimal(
@@ -1227,7 +1221,7 @@ internal data class HealthV5UiState(
         val next = staleAlerts.filterNot { it.id == alertId }
         return copy(
             staleAlerts = next,
-            alertsExpanded = if (next.size + vaultConflicts.size + core.conflicts.size + core.unresolved == 0) false else alertsExpanded,
+            alertsExpanded = if (next.size + reviewCount == 0) false else alertsExpanded,
         )
     }
     fun moveMissedWorkoutToTomorrow(

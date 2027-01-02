@@ -924,6 +924,7 @@ internal class VaultHealthUploadClient(
                 if (statusCode == 401 || statusCode == 403) {
                     throw VaultSyncRevokedException(statusCode, "Health sync authorization failed")
                 }
+                if (statusCode == 503 && request.url.encodedPath.startsWith("/phone/")) throw VaultOfflineException()
                 throw VaultHttpException(statusCode)
             }
             val contentType = response.header("Content-Type").orEmpty()

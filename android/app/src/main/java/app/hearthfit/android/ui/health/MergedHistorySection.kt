@@ -42,7 +42,6 @@ internal fun MergedHistorySection() {
     val context = LocalContext.current
     val app = context.applicationContext as? HearthFitApplication ?: return
     val state by app.history.state.collectAsState()
-    LaunchedEffect(app.history) { app.applicationScope.launch { app.history.refresh() } }
     if (!state.paired) return
     val scope = rememberCoroutineScope()
     HistoryCard(
@@ -79,25 +78,9 @@ internal fun HistoryCard(
     requestHistory: () -> Unit,
 ) {
     var showHistory by remember { mutableStateOf(false) }
-    val progress = state.progress
-    val status = when {
-        state.paused -> "History sync paused"
-        !state.consented -> "Health Connect uploads are off"
-        progress == null -> "Vault history"
-        progress.finished -> "History synced"
-        else -> "Syncing history: ${progress.completed} of ${progress.total} days"
-    }
-    InfoBanner(
-        title = status,
-        message = when {
-            state.paused -> "${state.pauseReason ?: "History unavailable"}. Retrying automatically."
-            state.days.isEmpty() -> "Daily summaries, sleep and workouts from your linked devices will appear here."
-            else -> "${state.days.size} days saved on this phone from your linked devices."
-        },
-        actionLabel = "View history",
-        onAction = { showHistory = true },
-        testTag = "health.history",
-    )
+    val status = LocalSyncStatus.current.title
+    ActionChip("View history", { showHistory = true }, testTag = "health.history")
+    if (state.consented) ActionChip(SyncCopy.stop, { changeConsent(false) })
     if (state.needsReadAccess) {
         InfoBanner(
             message = "Choose which Health Connect records to sync.",
@@ -106,7 +89,6 @@ internal fun HistoryCard(
         )
     } else if (state.limited) {
         InfoBanner(
-            title = "Syncing the last 30 days",
             message = "Allow history access to sync older Health Connect data",
             actionLabel = "Allow history access",
             onAction = requestHistory,
@@ -138,7 +120,6 @@ internal fun HistoryCard(
                 Text(status, color = Brand.secondary)
             }
             if (state.paused) item { ActionChip("Retry sync", retry) }
-            if (state.consented) item { ActionChip("Stop Health Connect uploads", { changeConsent(false) }) }
             items(state.days, key = { it.date }) { day -> HistoryDayRow(day) }
             if (state.days.isEmpty()) item { Text("No days saved yet.", color = Brand.secondary) }
         }

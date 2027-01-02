@@ -18,6 +18,11 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Text
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,19 +70,11 @@ internal fun UnifiedWorkoutDetail(
         verticalArrangement = Arrangement.spacedBy(HealthLayout.space3),
     ) {
         if (workout.conflict != null) {
-            LocalConflictCard(
-                workout = workout,
-                conflict = workout.conflict,
-                whyDetails = whyDetails,
-                onResolve = { choice ->
-                    onCoreChange { it.resolveLocalConflict(workout.ids, choice) }
-                    onTriageDecision(
-                        workout,
-                        if (choice.decision is Decision.Merge) "pair" else "keep_separate",
-                    )
-                    onUiChange(state.withToast("Applied ${choice.device} choice · Tap Undo to restore"))
-                },
-            )
+            WorkoutChoiceCard(workout) { decision ->
+                val choice = workout.conflict.choices.first { it.decision == decision }
+                onCoreChange { it.resolveLocalConflict(workout.ids, choice) }
+                onTriageDecision(workout, if (decision is Decision.Merge) "pair" else "keep_separate")
+            }
         }
 
         // Primary canonical summary card
@@ -337,7 +334,7 @@ internal fun UnifiedWorkoutDetail(
             if (workout.needsReview && workout.conflict == null) {
                 WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
                     ActionChip(
-                        text = "Merge (${workout.primary.source})",
+                        text = SyncCopy.merge,
                         onClick = {
                             onCoreChange { it.mergeWorkout(workout.ids, workout.primary) }
                             onTriageDecision(workout, "pair")
@@ -419,636 +416,139 @@ internal fun UnifiedWorkoutDetail(
     }
 }
 
-/**
- * Review Queue & Recorded Sources Inbox (live-synced with Today's PM review stop).
- * Renders #24 [VaultConflictInbox.conflicts], #26 local [HealthViewState.conflicts],
- * possible duplicate workouts, stale source alerts, and canonical resolved history.
- */
 @Composable
 internal fun DuplicateTriageInbox(
     state: HealthV5UiState,
     onUiChange: (HealthV5UiState) -> Unit,
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
     onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit,
-    onRefreshConflicts: () -> Unit,
     onTriageDecision: (UnifiedWorkout, String) -> Unit = { _, _ -> },
 ) {
-    val vaultConflicts = state.vaultConflicts
-    val localConflictWorkouts = state.core.conflicts
-    val reviewItems = state.reviewWorkouts.filter { it.conflict == null }
-    val staleAlerts = state.staleAlerts
-    val canonicalItems = state.canonicalWorkouts
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(HealthLayout.space4),
-    ) {
-        InfoBanner(
-            title = "Originals are never deleted",
-            message = "Your merge, split, and primary source choices stay kept across syncs.",
-            tone = HealthTone.Info,
-            leadingIcon = Icons.Rounded.Shield,
-            testTag = "health.triage.preservation",
-        )
-
-        if (!state.syncError.isNullOrBlank()) {
-            InfoBanner(
-                title = "Vault sync paused",
-                message = state.syncError,
-                tone = HealthTone.Danger,
-                leadingIcon = Icons.Rounded.WarningAmber,
-                actionLabel = "Retry",
-                onAction = onRefreshConflicts,
-                testTag = "health.triage.syncError",
-            )
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth().background(Brand.raised, RoundedCornerShape(12.dp)).padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Shield, null, tint = Brand.secondary, modifier = Modifier.size(16.dp))
+            Text(SyncCopy.reviewInfo, style = syncDetail, color = Brand.secondary)
         }
+        ReviewChoices(state, onUiChange, onCoreChange, onResolveVaultConflict, onTriageDecision, "health")
+        if (state.reviewChoices.isEmpty() && state.reviewWorkouts.isEmpty()) Text(SyncCopy.nothingToReview, style = syncBody, color = Brand.secondary)
+    }
+}
 
-        if (!state.conflictError.isNullOrBlank()) {
-            InfoBanner(
-                title = "Could not save conflict choice",
-                message = "${state.conflictError}. Both choices stay saved until resolved.",
-                tone = HealthTone.Danger,
-                leadingIcon = Icons.Rounded.WarningAmber,
-                actionLabel = "Refresh",
-                onAction = onRefreshConflicts,
-                testTag = "health.triage.conflictError",
-            )
+@Composable
+internal fun ReviewChoices(
+    state: HealthV5UiState,
+    onUiChange: (HealthV5UiState) -> Unit,
+    onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
+    onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit,
+    onTriageDecision: (UnifiedWorkout, String) -> Unit,
+    prefix: String,
+) {
+    val saved = LocalSyncStatus.current.savedChoices
+    val offline = LocalSyncStatus.current.caution || state.core.offline
+    state.reviewChoices.forEach { conflict ->
+        val merge = conflict.mergeChoice ?: return@forEach
+        DuplicateCard(
+            conflict.acceptedDeviceLabel, conflict.incomingDeviceLabel,
+            listOf(
+                "${conflict.acceptedDeviceLabel} · ${if (merge == VaultChoice.KeepAccepted) SyncCopy.merge else SyncCopy.keepSeparate}",
+                "${conflict.incomingDeviceLabel} · ${if (merge == VaultChoice.ApplyIncoming) SyncCopy.merge else SyncCopy.keepSeparate}",
+            ),
+            tag = "$prefix.vaultConflict.${conflict.id}", saved = conflict.id in saved,
+            enabled = state.resolvingConflictId == null,
+        ) { merging ->
+            val choice = if (merging) merge else if (merge == VaultChoice.KeepAccepted) {
+                VaultChoice.ApplyIncoming
+            } else VaultChoice.KeepAccepted
+            onResolveVaultConflict(conflict, choice)
         }
-
-        // #24 Vault Conflict Inbox items
-        vaultConflicts.forEach { conflict ->
-            VaultConflictCard(
-                conflict = conflict,
-                isResolving = state.resolvingConflictId == conflict.id,
-                onResolve = { choice -> onResolveVaultConflict(conflict, choice) },
-            )
-        }
-
-        // #26 Local Offline Conflict items
-        localConflictWorkouts.forEach { workout ->
-            workout.conflict?.let { conflict ->
-                val meta = state.workoutMetaFor(workout)
-                LocalConflictCard(
-                    workout = workout,
-                    conflict = conflict,
-                    whyDetails = whySourceDetailsFor(workout, meta),
-                    onResolve = { choice ->
-                        onCoreChange { it.resolveLocalConflict(workout.ids, choice) }
-                        onTriageDecision(
-                            workout,
-                            if (choice.decision is Decision.Merge) "pair" else "keep_separate",
-                        )
-                        onUiChange(state.withToast("Applied ${choice.device} choice · Tap Undo to restore"))
-                    },
-                )
-            }
-        }
-
-        // Possible duplicates queue
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-        ) {
-            HealthIndexLabel(text = "Needs review (${reviewItems.size})")
-            if (reviewItems.isEmpty()) {
-                val emptyShape = remember { RoundedCornerShape(HealthLayout.radiusMd) }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(emptyShape)
-                        .background(Brand.surface, emptyShape)
-                        .border(HealthLayout.hairline, Brand.separator, emptyShape)
-                        .padding(HealthLayout.space4),
-                ) {
-                    Text(
-                        text = "No possible duplicates waiting for review.",
-                        style = HealthType.sub,
-                        color = Brand.secondary,
-                    )
+    }
+    state.reviewWorkouts.forEach { workout ->
+        WorkoutChoiceCard(workout) { decision ->
+            onCoreChange { current ->
+                val choice = workout.conflict?.choices?.firstOrNull { it.decision == decision }
+                when {
+                    choice != null -> current.resolveLocalConflict(workout.ids, choice)
+                    decision is Decision.Merge -> current.mergeWorkout(workout.ids)
+                    else -> current.separateWorkout(workout.ids)
                 }
+            }
+            val merge = decision is Decision.Merge
+            onTriageDecision(workout, if (merge) "pair" else "keep_separate")
+            val message = when {
+                offline -> SyncCopy.choiceSaved
+                merge -> SyncCopy.merge
+                else -> SyncCopy.keepSeparate
+            }
+            onUiChange(state.withToast(message))
+        }
+    }
+}
+
+@Composable
+private fun WorkoutChoiceCard(workout: UnifiedWorkout, resolve: (Decision) -> Unit) {
+    val choices = workout.conflict?.choices.orEmpty()
+    val recordings = workout.recordings
+    fun name(index: Int): String {
+        val recording = recordings.getOrNull(index)
+        return deviceLabel(choices.getOrNull(index)?.device ?: recording?.source, recording?.id.orEmpty())
+    }
+    val merges = choices.filter { it.decision is Decision.Merge }
+    val bothMerge = choices.isNotEmpty() && merges.size == choices.size
+    DuplicateCard(
+        name(0), name(1),
+        recordings.map { recording ->
+            val time = recording.startMinute.takeIf { it in 0..1439 }?.let {
+                String.format(Locale.US, "%02d:%02d", it / 60, it % 60)
+            }
+            val minutes = recording.activeMinutes?.let { SyncCopy.minutes(it.toString()) }
+            listOfNotNull(deviceLabel(recording.source, recording.id), time, minutes).joinToString(" · ")
+        },
+        tag = "health.conflict.card",
+        firstAction = if (bothMerge) name(0) else SyncCopy.merge,
+        secondAction = if (bothMerge) name(1) else SyncCopy.keepSeparate,
+    ) { first ->
+        resolve(when {
+            bothMerge -> choices[if (first) 0 else 1].decision
+            first -> merges.firstOrNull()?.decision ?: Decision.Merge(workout.primary.id)
+            else -> Decision.Separate
+        })
+    }
+}
+
+@Composable
+private fun DuplicateCard(
+    first: String, second: String, recordings: List<String>, tag: String,
+    saved: Boolean = false, enabled: Boolean = true,
+    firstAction: String = SyncCopy.merge, secondAction: String = SyncCopy.keepSeparate,
+    choose: (Boolean) -> Unit,
+) {
+    SyncPanel(Modifier.testTag(tag)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(SyncCopy.duplicate, style = syncBody, color = Brand.text)
+            Text(SyncCopy.duplicateBody(first, second), style = syncDetail, color = Brand.secondary)
+            recordings.forEach { line ->
+                Text(line, style = syncDetail, color = Brand.text,
+                    modifier = Modifier.fillMaxWidth().background(Brand.raised, RoundedCornerShape(8.dp)).padding(10.dp))
+            }
+            if (saved) {
+                Text(SyncCopy.choiceSaved, style = syncDetail, color = Brand.secondary)
             } else {
-                reviewItems.forEach { item ->
-                    val meta = state.workoutMetaFor(item)
-                    PossibleDuplicateCard(
-                        workout = item,
-                        whyDetails = whySourceDetailsFor(item, meta),
-                        onMerge = { primary ->
-                            onCoreChange { it.mergeWorkout(item.ids, primary) }
-                            onTriageDecision(item, "pair")
-                            onUiChange(state.withToast("Merged ${item.title} · Primary: ${primary.source}"))
-                        },
-                        onSeparate = {
-                            onCoreChange { it.separateWorkout(item.ids) }
-                            onTriageDecision(item, "keep_separate")
-                            onUiChange(state.withToast("Kept ${item.title} as separate entries"))
-                        },
-                        onInspect = { onCoreChange { it.open(item) } },
-                    )
-                }
-            }
-        }
-
-        // Stale source alerts (synced with Today's 3+ alerts stop)
-        if (staleAlerts.isNotEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-            ) {
-                HealthIndexLabel(text = "Source sync alerts (${staleAlerts.size})")
-                staleAlerts.forEach { alert ->
-                    ChamferedPlate(
-                        cut = HealthLayout.chamferSm,
-                        containerColor = Brand.surface,
-                        tone = HealthTone.Caution,
-                        contentPadding = PaddingValues(HealthLayout.space4),
-                        verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-                        testTag = "health.triage.stale.${alert.id}",
-                    ) {
-                        Text(
-                            text = alert.title,
-                            style = HealthType.sectionHeading,
-                            color = Brand.text,
-                        )
-                        Text(
-                            text = alert.detail,
-                            style = HealthType.caption,
-                            color = Brand.secondary,
-                        )
-                        ActionChip(
-                            text = "Clear",
-                            onClick = { onUiChange(state.resolveStaleAlert(alert.id)) },
-                            style = ActionChipStyle.Secondary,
-                            testTag = "health.triage.staleClear.${alert.id}",
-                        )
-                    }
-                }
-            }
-        }
-
-        // Resolved workouts history
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-        ) {
-            HealthIndexLabel(text = "Recorded workouts")
-            if (canonicalItems.isEmpty()) {
-                val emptyShape = remember { RoundedCornerShape(HealthLayout.radiusMd) }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(emptyShape)
-                        .background(Brand.surface, emptyShape)
-                        .border(HealthLayout.hairline, Brand.separator, emptyShape)
-                        .padding(HealthLayout.space4),
-                ) {
-                    Text(
-                        text = "No resolved workouts recorded yet.",
-                        style = HealthType.sub,
-                        color = Brand.secondary,
-                    )
-                }
-            } else {
-                canonicalItems.forEach { item ->
-                    val otherSources = item.recordings
-                        .filter { it != item.primary }
-                        .map { it.source }
-                    val subtitle = buildString {
-                        append("Primary: ${item.primary.source}")
-                        if (otherSources.isNotEmpty()) {
-                            append(" · ${otherSources.joinToString(", ")} linked")
-                        }
-                    }
-                    ChamferedPlate(
-                        cut = HealthLayout.chamferSm,
-                        containerColor = Brand.surface,
-                        contentPadding = PaddingValues(HealthLayout.space3),
-                        onClick = { onCoreChange { it.open(item) } },
-                        testTag = "health.triage.history.${item.primary.id}",
-                    ) {
-                        WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
-                            Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space1)) {
-                                WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space1) {
-                                    Text(
-                                        text = item.title,
-                                        style = HealthType.sectionHeading,
-                                        color = Brand.text,
-                                    )
-                                    if (item.manualPrimary) {
-                                        HealthStatusPill(
-                                            text = "Manual",
-                                            tone = HealthTone.Info,
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = subtitle,
-                                    style = HealthType.caption,
-                                    color = Brand.secondary,
-                                )
-                            }
-                            ActionChip(
-                                text = "Inspect",
-                                onClick = { onCoreChange { it.open(item) } },
-                                style = ActionChipStyle.Secondary,
-                                trailingIcon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(firstAction, secondAction).forEachIndexed { index, label ->
+                        Button(onClick = { choose(index == 0) }, enabled = enabled,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("$tag.$index"),
+                            shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(6.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (index == 0) Brand.accent else Brand.raised,
+                                contentColor = if (index == 0) Brand.onAccent else Brand.text,
+                            )) {
+                            Text(label, style = syncBody)
                         }
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun VaultConflictCard(
-    conflict: VaultConflict,
-    isResolving: Boolean,
-    onResolve: (VaultChoice) -> Unit,
-) {
-    val colors = rememberHealthColors()
-    val largeType = LocalDensity.current.fontScale > 1.3f
-    val acceptedLabel = conflict.acceptedLabel
-    val incomingLabel = conflict.incomingLabel
-
-    ChamferedPlate(
-        cut = HealthLayout.chamferMd,
-        containerColor = colors.dangerTone.surface,
-        borderColor = colors.dangerTone.border,
-        contentPadding = PaddingValues(HealthLayout.space4),
-        verticalArrangement = Arrangement.spacedBy(HealthLayout.space3),
-        testTag = "health.vaultConflict.${conflict.id}",
-    ) {
-        WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space1) {
-            HealthIndexLabel(
-                text = "Possible duplicate workout",
-                color = Brand.danger,
-                modifier = Modifier.align(Alignment.CenterVertically),
-            )
-            HealthStatusPill(
-                text = if (isResolving) "Saving..." else "Needs review",
-                tone = HealthTone.Danger,
-            )
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space1)) {
-            Text(
-                text = "Duplicate workout decision",
-                style = HealthType.sectionHeading,
-                color = Brand.text,
-            )
-            Text(
-                text = "These recordings may describe the same workout. Should they count as one?",
-                style = HealthType.caption,
-                color = Brand.text,
-            )
-        }
-
-        if (largeType) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-            ) {
-                ConflictDecisionTile(
-                    header = conflict.acceptedDeviceLabel,
-                    detail = acceptedLabel,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                ConflictDecisionTile(
-                    header = conflict.incomingDeviceLabel,
-                    detail = incomingLabel,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min),
-                horizontalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-            ) {
-                ConflictDecisionTile(
-                    header = conflict.acceptedDeviceLabel,
-                    detail = acceptedLabel,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                )
-                ConflictDecisionTile(
-                    header = conflict.incomingDeviceLabel,
-                    detail = incomingLabel,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                )
-            }
-        }
-
-        WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
-            ActionChip(
-                text = "Choose ${conflict.acceptedDeviceLabel}: $acceptedLabel",
-                onClick = { onResolve(VaultChoice.KeepAccepted) },
-                enabled = !isResolving,
-                style = ActionChipStyle.Primary,
-                testTag = "health.vaultConflict.keepAccepted.${conflict.id}",
-            )
-            ActionChip(
-                text = "Choose ${conflict.incomingDeviceLabel}: $incomingLabel",
-                onClick = { onResolve(VaultChoice.ApplyIncoming) },
-                enabled = !isResolving,
-                style = ActionChipStyle.Secondary,
-                testTag = "health.vaultConflict.applyIncoming.${conflict.id}",
-            )
-        }
-
-        if (isResolving) {
-            Text(
-                text = "Sending choice to Vault...",
-                style = HealthType.caption,
-                color = Brand.secondary,
-            )
-        }
-    }
-}
-
-@Composable
-private fun LocalConflictCard(
-    workout: UnifiedWorkout,
-    conflict: Conflict,
-    whyDetails: String,
-    onResolve: (DeviceChoice) -> Unit,
-) {
-    val colors = rememberHealthColors()
-    val largeType = LocalDensity.current.fontScale > 1.3f
-
-    ChamferedPlate(
-        cut = HealthLayout.chamferMd,
-        containerColor = colors.dangerTone.surface,
-        borderColor = colors.dangerTone.border,
-        contentPadding = PaddingValues(HealthLayout.space4),
-        verticalArrangement = Arrangement.spacedBy(HealthLayout.space3),
-        testTag = "health.conflict.card",
-    ) {
-        WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space1) {
-            HealthIndexLabel(
-                text = "Possible duplicate workout",
-                color = Brand.danger,
-                modifier = Modifier.align(Alignment.CenterVertically),
-            )
-            HealthStatusPill(
-                text = "Needs review",
-                tone = HealthTone.Danger,
-            )
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space1)) {
-            Text(
-                text = workout.title,
-                style = HealthType.sectionHeading,
-                color = Brand.text,
-            )
-            Text(
-                text = workout.recordings.joinToString(" vs ") { "${it.source} (${it.summary})" },
-                style = HealthType.captionTabular,
-                color = Brand.secondary,
-            )
-        }
-
-        Text(
-            text = "These recordings may describe the same workout. Should they count as one?",
-            style = HealthType.caption,
-            color = Brand.text,
-        )
-
-        if (largeType) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-            ) {
-                conflict.choices.forEach { choice ->
-                    ConflictDecisionTile(
-                        header = "${choice.device} · ${choice.time}",
-                        detail = shortDecisionLabel(workout, choice.decision),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min),
-                horizontalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-            ) {
-                conflict.choices.forEach { choice ->
-                    ConflictDecisionTile(
-                        header = "${choice.device} · ${choice.time}",
-                        detail = shortDecisionLabel(workout, choice.decision),
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                    )
-                }
-            }
-        }
-
-        WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
-            conflict.choices.forEachIndexed { idx, choice ->
-                ActionChip(
-                    text = "Choose ${choice.device}: ${shortDecisionLabel(workout, choice.decision)}",
-                    onClick = { onResolve(choice) },
-                    style = if (idx == 0) ActionChipStyle.Primary else ActionChipStyle.Secondary,
-                    testTag = "health.conflict.choose.${choice.device.lowercase(Locale.US)}",
-                )
-            }
-        }
-
-        if (whyDetails.isNotBlank()) {
-            ExpandableDisclosure(
-                title = "Why this source?",
-                trailingHint = "Details",
-                initiallyExpanded = false,
-                containerColor = Brand.surface,
-            ) {
-                Text(
-                    text = whyDetails,
-                    style = HealthType.caption,
-                    color = Brand.secondary,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ConflictDecisionTile(
-    header: String,
-    detail: String,
-    modifier: Modifier = Modifier,
-) {
-    val shape = remember { RoundedCornerShape(HealthLayout.radiusSm) }
-    Column(
-        modifier = modifier
-            .clip(shape)
-            .background(Brand.surface, shape)
-            .border(HealthLayout.hairline, Brand.separator, shape)
-            .padding(HealthLayout.space3),
-        verticalArrangement = Arrangement.spacedBy(HealthLayout.space1),
-    ) {
-        Text(
-            text = header,
-            style = HealthType.indexLabel,
-            color = Brand.secondary,
-        )
-        Text(
-            text = detail,
-            style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
-            color = Brand.text,
-        )
-    }
-}
-
-@Composable
-private fun PossibleDuplicateCard(
-    workout: UnifiedWorkout,
-    whyDetails: String,
-    onMerge: (Recording) -> Unit,
-    onSeparate: () -> Unit,
-    onInspect: () -> Unit,
-) {
-    val colors = rememberHealthColors()
-    val workoutKey = remember(workout.ids) { workout.ids.sorted().joinToString("|") }
-    var selectedPrimaryId by rememberSaveable(workoutKey) { mutableStateOf(workout.primary.id) }
-    val selectedPrimary = workout.recordings.find { it.id == selectedPrimaryId } ?: workout.primary
-
-    ChamferedPlate(
-        cut = HealthLayout.chamferMd,
-        containerColor = Brand.surface,
-        tone = HealthTone.Caution,
-        contentPadding = PaddingValues(HealthLayout.space4),
-        verticalArrangement = Arrangement.spacedBy(HealthLayout.space3),
-        testTag = "health.triage.card.${workout.primary.id}",
-    ) {
-        WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space1) {
-            HealthIndexLabel(
-                text = "Possible duplicate",
-                color = Brand.caution,
-                modifier = Modifier.align(Alignment.CenterVertically),
-            )
-            HealthStatusPill(
-                text = "${workout.recordings.size} recordings",
-                tone = HealthTone.Caution,
-            )
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space1)) {
-            Text(
-                text = workout.title,
-                style = HealthType.sectionHeading,
-                color = Brand.text,
-            )
-            if (!workout.reason.isNullOrBlank()) {
-                Text(
-                    text = workout.reason,
-                    style = HealthType.caption,
-                    color = Brand.secondary,
-                )
-            }
-        }
-
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-        ) {
-            workout.recordings.forEach { recording ->
-                val isSelected = recording.id == selectedPrimary.id
-                val recShape = remember { RoundedCornerShape(HealthLayout.radiusSm) }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(recShape)
-                        .background(Brand.raised, recShape)
-                        .border(
-                            width = if (isSelected) 1.5.dp else HealthLayout.hairline,
-                            color = if (isSelected) colors.info.border else Brand.separator,
-                            shape = recShape,
-                        )
-                        .clickable(role = Role.RadioButton) { selectedPrimaryId = recording.id }
-                        .padding(HealthLayout.space3),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space1) {
-                        Text(
-                            text = recording.source,
-                            style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
-                            color = Brand.text,
-                            modifier = Modifier.align(Alignment.CenterVertically),
-                        )
-                        if (isSelected) {
-                            HealthStatusPill(
-                                text = "Primary if merged",
-                                tone = HealthTone.Info,
-                            )
-                        }
-                    }
-                    Text(
-                        text = recording.summary,
-                        style = HealthType.captionTabular,
-                        color = Brand.secondary,
-                    )
-                    val fieldHint = plainFieldsList(recording)
-                    if (fieldHint.isNotBlank()) {
-                        Text(
-                            text = fieldHint,
-                            style = HealthType.caption,
-                            color = Brand.secondary,
-                        )
-                    }
-                }
-            }
-        }
-
-        WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
-            ActionChip(
-                text = "Merge (${selectedPrimary.source})",
-                onClick = { onMerge(selectedPrimary) },
-                style = ActionChipStyle.Primary,
-                testTag = "health.triage.merge.${workout.primary.id}",
-            )
-            ActionChip(
-                text = "Keep separate",
-                onClick = onSeparate,
-                style = ActionChipStyle.Secondary,
-                testTag = "health.triage.separate.${workout.primary.id}",
-            )
-            ActionChip(
-                text = "Inspect",
-                onClick = onInspect,
-                style = ActionChipStyle.Outlined,
-            )
-        }
-
-        if (whyDetails.isNotBlank()) {
-            ExpandableDisclosure(
-                title = "Why this source?",
-                trailingHint = "Details",
-                initiallyExpanded = false,
-            ) {
-                Text(
-                    text = whyDetails,
-                    style = HealthType.caption,
-                    color = Brand.secondary,
-                )
-            }
-        }
-    }
-}
-
-private fun shortDecisionLabel(workout: UnifiedWorkout, decision: Decision): String = when (decision) {
-    Decision.Separate -> "Keep separate"
-    is Decision.Merge -> {
-        val src = workout.recordings.find { it.id == decision.primaryId }?.source
-        if (!src.isNullOrBlank()) "Merge (Primary: $src)" else "Merge"
     }
 }
 

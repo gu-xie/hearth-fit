@@ -548,7 +548,7 @@ class TrainingSyncQueueStore(
                 LoadOutcome(
                     state = TrainingSyncQueueState(),
                     error = TrainingSyncQueueError(
-                        message = "Sync paused: saved sync queue couldn't be read ($detail).$keptNote Local workouts stay safe on this device.",
+                        message = "Saved sync queue couldn't be read ($detail).$keptNote Local workouts stay safe on this device.",
                         quarantinedFile = quarantined,
                         isTransientWriteError = false,
                         cause = t,

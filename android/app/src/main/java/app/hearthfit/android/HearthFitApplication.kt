@@ -158,8 +158,24 @@ class HearthFitApplication : Application() {
             vaultPubkeyHex = creds.vaultPublicKeyHex,
             awaitScreen = imports::awaitScreen,
             filter = ::permittedPending,
-            uploadBatch = { batch -> uploadHealthParts(creds, client, batch) },
-        )
+            uploadBatch = { batch ->
+                uploadHealthParts(creds, client, batch).onFailure {
+                    history.pending(creds.vaultPublicKeyHex, batch.typeKeys(), it)
+                }
+            },
+        ).onSuccess { history.pending(creds.vaultPublicKeyHex, emptySet()) }
+    }
+
+    private fun HealthConnectVaultSyncBatch.typeKeys() = buildSet {
+        if (rawWorkouts.isNotEmpty()) add("exercise_session")
+        if (rawSleepSessions.isNotEmpty()) add("sleep_session")
+        if (rawHrvSamples.isNotEmpty()) add("hrv_rmssd")
+        if (rawRhrSamples.isNotEmpty()) add("resting_heart_rate")
+        if (rawHrSamples.isNotEmpty()) add("heart_rate")
+        rawVitalSamples.forEach { add(it.metric) }
+        rawBodySamples.forEach { add(if (it.metric.startsWith("blood_pressure_")) "blood_pressure" else it.metric) }
+        rawActivitySamples.forEach { add(it.metricType) }
+        tombstones.forEach { add(it.recordTypeKey) }
     }
 
     private suspend fun permittedPending(batch: HealthConnectVaultSyncBatch) =

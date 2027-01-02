@@ -334,6 +334,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         hearthApp.imports.update(this)
+        hearthApp.history.setForeground(true)
         isResumed.value = true
         RestTimerBridge.isAppForeground = true
         hearthApp.onForegroundSync(TrainingSyncTrigger.ForegroundResume)
@@ -341,6 +342,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         hearthApp.imports.update(this)
+        hearthApp.history.setForeground(false)
         isResumed.value = false
         RestTimerBridge.isAppForeground = false
         super.onPause()

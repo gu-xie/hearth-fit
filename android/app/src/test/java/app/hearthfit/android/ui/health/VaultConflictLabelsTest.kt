@@ -15,8 +15,8 @@ class VaultConflictLabelsTest {
     )
 
     @Test fun directInboxKeepsWireKeysOutOfReview() {
-        assertEquals("First device", wire.acceptedDeviceLabel)
-        assertEquals("Second device", wire.incomingDeviceLabel)
+        assertEquals("your other device", wire.acceptedDeviceLabel)
+        assertEquals("your other device", wire.incomingDeviceLabel)
         assertEquals("Merge", wire.acceptedLabel)
         assertEquals("Keep separate", wire.incomingLabel)
         val untrusted = wire.copy(
@@ -25,8 +25,8 @@ class VaultConflictLabelsTest {
             accepted = """{"device":"raw-key"}""",
             incoming = "merge:private-key",
         )
-        assertEquals("First device", untrusted.acceptedDeviceLabel)
-        assertEquals("Second device", untrusted.incomingDeviceLabel)
+        assertEquals("your other device", untrusted.acceptedDeviceLabel)
+        assertEquals("your other device", untrusted.incomingDeviceLabel)
         assertEquals("Review workout", untrusted.acceptedLabel)
         assertEquals("Review workout", untrusted.incomingLabel)
     }

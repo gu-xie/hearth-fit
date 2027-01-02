@@ -855,7 +855,7 @@ class VaultTrendsClientTest {
         val offlineWithSaved = offlineEmpty.copy(
             trendPoints = listOf(TrendPoint(throughDate.minusDays(1), VaultTrendDay(readiness = 80))),
         )
-        assertEquals("Can't reach your Mac vault · showing saved history", offlineWithSaved.trendsSubtitle())
+        assertEquals("Can't reach your Mac vault", offlineWithSaved.trendsSubtitle())
 
         val building = HealthV5UiState(
             scoreDate = throughDate,

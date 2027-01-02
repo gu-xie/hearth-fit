@@ -30,8 +30,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 
 internal fun syncRetryDelay(attempt: Int): Long {
-    val cap = minOf(300_000L, 10_000L shl attempt.coerceAtMost(5))
-    return kotlin.random.Random.nextLong(cap / 2, cap + 1)
+    if (attempt < 4) return 5_000L shl attempt.coerceAtLeast(0)
+    return kotlin.random.Random.nextLong(30_000L, 60_001L)
 }
 
 internal enum class TrainingSyncTrigger {
@@ -73,6 +73,7 @@ internal class AndroidTrainingSyncController(
     private val onDeviceRevoked: (() -> Unit)? = null,
     private val onVaultRoutingChanged: ((Int) -> Unit)? = null,
     private val localDeviceId: String? = null,
+    private val choiceStore: ReviewChoiceStore? = null,
     private val retryDelayMs: (Int) -> Long = ::syncRetryDelay,
 ) {
     val isConfigured: Boolean
@@ -100,7 +101,13 @@ internal class AndroidTrainingSyncController(
     private var localDebounceJob: Job? = null
     private var offlineRetry: Job? = null
     private var retryAttempt = 0
-    private var blockedSince: Instant? = null
+    private val _failure = MutableStateFlow<SyncFailure?>(null)
+    val failure = _failure.asStateFlow()
+    private val _latestEdit = MutableStateFlow(false)
+    val latestEdit = _latestEdit.asStateFlow()
+    private val _savedChoices = MutableStateFlow<Set<String>>(emptySet())
+    val savedChoices = _savedChoices.asStateFlow()
+    private var choicesRestored = false
     private val pendingChoices = java.util.concurrent.ConcurrentHashMap<String, UnifiedConflictChoice>()
     @Volatile private var closed = false
     private var queueErrorCollectorJob: Job? = null
@@ -231,7 +238,7 @@ internal class AndroidTrainingSyncController(
                     syncOutcome.onSuccess { rev ->
                         _lastSyncedRevision.value = rev
                         _lastSyncedAt.value = now()
-                        blockedSince = null
+                        _failure.value = null
                         _syncError.value = activeCoordinator.queueStore.queueError?.message
                         val needsRetry = refreshConflicts(activeCoordinator)
                         if (needsRetry) scheduleRetry() else clearRetry()
@@ -247,16 +254,8 @@ internal class AndroidTrainingSyncController(
                             err is VaultSyncRevokedException -> onDeviceRevoked?.invoke()
                             err is VaultSyncRoutingException -> onVaultRoutingChanged?.invoke(err.statusCode)
                             else -> {
-                                val since = if (err.isTransientSyncFailure()) null else blockedSince ?: now()
-                                blockedSince = since
-                                _syncError.value = if (since != null && !now().isBefore(since.plusSeconds(900))) {
-                                    val reason = when (err) {
-                                        is VaultHttpException, is VaultProtocolException -> err.message
-                                        is kotlinx.serialization.SerializationException -> "Unreadable vault response"
-                                        else -> "Vault sync validation failed"
-                                    }
-                                    "$reason. Retrying automatically."
-                                } else null
+                                _failure.value = _failure.value.failed(err, now().toEpochMilli())
+                                _syncError.value = null
                                 scheduleRetry()
                             }
                         }
@@ -304,6 +303,14 @@ internal class AndroidTrainingSyncController(
         return lastResult
     }
 
+    @Synchronized
+    private fun savePending() {
+        if (closed) return
+        val snapshot = pendingChoices.toMap()
+        _savedChoices.value = snapshot.keys
+        choiceStore?.write(snapshot)
+    }
+
     private fun scheduleRetry() = synchronized(triggerStateLock) {
         if (closed || offlineRetry?.isActive == true) return@synchronized
         val wait = retryDelayMs(retryAttempt++)
@@ -338,7 +345,14 @@ internal class AndroidTrainingSyncController(
             publishConflicts(emptyList(), active.openConflicts.value, null)
             return true
         }
-        pendingChoices.keys.retainAll(inbox.conflicts.value.map { it.id }.toSet())
+        if (closed) return false
+        val open = inbox.conflicts.value.map { it.id }.toSet()
+        if (choiceStore != null && !choicesRestored) {
+            choiceStore.read().forEach { (id, choice) -> pendingChoices.putIfAbsent(id, choice) }
+            choicesRestored = true
+        }
+        pendingChoices.keys.retainAll(open)
+        savePending()
         for (item in inbox.conflicts.value) {
             if (closed) break
             // New vaults settle fields by edit time before returning a delta.
@@ -349,7 +363,8 @@ internal class AndroidTrainingSyncController(
             try {
                 inbox.resolve(item, choice)
                 active.markConflictResolved(item.id)
-                pendingChoices.remove(item.id)
+                if (item.kind == ConflictKind.TrainingField) _latestEdit.value = true
+                if (pendingChoices.remove(item.id) != null) savePending()
                 if (choice == UnifiedConflictChoice.Second || item.kind != ConflictKind.TrainingField) {
                     triggerSyncAsync(TrainingSyncTrigger.ConflictResolved)
                 }
@@ -395,6 +410,7 @@ internal class AndroidTrainingSyncController(
         }.onFailure { err ->
             if (err.isTransientSyncFailure()) {
                 pendingChoices[target.id] = unifiedChoice
+                savePending()
                 scheduleRetry()
             } else {
                 triggerSyncAsync(TrainingSyncTrigger.Reconnect)
@@ -566,6 +582,7 @@ internal class AndroidTrainingSyncController(
                     applyOnStoreThread = applyOnStoreThread,
                     vaultIdentity = credentials.queueIdentity,
                     localDeviceId = credentials.deviceId,
+                    choiceStore = ReviewChoiceStore(File(queueFile.path + ".choices"), credentials.queueIdentity),
                     queueStoreOverride = queueStoreOverride,
                     onSyncSucceeded = onSyncSucceeded,
                     onDeviceRevoked = onDeviceRevoked,
@@ -596,8 +613,8 @@ private fun UnifiedConflict.toVaultConflictProjection(localId: String?): VaultCo
     incoming = second.label,
     acceptedDevice = first.deviceId,
     incomingDevice = second.deviceId,
-    acceptedName = syncConflict?.acceptedName ?: "This phone".takeIf { first.deviceId == localId },
-    incomingName = syncConflict?.incomingName ?: "This phone".takeIf { second.deviceId == localId },
+    acceptedName = syncConflict?.acceptedName ?: android.os.Build.MODEL.takeIf { first.deviceId == localId },
+    incomingName = syncConflict?.incomingName ?: android.os.Build.MODEL.takeIf { second.deviceId == localId },
     status = "open",
 )
 
@@ -623,6 +640,10 @@ private fun TrainingSyncConflictRecord.toUnifiedConflict(): UnifiedConflict {
             rawSummary = summarizeConflictValue(incomingValue),
             timestamp = createdAt,
         ),
+        syncConflict = if (kind == ConflictKind.SyncConflict) VaultConflict(
+            conflictId, entityId, summarizeConflictValue(acceptedValue), summarizeConflictValue(incomingValue),
+            acceptedByDeviceId, incomingByDeviceId, status, acceptedDeviceName, incomingDeviceName,
+        ) else null,
         entityType = entityType,
         fieldName = fieldName,
         conflictReason = conflictKind,

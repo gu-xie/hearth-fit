@@ -142,7 +142,8 @@ import app.hearthfit.android.ui.health.VaultChoice
 import app.hearthfit.android.ui.health.VaultConflict
 import app.hearthfit.android.ui.health.WhyTopic
 import app.hearthfit.android.ui.health.mergeWorkout
-import app.hearthfit.android.ui.health.offlineCacheBannerMessage
+import app.hearthfit.android.ui.health.SyncDateRow
+import app.hearthfit.android.ui.health.ReviewChoices
 import app.hearthfit.android.ui.health.rememberHealthColors
 import app.hearthfit.android.ui.health.resolveLocalConflict
 import app.hearthfit.android.ui.health.reviewWorkout
@@ -349,25 +350,11 @@ internal fun TodayDayRail(
     }
 
     val topHeaderContent: @Composable () -> Unit = {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(top = 8.dp, bottom = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = headerSubtitle,
-                    style = HealthType.caption,
-                    color = Brand.secondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 6.dp)) {
+            Box(Modifier.fillMaxWidth(if (responsiveLayout.isDualPane) 0.46f else 1f)) {
+                SyncDateRow(headerSubtitle, healthUi.reviewCount, actions::openHealthSettings, "today.syncChip")
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "Today",
                     style = HealthType.pageTitle,
@@ -376,12 +363,7 @@ internal fun TodayDayRail(
                         .testTag("today.title")
                         .semantics { heading() },
                 )
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+                Spacer(Modifier.weight(1f))
                 if (liveConfigured && store.log.strengthProfile?.age != StrengthProfile.AgeBand.under18) {
                     Box(
                         modifier = Modifier
@@ -578,17 +560,6 @@ internal fun TodayDayRail(
 
     val futureRail: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
         if (healthUi.dayPhase == DayPhase.Evening) eveningStops()
-        if (!healthUi.syncError.isNullOrBlank()) {
-            InfoBanner(
-                title = "Vault sync paused",
-                message = healthUi.syncError,
-                tone = HealthTone.Danger,
-                leadingIcon = Icons.Rounded.WarningAmber,
-                chamfered = true,
-                testTag = "today.banner.syncError",
-            )
-        }
-
         healthUi.travelNotice?.let { travel ->
             InfoBanner(
                 title = "Time zone changed · ${travel.offsetLabel} · ${travel.city}",
@@ -602,7 +573,6 @@ internal fun TodayDayRail(
             )
         }
 
-        // Offline banner is rendered above the Hero so it stays pinned in offline state.
 
         if (healthUi.core.missingPermission) {
             ChamferedPlate(
@@ -1658,28 +1628,7 @@ internal fun TodayDayRail(
             val a11y = if (isCollapsedGroup) {
                 HealthV5Copy.pmAlertsStopA11yLabel(healthUi.totalOpenAlerts, healthUi.alertsExpanded)
             } else if (healthUi.hasAnyConflict) {
-                val firstVault = healthUi.vaultConflicts.firstOrNull()
-                val firstLocal = healthUi.core.conflicts.firstOrNull()
-                if (firstVault != null) {
-                    HealthV5Copy.pmConflictStopA11yLabel(
-                        title = "Possible duplicate workout",
-                        firstDevice = firstVault.acceptedDeviceLabel,
-                        firstChoice = firstVault.acceptedLabel,
-                        secondDevice = firstVault.incomingDeviceLabel,
-                        secondChoice = firstVault.incomingLabel,
-                    )
-                } else if (firstLocal != null) {
-                    val choices = firstLocal.conflict?.choices.orEmpty()
-                    HealthV5Copy.pmConflictStopA11yLabel(
-                        title = firstLocal.title,
-                        firstDevice = choices.getOrNull(0)?.device ?: "Device A",
-                        firstChoice = choices.getOrNull(0)?.let { firstLocal.choiceLabel(it) } ?: "Merge",
-                        secondDevice = choices.getOrNull(1)?.device ?: "Device B",
-                        secondChoice = choices.getOrNull(1)?.let { firstLocal.choiceLabel(it) } ?: "Keep separate",
-                    )
-                } else {
-                    HealthV5Copy.pmConflictStopA11yLabel("Possible duplicate workout")
-                }
+                HealthV5Copy.pmConflictStopA11yLabel("Possible duplicate workout")
             } else {
                 val firstDup = healthUi.reviewWorkouts.firstOrNull()?.title ?: "Workout"
                 HealthV5Copy.pmDuplicateStopA11yLabel(firstDup, healthUi.totalOpenAlerts)
@@ -1687,7 +1636,7 @@ internal fun TodayDayRail(
 
             DayRailStop(
                 timeLabel = "PM\nReview",
-                nodeColor = if (healthUi.hasAnyConflict) Brand.danger else Brand.caution,
+                nodeColor = Brand.caution,
                 accessibilityLabel = a11y,
             ) {
                 if (isCollapsedGroup) {
@@ -1795,8 +1744,8 @@ internal fun TodayDayRail(
                     // 1–2 alerts shown inline with 1-tap resolution or jump to Review Queue
                     ChamferedPlate(
                         cut = HealthLayout.chamferMd,
-                        containerColor = if (healthUi.hasAnyConflict) colors.dangerTone.surface else colors.cautionTone.surface,
-                        borderColor = if (healthUi.hasAnyConflict) colors.dangerTone.border else colors.cautionTone.border,
+                        containerColor = colors.cautionTone.surface,
+                        borderColor = colors.cautionTone.border,
                         testTag = "today.conflictStop",
                     ) {
                         InlineAlertsExpansionList(
@@ -1836,19 +1785,6 @@ internal fun TodayDayRail(
                     .fillMaxWidth(),
             ) {
                 topHeaderContent()
-
-                if (healthUi.core.offline) {
-                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                        InfoBanner(
-                            title = "Vault offline${healthUi.lastSyncedLabel?.let { " · Last synced $it" }.orEmpty()}",
-                            message = offlineCacheBannerMessage(),
-                            tone = HealthTone.Caution,
-                            leadingIcon = Icons.Rounded.CloudOff,
-                            chamfered = false,
-                            testTag = "today.banner.offline",
-                        )
-                    }
-                }
 
                 if (!responsiveLayout.isDualPane) {
                     TodayScorecardHero(
@@ -2729,121 +2665,7 @@ private fun InlineAlertsExpansionList(
     onTriageDecision: (UnifiedWorkout, String) -> Unit = { _, _ -> },
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space2)) {
-        if (!healthUi.conflictError.isNullOrBlank()) {
-            Text(
-                text = healthUi.conflictError,
-                style = HealthType.caption,
-                color = Brand.danger,
-            )
-        }
-
-        // #24 Vault conflicts
-        healthUi.vaultConflicts.forEach { conflict ->
-            val resolving = healthUi.resolvingConflictId == conflict.id
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(HealthLayout.radiusSm))
-                    .background(Brand.surface)
-                    .border(HealthLayout.hairline, Brand.separator, RoundedCornerShape(HealthLayout.radiusSm))
-                    .padding(HealthLayout.space3)
-                    .testTag("today.vaultConflict.${conflict.id}"),
-                verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-            ) {
-                Text("Possible duplicate workout", style = HealthType.sectionHeading, color = Brand.danger)
-                Text(
-                    text = "${conflict.acceptedDeviceLabel}: ${conflict.acceptedLabel} vs ${conflict.incomingDeviceLabel}: ${conflict.incomingLabel}",
-                    style = HealthType.caption,
-                    color = Brand.secondary,
-                )
-                WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
-                    ActionChip(
-                        text = if (resolving) "Saving…" else "Keep ${conflict.acceptedDeviceLabel}",
-                        onClick = { onResolveVaultConflict(conflict, VaultChoice.KeepAccepted) },
-                        style = ActionChipStyle.Primary,
-                        enabled = !resolving,
-                    )
-                    ActionChip(
-                        text = "Keep ${conflict.incomingDeviceLabel}",
-                        onClick = { onResolveVaultConflict(conflict, VaultChoice.ApplyIncoming) },
-                        style = ActionChipStyle.Secondary,
-                        enabled = !resolving,
-                    )
-                }
-            }
-        }
-
-        // #26 Local conflicts
-        healthUi.core.conflicts.forEach { workout ->
-            val conflict = workout.conflict ?: return@forEach
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(HealthLayout.radiusSm))
-                    .background(Brand.surface)
-                    .border(HealthLayout.hairline, Brand.separator, RoundedCornerShape(HealthLayout.radiusSm))
-                    .padding(HealthLayout.space3),
-                verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-            ) {
-                Text("Possible duplicate · ${workout.title}", style = HealthType.sectionHeading, color = Brand.danger)
-                WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
-                    conflict.choices.forEachIndexed { idx, choice ->
-                        ActionChip(
-                            text = "${choice.device}: ${workout.choiceLabel(choice)}",
-                            onClick = {
-                                onCoreChange { it.resolveLocalConflict(workout.ids, choice) }
-                                onTriageDecision(
-                                    workout,
-                                    if (choice.decision is Decision.Merge) "pair" else "keep_separate",
-                                )
-                                onUiChange(healthUi.withToast("Applied ${choice.device} decision"))
-                            },
-                            style = if (idx == 0) ActionChipStyle.Primary else ActionChipStyle.Secondary,
-                        )
-                    }
-                }
-            }
-        }
-
-        // Possible duplicate workouts
-        healthUi.reviewWorkouts.filter { it.conflict == null }.forEach { workout ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(HealthLayout.radiusSm))
-                    .background(Brand.surface)
-                    .border(HealthLayout.hairline, Brand.separator, RoundedCornerShape(HealthLayout.radiusSm))
-                    .padding(HealthLayout.space3),
-                verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-            ) {
-                Text("Possible duplicate · ${workout.title}", style = HealthType.sectionHeading, color = Brand.text)
-                Text(
-                    text = workout.recordings.joinToString(" vs ") { "${it.source} (${it.summary})" },
-                    style = HealthType.caption,
-                    color = Brand.secondary,
-                )
-                WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
-                    ActionChip(
-                        text = "Merge",
-                        onClick = {
-                            onCoreChange { it.mergeWorkout(workout.ids) }
-                            onTriageDecision(workout, "pair")
-                            onUiChange(healthUi.withToast("Merged ${workout.title}"))
-                        },
-                        style = ActionChipStyle.Primary,
-                    )
-                    ActionChip(
-                        text = "Keep separate",
-                        onClick = {
-                            onCoreChange { it.separateWorkout(workout.ids) }
-                            onTriageDecision(workout, "keep_separate")
-                            onUiChange(healthUi.withToast("Kept ${workout.title} separate"))
-                        },
-                        style = ActionChipStyle.Secondary,
-                    )
-                }
-            }
-        }
+        ReviewChoices(healthUi, onUiChange, onCoreChange, onResolveVaultConflict, onTriageDecision, "today")
 
         // Stale source alerts
         healthUi.staleAlerts.forEach { alert ->

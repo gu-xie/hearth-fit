@@ -77,27 +77,6 @@ import kotlin.math.roundToInt
  */
 internal const val HEALTH_TRENDS_SECTION_HEADING = "Trends"
 
-internal fun offlineCacheDeviceLabel(
-    model: String? = Build.MODEL,
-    manufacturer: String? = Build.MANUFACTURER,
-): String {
-    val cleanModel = model?.trim().orEmpty()
-    val cleanManufacturer = manufacturer?.trim().orEmpty()
-    return when {
-        cleanModel.isEmpty() && cleanManufacturer.isEmpty() -> "this device"
-        cleanModel.isEmpty() -> cleanManufacturer
-        cleanManufacturer.isEmpty() -> cleanModel
-        cleanModel.startsWith(cleanManufacturer, ignoreCase = true) -> cleanModel
-        else -> "$cleanManufacturer $cleanModel"
-    }
-}
-
-internal fun offlineCacheBannerMessage(
-    model: String? = Build.MODEL,
-    manufacturer: String? = Build.MANUFACTURER,
-): String =
-    "Showing cached readings. Local cache active on ${offlineCacheDeviceLabel(model, manufacturer)}; review choices queue locally."
-
 @Composable
 internal fun HealthV5Screen(
     state: HealthV5UiState,
@@ -194,7 +173,6 @@ internal fun HealthV5Screen(
                         onCoreChange = onCoreChange,
                         onPermissions = onPermissions,
                         onSignInWithGoogle = onSignInWithGoogle,
-                        onRefreshConflicts = onRefreshConflicts,
                         bottomPadding = bottomPadding,
                     )
                 } else {
@@ -252,7 +230,6 @@ internal fun HealthV5Screen(
                                                 onCoreChange = onCoreChange,
                                                 onPermissions = onPermissions,
                                                 onSignInWithGoogle = onSignInWithGoogle,
-                                                onRefreshConflicts = onRefreshConflicts,
                                             )
 
                                             HealthPage.Readiness -> ReadinessDetail(
@@ -280,7 +257,6 @@ internal fun HealthV5Screen(
                                                 onUiChange = onUiChange,
                                                 onCoreChange = onCoreChange,
                                                 onResolveVaultConflict = onResolveVaultConflict,
-                                                onRefreshConflicts = onRefreshConflicts,
                                                 onTriageDecision = onTriageDecision,
                                             )
                                         }
@@ -402,7 +378,6 @@ private fun HealthWideOverviewLayout(
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
     onPermissions: () -> Unit,
     onSignInWithGoogle: () -> Unit,
-    onRefreshConflicts: () -> Unit,
     bottomPadding: Dp,
 ) {
     val leadingScroll = rememberScrollState()
@@ -433,7 +408,6 @@ private fun HealthWideOverviewLayout(
                     onCoreChange = onCoreChange,
                     onPermissions = onPermissions,
                     onSignInWithGoogle = onSignInWithGoogle,
-                    onRefreshConflicts = onRefreshConflicts,
                 )
             }
 
@@ -578,7 +552,6 @@ private fun HealthOverviewContent(
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
     onPermissions: () -> Unit,
     onSignInWithGoogle: () -> Unit = {},
-    onRefreshConflicts: () -> Unit = {},
 ) {
     val isEmptyState = !state.core.missingPermission &&
         state.core.day == null &&
@@ -586,75 +559,10 @@ private fun HealthOverviewContent(
         state.firstWeek == null &&
         state.trendPoints.none { it.day != null }
 
-    // 1. Clean Body & Recovery Header (zero duplicated Today Workout / Morning Call cards)
-    HealthOverviewHeader(
-        state = state,
-        onStatusClick = {
-            when {
-                state.hasAnyConflict || state.totalOpenAlerts > 0 -> {
-                    onUiChange(state.closeTrends())
-                    onCoreChange { it.navigate(HealthPage.Inbox) }
-                }
-                state.core.missingPermission || state.healthConnectFailureKind() != null -> onPermissions()
-            }
-        },
-    )
-
-    // 2. Contextual State Banners
-    MergedHistorySection()
-    if (!state.syncError.isNullOrBlank()) {
-        InfoBanner(
-            title = "Vault sync paused",
-            message = state.syncError,
-            tone = HealthTone.Danger,
-            leadingIcon = Icons.Rounded.ErrorOutline,
-            actionLabel = "Retry",
-            onAction = onRefreshConflicts,
-            chamfered = true,
-            testTag = "health.banner.syncError",
-        )
-    }
-
-    if (state.hasAnyConflict) {
-        val conflictCount = state.vaultConflicts.size + state.core.conflicts.size
-        InfoBanner(
-            title = "Possible duplicate workout · $conflictCount ${if (conflictCount == 1) "item" else "items"}",
-            message = overviewConflictSummary(state),
-            tone = HealthTone.Danger,
-            leadingIcon = Icons.Rounded.WarningAmber,
-            actionLabel = "Resolve",
-            onAction = {
-                onUiChange(state.closeTrends())
-                onCoreChange { it.navigate(HealthPage.Inbox) }
-            },
-            chamfered = true,
-            testTag = "health.conflictBanner",
-        )
-    } else if (state.core.unresolved > 0) {
-        InfoBanner(
-            title = "Possible duplicates waiting",
-            message = "Daily totals may include possible duplicates.",
-            tone = HealthTone.Caution,
-            leadingIcon = Icons.Rounded.WarningAmber,
-            actionLabel = "Review (${state.core.unresolved})",
-            onAction = {
-                onUiChange(state.closeTrends())
-                onCoreChange { it.navigate(HealthPage.Inbox) }
-            },
-            chamfered = true,
-            testTag = "health.banner.triage",
-        )
-    }
-
-    if (state.core.offline) {
-        InfoBanner(
-            title = "Vault offline${state.lastSyncedLabel?.let { " · Last synced $it" }.orEmpty()}",
-            message = offlineCacheBannerMessage(),
-            tone = HealthTone.Caution,
-            leadingIcon = Icons.Rounded.CloudOff,
-            chamfered = false,
-            testTag = "health.banner.offline",
-        )
+    HealthOverviewHeader(state, onPermissions)
+    SyncOverview(state.reviewCount, onPermissions) {
+        onUiChange(state.closeTrends())
+        onCoreChange { it.navigate(HealthPage.Inbox) }
     }
 
     val hcInlineReason = state.healthConnectInlineReason()
@@ -668,11 +576,7 @@ private fun HealthOverviewContent(
             HealthConnectFailureKind.ReadError -> "Health Connect read error"
             null -> "Health Connect status"
         }
-        val hcTone = if (hcKind == HealthConnectFailureKind.ReadError) {
-            HealthTone.Danger
-        } else {
-            HealthTone.Caution
-        }
+        val hcTone = HealthTone.Caution
         val hcIcon = when (hcKind) {
             HealthConnectFailureKind.ReadError -> Icons.Rounded.ErrorOutline
             HealthConnectFailureKind.PermissionMissing,
@@ -776,15 +680,6 @@ private fun HealthOverviewContent(
     // 8. Daily Activity Totals Card (shows em-dash when empty)
     OverviewDailyActivityCard(state = state)
 
-    // 9. Review Queue & Recorded Sources
-    OverviewReviewQueueCard(
-        state = state,
-        onClick = {
-            onUiChange(state.closeTrends())
-            onCoreChange { it.navigate(HealthPage.Inbox) }
-        },
-    )
-
     OverviewWorkoutsSection(
         state = state,
         onOpenWorkout = { workout -> onCoreChange { it.open(workout) } },
@@ -800,67 +695,10 @@ private fun HealthOverviewHeader(
     val dateHeader = remember(state.scoreDate) {
         state.scoreDate.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US))
     }
-    val hcKind = state.healthConnectFailureKind()
-    val statusLabel = when {
-        !state.syncError.isNullOrBlank() -> "Sync paused"
-        state.hasAnyConflict -> "${state.vaultConflicts.size + state.core.conflicts.size} conflict"
-        state.core.missingPermission -> "Permission off"
-        hcKind == HealthConnectFailureKind.ReadError -> "Read error"
-        hcKind == HealthConnectFailureKind.UpdateRequired -> "Update needed"
-        hcKind == HealthConnectFailureKind.NotInstalled -> "Not installed"
-        hcKind == HealthConnectFailureKind.PermissionMissing -> "Permission off"
-        hcKind == HealthConnectFailureKind.HistoryPermissionMissing -> "30-day limit"
-        state.core.offline -> "Vault offline${state.lastSyncedLabel?.let { " · $it" }.orEmpty()}"
-        state.totalOpenAlerts > 0 -> "${state.totalOpenAlerts} to review"
-        state.vaultConnected && state.lastSyncedLabel != null -> "Last synced ${state.lastSyncedLabel}"
-        state.vaultConnected -> "Vault linked"
-        else -> "Not linked"
-    }
-    val statusTone = when {
-        !state.syncError.isNullOrBlank() ||
-            state.hasAnyConflict ||
-            hcKind == HealthConnectFailureKind.ReadError -> HealthTone.Danger
-        state.core.missingPermission ||
-            hcKind != null ||
-            state.core.offline ||
-            state.totalOpenAlerts > 0 -> HealthTone.Caution
-        state.vaultConnected -> HealthTone.Success
-        else -> HealthTone.Neutral
-    }
-    val clickable = state.hasAnyConflict ||
-        state.totalOpenAlerts > 0 ||
-        state.core.missingPermission ||
-        hcKind != null
-
-    WrapRow(
-        spacing = HealthLayout.space2,
-        lineSpacing = HealthLayout.space2,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-            modifier = Modifier.weight(1f, fill = true),
-        ) {
-            Text(
-                text = "Body & recovery · $dateHeader",
-                style = HealthType.caption,
-                color = Brand.secondary,
-            )
-            Text(
-                text = HealthPage.Overview.title,
-                style = HealthType.pageTitle,
-                color = Brand.text,
-                modifier = Modifier.testTag("health.title"),
-            )
-        }
-        HealthStatusPill(
-            text = statusLabel,
-            tone = statusTone,
-            showDot = statusTone == HealthTone.Success || statusTone == HealthTone.Danger,
-            onClick = if (clickable) onStatusClick else null,
-            testTag = "health.vaultStatusChip",
-            modifier = Modifier.align(Alignment.CenterVertically),
-        )
+    Column(Modifier.fillMaxWidth()) {
+        SyncDateRow(dateHeader, state.reviewCount, onStatusClick, "health.vaultStatusChip")
+        Text(HealthPage.Overview.title, style = HealthType.pageTitle, color = Brand.text,
+            modifier = Modifier.testTag("health.title"))
     }
 }
 
@@ -1683,59 +1521,6 @@ private fun OverviewDailyActivityCard(
 }
 
 @Composable
-private fun OverviewReviewQueueCard(
-    state: HealthV5UiState,
-    onClick: () -> Unit,
-) {
-    val badgeTone = when {
-        state.hasAnyConflict -> HealthTone.Danger
-        state.totalOpenAlerts > 0 -> HealthTone.Caution
-        else -> HealthTone.Neutral
-    }
-    val badgeLabel = when {
-        state.hasAnyConflict -> "${state.vaultConflicts.size + state.core.conflicts.size} conflict"
-        state.totalOpenAlerts > 0 -> "${state.totalOpenAlerts} to review"
-        else -> "0 open"
-    }
-    val statusLine = when {
-        state.hasAnyConflict -> "Review possible duplicate workouts"
-        state.totalOpenAlerts > 0 -> "${state.totalOpenAlerts} items waiting for review"
-        state.canonicalWorkouts.isNotEmpty() -> "0 open · ${state.canonicalWorkouts.size} recorded workouts"
-        else -> "0 open · Originals never deleted"
-    }
-
-    ChamferedPlate(
-        cut = HealthLayout.chamferSm,
-        containerColor = Brand.surface,
-        tone = if (state.hasAnyConflict) HealthTone.Danger else if (state.totalOpenAlerts > 0) HealthTone.Caution else null,
-        contentPadding = PaddingValues(HealthLayout.space4),
-        onClick = onClick,
-        testTag = "health.inboxCard",
-    ) {
-        WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "Review queue & sources",
-                    style = HealthType.sectionHeading,
-                    color = Brand.text,
-                )
-                Text(
-                    text = statusLine,
-                    style = HealthType.caption,
-                    color = Brand.secondary,
-                )
-            }
-            HealthStatusPill(
-                text = badgeLabel,
-                tone = badgeTone,
-                showDot = badgeTone == HealthTone.Danger,
-                modifier = Modifier.align(Alignment.CenterVertically),
-            )
-        }
-    }
-}
-
-@Composable
 private fun OverviewWorkoutsSection(
     state: HealthV5UiState,
     onOpenWorkout: (UnifiedWorkout) -> Unit,
@@ -1931,27 +1716,10 @@ private fun whyLabelFor(state: HealthV5UiState, topic: WhyTopic): String = when 
     else -> "Why?"
 }
 
-private fun overviewConflictSummary(state: HealthV5UiState): String {
-    state.vaultConflicts.firstOrNull()?.let { conflict ->
-        val a = "${conflict.acceptedDeviceLabel}: ${conflict.acceptedLabel}"
-        val b = "${conflict.incomingDeviceLabel}: ${conflict.incomingLabel}"
-        return "$a vs $b. Choose how to count these recordings."
-    }
-    state.core.conflicts.firstOrNull()?.let { workout ->
-        val choicesText = workout.conflict?.choices
-            ?.joinToString(" vs ") { workout.choiceLabel(it) }
-            .orEmpty()
-        if (choicesText.isNotBlank()) {
-            return "$choicesText. Choose how to count these recordings."
-        }
-    }
-    return "Choose how to count these recordings."
-}
-
 private fun v5PageTitle(page: HealthPage): String = when (page) {
     HealthPage.Strain -> "Daily activity load"
     HealthPage.Vitals -> "Heart & recovery"
-    HealthPage.Inbox -> "Review queue"
+    HealthPage.Inbox -> SyncCopy.review
     else -> page.title
 }
 
@@ -1989,7 +1757,7 @@ internal fun v5DetailSubtitle(
             else -> "${hrvDate ?: rhrDate} · SDNN & RMSSD tracked separately"
         }
     }
-    page == HealthPage.Inbox -> "Originals never deleted"
+    page == HealthPage.Inbox -> SyncCopy.reviewSubtitle
     else -> ""
 }
 

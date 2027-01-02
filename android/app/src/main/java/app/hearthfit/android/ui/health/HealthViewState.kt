@@ -9,7 +9,7 @@ internal enum class HealthPage(val title: String) {
     Sleep("Sleep"),
     Strain("Strain"),
     Vitals("HRV & resting HR"),
-    Inbox("Duplicate triage inbox"),
+    Inbox(SyncCopy.review),
 }
 
 internal enum class Metric(val label: String, val page: HealthPage?) {
