@@ -8,7 +8,7 @@ use pulsebridge_core::e2ee::{generate_token_hex, sha256_hex, E2eeKeypair};
 use pulsebridge_core::vault::EncryptedSqlVault;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::broadcast;
 
@@ -36,10 +36,54 @@ impl Default for RelayRuntimeStatus {
     }
 }
 
+/// The write permit excludes new uploads only during the final bundle exchange.
+/// During normal operation uploads share the read side and never serialize here.
+pub(crate) struct SyncActivity {
+    gate: tokio::sync::RwLock<()>,
+    last_write: Mutex<tokio::time::Instant>,
+}
+
+impl SyncActivity {
+    fn new() -> Self {
+        Self {
+            gate: tokio::sync::RwLock::new(()),
+            last_write: Mutex::new(tokio::time::Instant::now()),
+        }
+    }
+
+    pub(crate) async fn upload(&self) -> Upload<'_> {
+        Upload {
+            activity: self,
+            _permit: self.gate.read().await,
+        }
+    }
+
+    fn idle(&self) -> Option<tokio::sync::RwLockWriteGuard<'_, ()>> {
+        let permit = self.gate.try_write().ok()?;
+        let elapsed = self.last_write.lock().ok()?.elapsed();
+        (elapsed >= std::time::Duration::from_secs(60)).then_some(permit)
+    }
+}
+
+pub(crate) struct Upload<'a> {
+    activity: &'a SyncActivity,
+    _permit: tokio::sync::RwLockReadGuard<'a, ()>,
+}
+
+impl Drop for Upload<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut last) = self.activity.last_write.lock() {
+            *last = tokio::time::Instant::now();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) sync_activity: Arc<SyncActivity>,
     pub(crate) phone_relay: bool,
-    pub(crate) index_writer: Option<Arc<Mutex<Database>>>,
+    pub(crate) index_writer: Option<Arc<tokio::sync::Mutex<Database>>>,
+    uploads_since_start: Arc<AtomicUsize>,
     pub(crate) indexing: Arc<AtomicBool>,
     pub db: Arc<Mutex<Database>>,
     pub(crate) auth_db: Arc<Mutex<Database>>,
@@ -67,6 +111,41 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub(crate) fn checkpoint_after_upload(&self) {
+        let Some(writer) = &self.index_writer else {
+            return;
+        };
+        if self.uploads_since_start.fetch_add(1, Ordering::Relaxed) % 4 != 3 {
+            return;
+        }
+        // Take the slot before spawning. Never queue a checkpoint behind the
+        // bulk index build or let slow storage accumulate maintenance jobs.
+        let Ok(db) = writer.clone().try_lock_owned() else {
+            return;
+        };
+        tokio::task::spawn_blocking(move || {
+            // PASSIVE copies only committed frames that active readers no
+            // longer need. Busy or incomplete work can wait for another pass.
+            let _ = db
+                .conn()
+                .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+        });
+    }
+
+    pub fn try_update(&self) -> Option<tokio::sync::RwLockWriteGuard<'_, ()>> {
+        let permit = self.sync_activity.idle()?;
+        if self.indexing.load(Ordering::Acquire)
+            || self
+                .index_writer
+                .as_ref()
+                .is_some_and(|writer| writer.try_lock().is_err())
+            || self.account.import_in_progress()
+        {
+            return None;
+        }
+        Some(permit)
+    }
+
     pub fn new(
         db: Database,
         master_key: &MasterKey,
@@ -119,8 +198,20 @@ impl AppState {
 
         let index_writer = db
             .index_writer(master_key)?
-            .map(|writer| Arc::new(Mutex::new(writer)));
-        let file = db.conn().path().filter(|p| !p.is_empty()).map(PathBuf::from);
+            .map(|writer| Arc::new(tokio::sync::Mutex::new(writer)));
+        if index_writer.is_some() {
+            // Keep SQLite's automatic checkpoint as a fallback at 64 MiB
+            // with 4 KiB pages. Normal bulk checkpoints use the maintenance
+            // connection so the phone doesn't wait for old WAL frames.
+            // Neither synchronous mode nor transaction boundaries change.
+            db.conn()
+                .pragma_update(None, "wal_autocheckpoint", 16_384)?;
+        }
+        let file = db
+            .conn()
+            .path()
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from);
         let db_arc = Arc::new(Mutex::new(db));
         // File databases already use WAL. Separate, strictly read-only
         // connections let status and dashboard queries see committed data
@@ -186,8 +277,10 @@ impl AppState {
         let (events_tx, _) = broadcast::channel(128);
         let ai_keys = AiKeyService::new(Arc::new(InMemoryAiKeyStore::new()));
         Ok(Self {
+            sync_activity: Arc::new(SyncActivity::new()),
             phone_relay: false,
             index_writer,
+            uploads_since_start: Arc::new(AtomicUsize::new(0)),
             indexing: Arc::new(AtomicBool::new(false)),
             db: db_arc,
             auth_db,
@@ -287,5 +380,79 @@ impl AppState {
             }
         }
         total
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn maintenance_cannot_block_uploads_or_race_install() {
+        let key = MasterKey::from_bytes([84; 32]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.db");
+        let db = Database::open_file(&path, &key).unwrap();
+        let state = AppState::new(db, &key, Some(path), None, false).unwrap();
+        let writer = state.index_writer.as_ref().unwrap();
+        let maintenance = writer.lock().await;
+        tokio::time::advance(std::time::Duration::from_secs(61)).await;
+        assert!(state.try_update().is_none());
+        for _ in 0..8 {
+            state.checkpoint_after_upload();
+        }
+        {
+            let db = state.db.try_lock().unwrap();
+            db.append_audit("info", "test", "committed").unwrap();
+            let fallback: i64 = db
+                .conn()
+                .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(fallback, 16_384);
+        }
+        drop(maintenance);
+        assert!(state.try_update().is_some());
+        for _ in 0..4 {
+            state.checkpoint_after_upload();
+        }
+        let reader = writer.lock().await;
+        let visible: bool = reader.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM audit_log WHERE category='test' AND message='committed')",
+            [],
+            |r| r.get(0),
+        ).unwrap();
+        assert!(visible);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn updates_wait_for_completed_uploads_and_exclude_new_writes_during_exchange() {
+        use tokio::time::{advance, Duration};
+        let key = MasterKey::from_bytes([43; 32]);
+        let state = AppState::new(
+            Database::open_in_memory(&key).unwrap(),
+            &key,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        let minute = Duration::from_secs(60);
+        assert!(state.try_update().is_none());
+        advance(minute).await;
+        assert!(state.try_update().is_some());
+        let upload = state.sync_activity.upload().await;
+        advance(minute).await;
+        assert!(state.try_update().is_none());
+        drop(upload);
+        advance(Duration::from_secs(59)).await;
+        assert!(state.try_update().is_none());
+        advance(Duration::from_secs(1)).await;
+        state.indexing.store(true, Ordering::Release);
+        assert!(state.try_update().is_none());
+        state.indexing.store(false, Ordering::Release);
+        let exchange = state.try_update().unwrap();
+        assert!(state.sync_activity.gate.try_read().is_err());
+        drop(exchange);
+        assert!(state.sync_activity.gate.try_read().is_ok());
     }
 }

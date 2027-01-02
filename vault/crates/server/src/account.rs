@@ -698,6 +698,10 @@ impl AccountLinkService {
         }
     }
 
+    pub(crate) fn import_in_progress(&self) -> bool {
+        self.progress.read().map(|progress| progress.is_some()).unwrap_or(true)
+    }
+
     pub fn connection_status(&self) -> String {
         self.connection_status
             .read()

@@ -1256,7 +1256,10 @@ pub(crate) fn passive_intervals(
             )
         })
         .unwrap_or_else(|| (String::new(), "Z".to_string()));
-    let mut samples = BTreeMap::new();
+    // The activity table already enforces uniqueness on (ecosystem,
+    // origin_record_id). The reconciler sorts by time and key itself. Avoid
+    // sorting in SQL and copying every key into a second index for reports.
+    let mut activity = Vec::new();
     let mut deleted = BTreeSet::new();
     for tomb in &snapshot.passive_tombstones {
         deleted.insert((tomb.ecosystem, tomb.origin_prefix.clone()));
@@ -1298,8 +1301,7 @@ pub(crate) fn passive_intervals(
              WHERE is_deleted = 0 AND metric_type IN
                ('steps','active_calories_kcal','active_energy_burned','distance_walk_run_m',
                 'distance_meters','distance','distance_cycling_m','distance_swimming_m','heart_rate_bpm','heart_rate')
-               AND start_time < ?2 AND end_time >= ?1
-             ORDER BY start_time ASC, ecosystem ASC, origin_record_id ASC",
+               AND start_time < ?2 AND end_time >= ?1",
         )?;
         let rows = stmt.query_map(params![lo, hi], |r| {
             Ok((
@@ -1377,12 +1379,25 @@ pub(crate) fn passive_intervals(
                 ),
             };
             if !blocked(&sample.key) {
-                samples.insert(sample.key.clone(), sample);
+                activity.push(sample);
             }
         }
     }
 
-    if window.is_none() {
+    if window.is_some() {
+        return Ok(hearth_dedupe::reconcile_passive_intervals(
+            &activity,
+            &snapshot.policy,
+        ));
+    }
+
+    // Unbounded exports also read HR. Keep the original cross-table key
+    // precedence and HR ordering when the same origin supplies several points.
+    let mut samples: BTreeMap<_, _> = activity
+        .into_iter()
+        .map(|sample| (sample.key.clone(), sample))
+        .collect();
+    {
         let mut stmt = db.conn().prepare(
             "SELECT ecosystem, origin_record_id, device_id, sample_time, bpm
              FROM raw_hr_samples
@@ -1573,6 +1588,10 @@ mod tests {
         );
 
         let passive = get_reconciled_passive(&db).unwrap();
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let snapshot = load_dedupe_snapshot(&db).unwrap();
+        let report = passive_intervals(&db, &snapshot, Some((day, day))).unwrap();
+        assert_eq!(report, passive);
         let total_steps: i64 = passive.iter().filter_map(|p| p.int_value).sum();
         assert_eq!(total_steps, 600);
 

@@ -22,6 +22,7 @@ const APP: &str = "Hearth Fit Vault.app";
 const BINARY: &str = "Contents/MacOS/pulsebridge-vault";
 const PENDING: &str = ".hearth-fit-vault-pending";
 const WATCH: &str = "HEARTH_FIT_UPDATE_WATCH";
+const WAIT_FOR_WATCH: &str = "HEARTH_FIT_WAIT_FOR_WATCH";
 const TRIAL: &str = "HEARTH_FIT_UPDATE_TRIAL";
 
 fn installed() -> Result<PathBuf> {
@@ -225,6 +226,7 @@ impl Transaction {
         let mut cmd = Command::new(self.target.join(BINARY));
         cmd.args(env::args_os().skip(1))
             .env_remove(WATCH)
+            .env_remove(WAIT_FOR_WATCH)
             .env_remove(TRIAL);
         cmd
     }
@@ -232,9 +234,12 @@ impl Transaction {
     fn trial(&self, mut cmd: Command, timeout: Duration) -> Result<()> {
         let mut child = cmd.env(TRIAL, "1").spawn()?;
         let start = Instant::now();
+        let mut ready_since = None;
         while start.elapsed() < timeout {
             ensure!(child.try_wait()?.is_none(), "candidate exited");
-            if self.dir.join("ready").is_file() {
+            if self.dir.join("ready").is_file()
+                && ready_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(2)
+            {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -247,6 +252,11 @@ impl Transaction {
     fn supervise(&self) -> Result<()> {
         // The installer owns this lock until exit, including during the swap.
         let lock = File::open(&self.dir)?;
+        // Signal from the running image before its bundle can be moved.
+        // Older installers do not request the handshake.
+        if env::var_os(WAIT_FOR_WATCH).is_some() {
+            File::create_new(self.dir.join("watching"))?;
+        }
         lock.lock()?;
         if !self.dir.exists() {
             return Ok(());
@@ -278,20 +288,46 @@ fn launch(
     // A manually replaced bundle must not be overwritten by a stale process.
     check_version(&tx.target, super::CURRENT)?;
     let lock = tx.publish(stage)?;
-    let watchdog = match restart.env(WATCH, "1").spawn() {
+    let mut watchdog = match restart.env(WATCH, "1").env(WAIT_FOR_WATCH, "1").spawn() {
         Ok(child) => child,
         Err(error) => {
             tx.cleanup()?;
             return Err(error.into());
         }
     };
-    if let Err(error) = tx.swap() {
-        tx.cleanup()?;
-        return Err(error);
-    }
-    if let Err(error) = File::create_new(tx.dir.join("launch")) {
+    // spawn() can return before macOS finishes loading the signed executable.
+    // Renaming its bundle in that window can kill it before main. Never exit
+    // the serving Vault unless a live supervisor has opened the journal.
+    let exchange = (|| -> Result<()> {
+        let start = Instant::now();
+        while !tx.dir.join("watching").try_exists()? {
+            ensure!(
+                watchdog.try_wait()?.is_none(),
+                "watchdog exited before startup"
+            );
+            ensure!(
+                start.elapsed() < Duration::from_secs(15),
+                "watchdog startup timeout"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        ensure!(
+            watchdog.try_wait()?.is_none(),
+            "watchdog stopped before swap"
+        );
+        tx.swap()?;
+        File::create_new(tx.dir.join("launch"))?;
+        ensure!(
+            watchdog.try_wait()?.is_none(),
+            "watchdog stopped during swap"
+        );
+        Ok(())
+    })();
+    if let Err(error) = exchange {
+        let _ = watchdog.kill();
+        let _ = watchdog.wait();
         tx.restore()?;
-        return Err(error.into());
+        return Err(error);
     }
     Ok((lock, watchdog))
 }
@@ -460,6 +496,18 @@ mod tests {
     }
 
     #[test]
+    fn watchdog_exiting_before_handshake_never_replaces_the_running_app() {
+        let root = tempfile::tempdir().unwrap();
+        let (tx, stage) = fixture(root.path());
+        fs::write(tx.target.join("Contents/Info.plist"),format!(
+            "<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>{}</string></dict></plist>",super::super::CURRENT)).unwrap();
+        let error = launch(&tx, stage, Command::new("/usr/bin/false")).unwrap_err();
+        assert!(error.to_string().contains("watchdog exited before startup"));
+        assert_eq!(fs::read(tx.target.join("version")).unwrap(), b"old");
+        assert!(!tx.dir.exists());
+    }
+
+    #[test]
     fn failed_launch_and_timeout_roll_back() {
         for program in ["/no-such-program", "/usr/bin/false", "/bin/sleep"] {
             let root = tempfile::tempdir().unwrap();
@@ -484,7 +532,7 @@ mod tests {
                 .unwrap();
             return;
         }
-        for succeeds in [false, true] {
+        for (succeeds, early_exit) in [(false, false), (false, true), (true, false)] {
             let root = tempfile::tempdir().unwrap();
             let (tx, stage) = fixture(root.path());
             fs::write(
@@ -492,9 +540,13 @@ mod tests {
                 b"#!/bin/sh\ntouch \"$VAULT_TEST_WATCH_ROOT/old-ran\"\n",
             )
             .unwrap();
+            if early_exit {
+                fs::write(stage.path().join(APP).join(BINARY),
+                    b"#!/bin/sh\ntouch \"$VAULT_TEST_WATCH_ROOT/.hearth-fit-vault-pending/ready\"\nsleep 0.3\nexit 1\n").unwrap();
+            }
             if succeeds {
                 fs::write(stage.path().join(APP).join(BINARY),
-                    b"#!/bin/sh\ntouch \"$VAULT_TEST_WATCH_ROOT/.hearth-fit-vault-pending/ready\"\nsleep 1\n").unwrap();
+                    b"#!/bin/sh\ntouch \"$VAULT_TEST_WATCH_ROOT/.hearth-fit-vault-pending/ready\"\nsleep 4\n").unwrap();
             }
             let lock = tx.publish(stage).unwrap();
             let mut watchdog = Command::new(env::current_exe().unwrap())
@@ -503,9 +555,15 @@ mod tests {
                     "update::install::tests::watchdog_waits_for_readiness_or_relaunches_old_bundle",
                 ])
                 .env(ROOT, root.path())
+                .env(WAIT_FOR_WATCH, "1")
                 .stdout(Stdio::null())
                 .spawn()
                 .unwrap();
+            let start = Instant::now();
+            while !tx.dir.join("watching").is_file() {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(10));
+            }
             tx.swap().unwrap();
             File::create_new(tx.dir.join("launch")).unwrap();
             drop(lock);

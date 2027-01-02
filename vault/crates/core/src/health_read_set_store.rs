@@ -1115,7 +1115,11 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
             .filter(|s| !s.is_empty())
             .unwrap_or("unknown");
         let meta_json = serialize_metadata_json(&item.metadata)?;
-        let row_id = format!("act:{ecosystem}:{origin}");
+        // Keep chronological backfills local in the primary-key index. The
+        // separate (ecosystem, origin) constraint still handles corrections
+        // across dates, and the upsert never changes an existing row's ID.
+        let minute = item.start_time.trim().get(..16).unwrap_or_default();
+        let row_id = format!("act2:{ecosystem}:{minute}:{origin}");
 
         tx.prepare_cached("INSERT INTO raw_activity_samples (
                 id, ecosystem, origin_record_id, device_id, device_tier, device_kind,

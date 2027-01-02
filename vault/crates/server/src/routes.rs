@@ -75,7 +75,16 @@ async fn require_owner_auth(
     }
 }
 
-fn device_sync_routes() -> Router<AppState> {
+async fn track_upload(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let _upload = if req.method() == axum::http::Method::POST {
+        Some(state.sync_activity.upload().await)
+    } else {
+        None
+    };
+    next.run(req).await
+}
+
+fn device_sync_routes(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/api/v1/sync/push", post(sync_push))
         .route("/api/v1/sync/pull", get(sync_pull))
@@ -85,12 +94,13 @@ fn device_sync_routes() -> Router<AppState> {
         .merge(canonical_device_routes())
         .merge(account_device_routes())
         .merge(ai_keys_device_routes())
+        .layer(middleware::from_fn_with_state(state.clone(), track_upload))
 }
 
 /// Dedicated in-process router. No HTTP header can opt a LAN request into relay authentication.
 pub fn phone_relay_router(mut state: AppState) -> Router {
     state.phone_relay = true;
-    device_sync_routes().with_state(state)
+    device_sync_routes(&state).with_state(state)
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -128,7 +138,7 @@ pub fn build_router(state: AppState) -> Router {
     //    training sync/conflict routes, canonical feed/triage/health routes, and account
     //    delegated routes enforce mandatory v2 E2EE everywhere on both LAN and relay and reject
     //    dashboard/owner auth)
-    let sync_routes = device_sync_routes();
+    let sync_routes = device_sync_routes(&state);
 
     // 3. Owner admin & unified dashboard router (strictly guarded by require_owner_auth)
     let owner_routes = Router::new()

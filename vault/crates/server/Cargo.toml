@@ -39,6 +39,8 @@ webpki-roots.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+pulsebridge-core = { workspace = true, features = ["analytics-v2"] }
+tokio = { workspace = true, features = ["test-util"] }
 rusqlite = { workspace = true, features = ["hooks"] }
 tempfile.workspace = true
 tower.workspace = true

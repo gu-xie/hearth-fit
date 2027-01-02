@@ -3,14 +3,18 @@
 use anyhow::{ensure, Result};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
+#[cfg(not(feature = "analytics-v2"))]
+mod legacy;
+#[cfg(not(feature = "analytics-v2"))]
+use legacy::summary;
+#[cfg(feature = "analytics-v2")]
 use pulsebridge_core::web_analytics::{Cache, Selector};
 use pulsebridge_server::{account::AccountTunnelDesiredConfig, state::AppState};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration as Wait,
-};
+#[cfg(any(test, feature = "analytics-v2"))]
+use std::sync::{Arc, Mutex};
+use std::time::Duration as Wait;
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{client::IntoClientRequest, Message},
@@ -22,7 +26,18 @@ struct Read {
     id: String,
     offset: i32,
     night: Option<String>,
+    #[cfg(feature = "analytics-v2")]
     analytics: Option<Selector>,
+}
+
+impl Read {
+    fn same_projection(&self, other: &Self) -> bool {
+        #[cfg(feature = "analytics-v2")]
+        if self.analytics != other.analytics {
+            return false;
+        }
+        self.offset == other.offset && self.night == other.night
+    }
 }
 
 pub(crate) fn linked(state: &AppState, cfg: &AccountTunnelDesiredConfig) -> bool {
@@ -34,7 +49,13 @@ const PING: Wait = Wait::from_secs(25);
 const DEADLINE: Wait = Wait::from_secs(75);
 const IO_TIMEOUT: Wait = Wait::from_secs(10);
 
-fn read_report(state: &AppState, cache: &Mutex<Cache>, request: Read) -> Result<Value> {
+#[cfg(not(feature = "analytics-v2"))]
+#[derive(Clone)]
+struct ReportState;
+#[cfg(feature = "analytics-v2")]
+type ReportState = Mutex<Cache>;
+
+fn read_report(state: &AppState, projections: &ReportState, request: Read) -> Result<Value> {
     if state.is_paused() {
         return Ok(Value::Null);
     }
@@ -45,7 +66,21 @@ fn read_report(state: &AppState, cache: &Mutex<Cache>, request: Read) -> Result<
     // Pin the WAL snapshot for the entire projection, including fallback dates.
     // Dropping the deferred transaction releases it even on an early return.
     let _snapshot = db.conn().unchecked_transaction()?;
-    cache
+    #[cfg(not(feature = "analytics-v2"))]
+    {
+        let _ = projections;
+        summary(
+            &db,
+            pulsebridge_core::health_summary::date_from_timestamp_ms(
+                Utc::now().timestamp_millis(),
+                request.offset,
+            ),
+            request.offset,
+            request.night.as_deref(),
+        )
+    }
+    #[cfg(feature = "analytics-v2")]
+    projections
         .lock()
         .map_err(|_| anyhow::anyhow!("projection unavailable"))?
         .read(
@@ -110,6 +145,7 @@ async fn session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                         ensure!(text.len() < 384);
                         let read: Read = serde_json::from_str(&text)?;
                         ensure!(read.id.len() == 36 && (-720..=840).contains(&read.offset));
+                        #[cfg(feature = "analytics-v2")]
                         if let Some(selector) = &read.analytics {
                             ensure!(selector.valid() && read.night.is_none());
                         }
@@ -117,8 +153,7 @@ async fn session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                         // Only share identical projections on this linked socket.
                         // Do not queue unrelated work behind a slow refresh.
                         if let Some(request) = &current {
-                            if request.offset == read.offset && request.night == read.night
-                                && request.analytics == read.analytics && ids.len() < 12
+                            if request.same_projection(&read) && ids.len() < 12
                             {
                                 ids.push(read.id);
                                 continue;
@@ -154,15 +189,20 @@ async fn serve(state: &AppState, cfg: AccountTunnelDesiredConfig) -> Result<()> 
     let mut auth = http::HeaderValue::from_str(&format!("Bearer {}", cfg.link_token.as_str()))?;
     auth.set_sensitive(true);
     request.headers_mut().insert("authorization", auth);
+    #[cfg(feature = "analytics-v2")]
     request
         .headers_mut()
         .insert("X-Analytics-Version", http::HeaderValue::from_static("2"));
-    let (ws, response) = tokio::time::timeout(IO_TIMEOUT, connect_async(request)).await??;
-    let units = response
+    let (ws, _response) = tokio::time::timeout(IO_TIMEOUT, connect_async(request)).await??;
+    #[cfg(feature = "analytics-v2")]
+    let units = _response
         .headers()
         .get("X-Analytics-Units")
         .is_some_and(|v| v == "1");
     let reader = state.clone();
+    #[cfg(not(feature = "analytics-v2"))]
+    let cache = ReportState;
+    #[cfg(feature = "analytics-v2")]
     let cache = Arc::new(Mutex::new(
         Cache::new(cfg.vault_id.clone()).with_display_units(units),
     ));
@@ -219,6 +259,7 @@ mod tests {
     use chrono::{Duration, NaiveDate};
     use pulsebridge_core::db::{Database, MasterKey};
 
+    #[cfg(feature = "analytics-v2")]
     fn summary(db: &Database, today: NaiveDate, offset: i32, night: Option<&str>) -> Result<Value> {
         let now = today
             .and_hms_opt(23, 59, 59)
@@ -226,6 +267,15 @@ mod tests {
             .and_utc()
             .timestamp_millis();
         Cache::new("fixture".into()).read(db, now, offset, None, night)
+    }
+
+    #[cfg(not(feature = "analytics-v2"))]
+    #[test]
+    fn hotfix_rejects_analytics_v2_selectors() {
+        let mut request = json!({"id":"a".repeat(36), "offset":0});
+        assert!(serde_json::from_value::<Read>(request.clone()).is_ok());
+        request["analytics"] = json!({"kind":"overview"});
+        assert!(serde_json::from_value::<Read>(request).is_err());
     }
 
     #[test]
@@ -254,10 +304,14 @@ mod tests {
                 id: String::new(),
                 offset: 0,
                 night: None,
+                #[cfg(feature = "analytics-v2")]
                 analytics: None,
             };
+            #[cfg(feature = "analytics-v2")]
             let report =
                 read_report(&state, &Mutex::new(Cache::new("fixture".into())), read).unwrap();
+            #[cfg(not(feature = "analytics-v2"))]
+            let report = read_report(&state, &ReportState, read).unwrap();
             let reader = state.dashboard_db.lock().unwrap();
             let readonly = reader
                 .conn()
@@ -319,7 +373,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn duplicate_analytics_requests_share_only_matching_projections() {
+    async fn duplicate_requests_share_only_matching_projections() {
         use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
         let (a, b) = tokio::io::duplex(4096);
         let ws = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
@@ -340,8 +394,10 @@ mod tests {
         ));
         assert!(peer.next().await.unwrap().unwrap().is_ping());
         for (id, offset) in [(1, 0), (2, 0), (3, 60)] {
+            let request = json!({"id":format!("{id:036}"), "offset":offset});
+            #[cfg(feature = "analytics-v2")]
             let request =
-                json!({"id":format!("{id:036}"), "offset":offset, "analytics":{"kind":"overview"}});
+                json!({"id":request["id"], "offset":offset, "analytics":{"kind":"overview"}});
             peer.send(Message::Text(request.to_string().into()))
                 .await
                 .unwrap();
@@ -550,7 +606,17 @@ mod tests {
             web["workouts"].as_array().unwrap().len(),
             phone.canonical_workouts.len()
         );
-        assert_eq!(web["workouts"][0]["sources"][0], "Apple Watch");
+        #[cfg(feature = "analytics-v2")]
+        {
+            assert_eq!(web["workouts"][0]["sources"][0], "Apple Watch");
+        }
+        #[cfg(not(feature = "analytics-v2"))]
+        {
+            assert_eq!(
+                web["workouts"][0]["sources"][0],
+                phone.canonical_workouts[0].primary_source_label
+            );
+        }
         assert_eq!(web["workouts"][0]["distance"], 10000.);
         let health = phone.health_summary;
         let daily = &web["days"][89];
@@ -562,11 +628,28 @@ mod tests {
             daily["sleep"],
             health.sleep.last_night.unwrap().asleep_duration_ms / 60000
         );
-        // 60 minutes at 152 bpm (zone 4) gives TRIMP 240, effort 8.
-        assert_eq!(daily["strain"], 96. + 4.210);
+        #[cfg(feature = "analytics-v2")]
+        {
+            // 60 minutes at 152 bpm (zone 4) gives TRIMP 240, effort 8.
+            assert_eq!(daily["strain"], 96. + 4.210);
+        }
+        #[cfg(not(feature = "analytics-v2"))]
+        {
+            assert_eq!(daily["strain"], health.strain.daily_load.unwrap());
+        }
         assert_eq!(daily["resting"], health.resting_hr.latest_bpm.unwrap());
         assert_eq!(daily["steps"], health.daily_activity.steps.unwrap());
-        assert_eq!(web["sources"]["steps"], json!(["Health"]));
+        #[cfg(feature = "analytics-v2")]
+        {
+            assert_eq!(web["sources"]["steps"], json!(["Health"]));
+        }
+        #[cfg(not(feature = "analytics-v2"))]
+        {
+            assert_eq!(
+                web["sources"]["steps"],
+                json!(health.daily_activity.sources)
+            );
+        }
         assert_eq!(daily["hrv"].as_array().unwrap().len(), 2);
         let hrv = daily["hrv"]
             .as_array()
@@ -580,8 +663,15 @@ mod tests {
         assert_eq!(tomorrow["sources"]["resting"], web["sources"]["resting"]);
         let selected = health.hrv.selected.unwrap();
         assert_eq!(hrv["value"], selected.value_ms);
-        assert_eq!(hrv["source"], "Wearable");
-        assert!(!web.to_string().contains("(watch)"));
+        #[cfg(feature = "analytics-v2")]
+        {
+            assert_eq!(hrv["source"], "Wearable");
+            assert!(!web.to_string().contains("(watch)"));
+        }
+        #[cfg(not(feature = "analytics-v2"))]
+        {
+            assert_eq!(hrv["source"], selected.source_label);
+        }
         for field in [
             "private-key",
             "private-title",
