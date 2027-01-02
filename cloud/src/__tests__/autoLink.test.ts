@@ -1,9 +1,9 @@
 import { buildSync } from "esbuild";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createApp } from "../app";
 import { sha256Hex } from "../crypto";
 import { D1AccountStore } from "../store";
-import { createTestD1, linkPrimaryVault, makeEnv, makeOAuthClient, makeSealedEnrollment,
+import { createTestD1, linkPrimaryVault, migrateTestD1, makeEnv, makeOAuthClient, makeSealedEnrollment,
   OWNER_IDENTITY, signInMobile, signInWeb, TEST_DEVICE_PUBKEY_A } from "./testHelpers";
 
 const origin = "https://app.hearthfit.app";
@@ -14,21 +14,21 @@ const script = buildSync({ entryPoints:["src/index.ts"], bundle:true, write:fals
 describe("automatic enrollment, device relay and hub", () => {
   let fixture: Awaited<ReturnType<typeof createTestD1>>;
   const app = createApp({ oauthClient:makeOAuthClient(OWNER_IDENTITY) });
-  beforeEach(async () => { fixture = await createTestD1(script); });
-  afterEach(async () => fixture.dispose());
 
-  async function setup() {
+  async function setup(through?: number, platform: "ios" | "android" = "ios") {
+    fixture = await createTestD1(script,{},through);
+    onTestFinished(fixture.dispose);
     const env = makeEnv(fixture.db);
     const first = await signInWeb(app, env);
     const before = await app.request(api + "vaults/hub", {headers:{ cookie:first.sessionCookieHeader! }}, env);
     expect(await before.json()).toEqual({vault:null,devices:[]});
     const vault = await linkPrimaryVault(app,env,first.sessionCookieValue!);
     const mac = { authorization:"Bearer " + vault.vaultToken };
-    const phone = await signInMobile(app,env,{platform:"ios", deviceId:"fixture"});
+    const phone = await signInMobile(app,env,{platform, deviceId:"fixture"});
     const headers = { authorization:"Bearer " + phone.sessionToken };
     const request = (id = "fixture") => app.request(api + "devices/approval-requests", {
       method:"POST", headers, body:JSON.stringify({vault_id:vault.vaultId, device_id:id,
-        ecosystem:"ios", display_name:"Phone", device_pubkey_x25519:TEST_DEVICE_PUBKEY_A}),
+        ecosystem:platform, display_name:"Phone", device_pubkey_x25519:TEST_DEVICE_PUBKEY_A}),
     },env);
     expect((await request("wrong")).status).toBe(403);
     const created = await request();
@@ -197,8 +197,8 @@ describe("automatic enrollment, device relay and hub", () => {
       .bind(route.enrollmentId).first("last_seen_at")).toBe(later);
   });
 
-  async function importFixture() {
-    const {approve,credential,mac} = await setup();
+  async function importFixture(through?: number, platform: "ios" | "android" = "ios") {
+    const {approve,credential,mac} = await setup(through,platform);
     expect((await approve()).status).toBe(200);
     const {mf,db} = fixture;
     const auth = {authorization:"Bearer " + credential};
@@ -224,7 +224,7 @@ describe("automatic enrollment, device relay and hub", () => {
       return ws;
     };
     const row = () => db.prepare("SELECT completed,total,finished,state,updated_at,end_reason,error_code FROM transfer_progress").first();
-    return {connect,report,heartbeat,row,mac,auth};
+    return {connect,report,heartbeat,row,mac,auth,roster};
   }
 
   const counts = {completed:31,total:34,finished:false};
@@ -243,16 +243,54 @@ describe("automatic enrollment, device relay and hub", () => {
     return {apply,eligible};
   }
 
-  it("releases an unmodified 0.2.4 vault on a stale checkpoint, but protects a real legacy upload", async () => {
-    const {report,heartbeat,row,mac,auth} = await importFixture();
-    const {mf} = fixture;
+  async function legacyFixture() {
+    const phone = await importFixture(6,"android");
+    const {db} = fixture;
+    await db.prepare(`INSERT INTO transfer_progress(enrollment_id,completed,total,finished,eta_seconds)
+      SELECT id,31,34,0,180 FROM account_devices`).run();
+    await migrateTestD1(db,6,7);
+    expect(await phone.row()).toMatchObject({state:"checkpoint",updated_at:null,end_reason:null});
+    await migrateTestD1(db,7);
+    expect(await db.prepare("SELECT run_id,eta_seconds FROM transfer_progress").first())
+      .toEqual({run_id:null,eta_seconds:180});
+    return phone;
+  }
+
+  it("reconciles a pre-0007 checkpoint once and releases an unmodified 0.2.4 vault", async () => {
+    const {heartbeat,row,mac,roster} = await legacyFixture();
     const {apply,eligible} = build6();
-    expect((await report(counts)).status).toBe(204);
+    const env = makeEnv(fixture.db);
+    const cookie = (await signInWeb(app,env)).sessionCookieHeader!;
+    const hub = async () => (await fixture.mf.dispatchFetch(api+"vaults/hub",{headers:{cookie}})).json();
+    expect(await hub()).toMatchObject({devices:[{history:{...counts,paused:true}}]});
+    const before = await row();
+    // During a rollout a previous relay may not implement /phone/activity.
+    env.WEB_RELAY = {
+      idFromName: () => ({}),
+      get: () => ({fetch: async () => new Response(null,{status:503})}),
+    } as unknown as DurableObjectNamespace;
+    const unavailable = await app.request(api+"vaults/self/heartbeat",{
+      method:"POST",headers:mac,body:JSON.stringify({relay_devices:roster}),
+    },env);
+    expect(unavailable.status).toBe(503);
+    expect(await row()).toEqual(before);
+    expect(eligible()).toBe(false);
     apply(await heartbeat());
     expect(eligible()).toBe(true);
     expect([eligible(1),eligible(0,59),eligible(0,60,true),eligible(0,60,false,true)]).toEqual(Array(4).fill(false));
-    expect(await row()).toMatchObject({state:"checkpoint",completed:31,total:34,finished:0});
+    const lost = await row();
+    expect(lost).toMatchObject({state:"abandoned",completed:31,total:34,finished:0,
+      updated_at:expect.any(String),end_reason:"lost_owner",error_code:null});
+    expect(await fixture.db.prepare("SELECT eta_seconds FROM transfer_progress").first("eta_seconds")).toBeNull();
+    expect(await hub()).toMatchObject({devices:[{history:{...counts,paused:true,endReason:"lost_owner"}}]});
+    apply(await heartbeat());
+    expect(await row()).toEqual(lost);
+  });
 
+  it("protects a migrated checkpoint while its phone is uploading and accepts resumed progress", async () => {
+    const {report,heartbeat,row,mac,auth} = await legacyFixture();
+    const {mf} = fixture;
+    const {apply,eligible} = build6();
     const socket = (await mf.dispatchFetch(api+"vaults/self/phone",{headers:{...mac,Upgrade:"websocket"}})).webSocket!;
     socket.accept();
     try {
@@ -266,15 +304,102 @@ describe("automatic enrollment, device relay and hub", () => {
       });
       const request_id = await sent;
       const live = await heartbeat();
-      expect(live.progress).toEqual(counts);
+      expect(live.progress).toMatchObject(counts);
       apply(live);
       expect(eligible()).toBe(false);
+      expect(await row()).toMatchObject({state:"checkpoint",end_reason:null,completed:31});
+      const resumed = {...counts,completed:32};
+      expect((await report(resumed)).status).toBe(204);
+      expect((await heartbeat()).progress).toEqual(resumed);
+      expect(await row()).toMatchObject({state:"checkpoint",end_reason:null,completed:32});
       socket.send(JSON.stringify({type:"http_response",request_id,status:503}));
       expect((await upload).status).toBe(503);
       apply(await heartbeat());
       expect(eligible()).toBe(true);
-      expect(await row()).toMatchObject({finished:0,completed:31});
+      expect(await row()).toMatchObject({finished:0,completed:32,end_reason:"lost_owner"});
     } finally { socket.close(); }
+  });
+
+  it.each(["POST","socket"])("archives lost_owner when the migrated phone returns via %s", async transport => {
+    const {report,heartbeat,row,connect} = await legacyFixture();
+    await heartbeat();
+    const lost = await row();
+    const resumed = {...counts,completed:32};
+    const socket = transport === "socket" ? await connect() : undefined;
+    const send = async (p:typeof counts) => {
+      if (socket) socket.send(JSON.stringify(p));
+      else expect((await report(p)).status).toBe(204);
+    };
+    await send(resumed);
+    await vi.waitFor(async () => expect(await row()).toMatchObject({
+      completed:32,finished:0,state:socket ? "active" : "checkpoint",end_reason:null,
+    }));
+    if (socket) expect((await heartbeat()).progress).toEqual(resumed);
+    await send(done);
+    await vi.waitFor(async () => expect(await row()).toMatchObject({completed:34,finished:1,end_reason:"finished"}));
+    expect((await heartbeat()).progress).toBeUndefined();
+    const archive = await fixture.db.prepare("SELECT reason,ended_at FROM transfer_endings").all();
+    expect(archive.results).toEqual([{reason:"lost_owner",ended_at:lost!.updated_at}]);
+  });
+
+  it("fences a delayed heartbeat against identical legacy reports, completion and a new stream", async () => {
+    const {report,row,roster} = await legacyFixture();
+    const {db} = fixture;
+    const store = new D1AccountStore(db);
+    const route = roster[0].bearer_hash;
+    const {id:enrollment,vault_id} = (await db.prepare("SELECT id,vault_id FROM account_devices")
+      .first<{id:string;vault_id:string}>())!;
+    const {token_hash:vault} = (await db.prepare("SELECT token_hash FROM vaults").first<{token_hash:string}>())!;
+    const race = (write:()=>Promise<unknown>) => store.transfers.snapshot(vault_id,async () => {
+      await write();
+      return [];
+    },["fixture"]);
+    await report(counts);
+    // Interleave the deployed 0007 writer (no revision column in its
+    // UPDATE) and the new writer while the relay read is outstanding.
+    let seed = 267;
+    for (let i=0; i<16; i++) {
+      seed = (Math.imul(seed,1664525) + 1013904223) >>> 0;
+      if (seed >>> 31) await race(() => report(counts));
+      else await race(() => db.prepare("UPDATE transfer_progress SET completed=31,run_id=NULL").run());
+      expect(await row()).toMatchObject({state:"checkpoint",end_reason:null,completed:31,finished:0});
+    }
+    const owner = {enrollment,route,vault};
+    const state = await store.transfers.snapshot(vault_id,async () => {
+      await store.transfers.report(owner,counts,"new",true);
+      return [{enrollment,route,run:"new"}];
+    },["fixture"]);
+    expect(state.progress).toMatchObject({finished:false});
+    expect(await row()).toMatchObject({state:"active",end_reason:null});
+    expect(await db.prepare("SELECT reason FROM transfer_endings").first()).toEqual({reason:"superseded"});
+    await race(() => store.transfers.report(owner,done,"new",false));
+    expect(await row()).toMatchObject({state:"completed",end_reason:"finished"});
+  });
+
+  it("preserves a pre-0007 completion when a new pass takes over", async () => {
+    const {heartbeat,row,connect} = await importFixture(6,"android");
+    const {db} = fixture;
+    await db.prepare(`INSERT INTO transfer_progress(enrollment_id,completed,total,finished)
+      SELECT id,34,34,1 FROM account_devices`).run();
+    await migrateTestD1(db,6);
+    expect((await heartbeat()).progress).toBeUndefined();
+    expect(await row()).toMatchObject({state:"completed",end_reason:"finished",finished:1});
+    const socket = await connect();
+    socket.send(JSON.stringify(counts));
+    await vi.waitFor(async () => expect((await heartbeat()).progress).toEqual(counts));
+    expect(await db.prepare("SELECT reason FROM transfer_endings").first()).toEqual({reason:"finished"});
+    socket.close();
+  });
+
+  it.each([7,8])("closes checkpoints revoked at schema %i without waiting for a heartbeat", async version => {
+    const {row} = await importFixture(6,"android");
+    const {db} = fixture;
+    await db.prepare(`INSERT INTO transfer_progress(enrollment_id,completed,total,finished)
+      SELECT id,31,34,0 FROM account_devices`).run();
+    await migrateTestD1(db,6,version);
+    await db.prepare("UPDATE account_devices SET revoked_at=?").bind(new Date().toISOString()).run();
+    if (version === 7) await migrateTestD1(db,7);
+    expect(await row()).toMatchObject({state:"superseded",end_reason:"superseded",completed:31,finished:0});
   });
 
   it("scopes live progress to the owner and prevents stale completion, close and legacy writes", async () => {

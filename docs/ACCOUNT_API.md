@@ -452,7 +452,22 @@ Neither close-frame text nor exception messages are retained.
 The vault heartbeat checks the current link, device roster, enrollment,
 relay credential and live run. An in-flight encrypted history upload also
 holds the gate for older phones. A legacy POST alone is a checkpoint.
-A full heartbeat can retire a lost run by its exact identity. A failed
-activity query fails the heartbeat, preserving the previous gate on 0.2.4.
+A full heartbeat reconciles every unfinished aggregate without an end reason,
+including checkpoints from before migration 0007. A matching pending upload
+protects a checkpoint without a run ID. With no owner, the Worker records
+`lost_owner`, keeps the counters and clears the ETA. Removal, credential
+replacement or revocation records `superseded`. Neither implies completion.
+
+Migration 0008 adds a report revision. Reconciliation matches the enrollment,
+nullable run ID and observed revision so even a repeated counter invalidates
+a stale decision. A returning phone can resume by POST or start a stream.
+D1 archives the prior outcome on replacement, assigning an archive key to
+legacy outcomes only. For historical completions with no recorded timestamp,
+the archive time is the observation time. Imported data stays on the vault.
+
+Only a full roster and conclusive ownership evidence authorize heartbeat
+reconciliation. A failed activity query (including a previous relay version
+that lacks the endpoint during rollout) fails the heartbeat, preserving the
+previous gate on 0.2.4.
 A successful idle reply omits `progress` so 0.2.4 clears it. The vault
 independently enforces its upload, quiet-period, indexing and writer checks.

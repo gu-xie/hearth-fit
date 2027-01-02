@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Miniflare } from "miniflare";
 import { createApp } from "../app";
@@ -9,14 +9,17 @@ import {
 } from "../routes/auth";
 import type { Env, GoogleOAuthClient, VerifiedGoogleIdentity } from "../types";
 
-const MIGRATION_SQL = readFileSync(
-  resolve(process.cwd(), "migrations/0001_account_control_plane.sql"),
-  "utf8",
-) + "\n" + readFileSync(resolve(process.cwd(), "migrations/0002_oauth_states.sql"), "utf8") + "\n" + readFileSync(resolve(process.cwd(), "migrations/0003_phone_relay.sql"), "utf8") + "\n" +
-  readFileSync(resolve(process.cwd(), "migrations/0004_transfer_progress.sql"), "utf8") + "\n" +
-  readFileSync(resolve(process.cwd(), "migrations/0005_device_last_seen.sql"), "utf8") + "\n" +
-  readFileSync(resolve(process.cwd(), "migrations/0006_transfer_estimates.sql"), "utf8") + "\n" +
-  readFileSync(resolve(process.cwd(), "migrations/0007_transfer_ownership.sql"), "utf8");
+const migrations = resolve(process.cwd(), "migrations");
+const scripts = readdirSync(migrations).filter(name => /^\d{4}_.*\.sql$/.test(name)).sort()
+  .map(name => ({version:Number(name.slice(0,4)), sql:readFileSync(resolve(migrations,name),"utf8")}));
+
+export async function migrateTestD1(db: D1Database, after: number, through = Infinity) {
+  const statements = scripts.filter(m => m.version > after && m.version <= through)
+    .flatMap(m => m.sql.split(/;\s*(?:\r?\n|$)/))
+    .map(s => s.trim())
+    .filter(s => s.length > 0 && !s.split("\n").every(l => l.trim() === "" || l.trim().startsWith("--")));
+  await db.batch(statements.map(stmt => db.prepare(stmt)));
+}
 
 export const OWNER_EMAIL = "owner@example.com";
 export const INTRUDER_EMAIL = "intruder@example.com";
@@ -39,7 +42,7 @@ export function makeSealedEnrollment(vaultPubkey = TEST_VAULT_PUBKEY_A) {
   };
 }
 
-export async function createTestD1(workerScript?: string, bindings: Record<string, string> = {}): Promise<{
+export async function createTestD1(workerScript?: string, bindings: Record<string, string> = {}, through = Infinity): Promise<{
   mf: Miniflare;
   db: D1Database;
   dispose: () => Promise<void>;
@@ -56,13 +59,8 @@ export async function createTestD1(workerScript?: string, bindings: Record<strin
   });
   const db = (await mf.getD1Database("DB")) as unknown as D1Database;
 
-  // Keep SQLite statements in migration order, but cross the Miniflare
-  // boundary just once per fresh database.
-  const statements = MIGRATION_SQL.split(/;\s*(?:\r?\n|$)/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0 && !s.split("\n").every((l) => l.trim() === "" || l.trim().startsWith("--")));
   try {
-    await db.batch(statements.map(stmt => db.prepare(stmt)));
+    await migrateTestD1(db, 0, through);
   } catch (error) {
     await mf.dispose();
     throw error;
