@@ -7,7 +7,7 @@ repository.workspace = true
 description = "PulseBridge native macOS Menu Bar Privacy Vault (SQLCipher + Keychain + in-process Axum + outbound VaultRelayDO tunnel)"
 
 [features]
-default = []
+default = ["analytics-v2"]
 analytics-v2 = ["pulsebridge-core/analytics-v2"]
 keychain = ["dep:keyring"]
 gui = ["dep:tao", "dep:tray-icon", "dep:image", "dep:wry"]
