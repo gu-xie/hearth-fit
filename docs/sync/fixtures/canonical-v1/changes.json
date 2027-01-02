@@ -1,0 +1,152 @@
+[
+  {
+    "cursor": "checkpoint10",
+    "response": {
+      "version": 1,
+      "revision": 12,
+      "reporting_time_zone": "America/Chicago",
+      "records": [
+        {
+          "kind": "day",
+          "id": "2026-11-01",
+          "revision": 11,
+          "data": {
+            "date": "2026-11-01",
+            "steps": 8200,
+            "distance_mm": null,
+            "active_energy_mkcal": null,
+            "sleep": {
+              "start_ms": 1793505600000,
+              "end_ms": 1793534400000,
+              "asleep_ms": 28800000,
+              "ecosystem": "health_connect",
+              "stages": [
+                {
+                  "start_ms": 1793505600000,
+                  "end_ms": 1793534400000,
+                  "stage": "core"
+                }
+              ]
+            },
+            "hrv_milli_ms": 45200,
+            "hrv_method": "rmssd",
+            "rhr_milli_bpm": 61000,
+            "readiness": null,
+            "strain_milli": 50200,
+            "workout_efforts": [
+              {
+                "id": "w1",
+                "effort": 7
+              }
+            ],
+            "source_counts": {
+              "apple_health": 1,
+              "health_connect": 1,
+              "hearth_fit": 1
+            }
+          },
+          "replaced_by": null
+        },
+        {
+          "kind": "workout",
+          "id": "w1",
+          "revision": 11,
+          "data": {
+            "date": "2026-11-01",
+            "start_ms": 1793548800000,
+            "end_ms": 1793550600000,
+            "active_ms": 1800000,
+            "title": "Pull / café",
+            "subtype": "traditional_strength",
+            "sources": [
+              {
+                "ecosystem": "hearth_fit",
+                "origin_record_id": "h",
+                "device_id": "d-h",
+                "revision": 1
+              },
+              {
+                "ecosystem": "health_connect",
+                "origin_record_id": "b",
+                "device_id": "d-b",
+                "revision": 1
+              },
+              {
+                "ecosystem": "apple_health",
+                "origin_record_id": "a",
+                "device_id": "d-a",
+                "revision": 1
+              }
+            ],
+            "sets": [
+              {
+                "id": "s",
+                "exercise": "Row",
+                "reps": 8,
+                "weight_g": 30000
+              }
+            ],
+            "review_ids": [
+              "r"
+            ],
+            "effort": 7,
+            "effort_method": "review",
+            "distance_mm": null,
+            "active_energy_mkcal": null,
+            "hr": {
+              "sample_count": 2,
+              "mean_bpm": 120,
+              "peak_bpm": 130,
+              "ecosystems": [
+                "health_connect"
+              ]
+            }
+          },
+          "replaced_by": null
+        }
+      ],
+      "next_cursor": "changes1",
+      "changes_cursor": null
+    }
+  },
+  {
+    "cursor": "changes1",
+    "response": {
+      "version": 1,
+      "revision": 12,
+      "reporting_time_zone": "America/Chicago",
+      "records": [
+        {
+          "kind": "workout",
+          "id": "w2",
+          "revision": 11,
+          "data": null,
+          "replaced_by": "w1"
+        },
+        {
+          "kind": "day",
+          "id": "2026-10-01",
+          "revision": 12,
+          "data": null,
+          "replaced_by": null
+        },
+        {
+          "kind": "today",
+          "id": "today",
+          "revision": 12,
+          "data": {
+            "date": "2026-11-02",
+            "steps": null,
+            "strain_milli": null,
+            "sleep": null,
+            "readiness": null,
+            "message": "No sleep recorded last night"
+          },
+          "replaced_by": null
+        }
+      ],
+      "next_cursor": null,
+      "changes_cursor": "checkpoint12"
+    }
+  }
+]

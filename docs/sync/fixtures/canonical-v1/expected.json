@@ -1,0 +1,457 @@
+{
+  "snapshot": {
+    "version": 1,
+    "reporting_time_zone": "America/Chicago",
+    "records": [
+      {
+        "kind": "day",
+        "id": "2026-10-01",
+        "data": {
+          "active_energy_mkcal": null,
+          "date": "2026-10-01",
+          "distance_mm": null,
+          "hrv_method": null,
+          "hrv_milli_ms": null,
+          "readiness": null,
+          "rhr_milli_bpm": null,
+          "sleep": null,
+          "source_counts": {},
+          "steps": 1200,
+          "strain_milli": 1200,
+          "workout_efforts": []
+        }
+      },
+      {
+        "kind": "day",
+        "id": "2026-11-01",
+        "data": {
+          "active_energy_mkcal": null,
+          "date": "2026-11-01",
+          "distance_mm": null,
+          "hrv_method": "rmssd",
+          "hrv_milli_ms": 45200,
+          "readiness": null,
+          "rhr_milli_bpm": 61000,
+          "sleep": {
+            "asleep_ms": 28800000,
+            "ecosystem": "health_connect",
+            "end_ms": 1793534400000,
+            "stages": [
+              {
+                "end_ms": 1793534400000,
+                "stage": "core",
+                "start_ms": 1793505600000
+              }
+            ],
+            "start_ms": 1793505600000
+          },
+          "source_counts": {
+            "apple_health": 1,
+            "health_connect": 1,
+            "hearth_fit": 1
+          },
+          "steps": 8200,
+          "strain_milli": 74200,
+          "workout_efforts": [
+            {
+              "effort": 7,
+              "id": "w1"
+            },
+            {
+              "effort": 4,
+              "id": "w2"
+            }
+          ]
+        }
+      },
+      {
+        "kind": "sources",
+        "id": "all",
+        "data": {
+          "source_counts": {
+            "apple_health": 1,
+            "health_connect": 1,
+            "hearth_fit": 1
+          }
+        }
+      },
+      {
+        "kind": "today",
+        "id": "today",
+        "data": {
+          "date": "2026-11-01",
+          "message": null,
+          "readiness": null,
+          "sleep": {
+            "asleep_ms": 28800000,
+            "ecosystem": "health_connect",
+            "end_ms": 1793534400000,
+            "stages": [
+              {
+                "end_ms": 1793534400000,
+                "stage": "core",
+                "start_ms": 1793505600000
+              }
+            ],
+            "start_ms": 1793505600000
+          },
+          "steps": 8200,
+          "strain_milli": 74200
+        }
+      },
+      {
+        "kind": "workout",
+        "id": "w1",
+        "data": {
+          "active_energy_mkcal": null,
+          "active_ms": 1800000,
+          "date": "2026-11-01",
+          "distance_mm": null,
+          "effort": 7,
+          "effort_method": "review",
+          "end_ms": 1793550600000,
+          "hr": {
+            "ecosystems": [],
+            "mean_bpm": null,
+            "peak_bpm": null,
+            "sample_count": 0
+          },
+          "review_ids": [
+            "r"
+          ],
+          "sets": [
+            {
+              "exercise": "Row",
+              "id": "s",
+              "reps": 8,
+              "weight_g": 30000
+            }
+          ],
+          "sources": [
+            {
+              "device_id": "d-a",
+              "ecosystem": "apple_health",
+              "origin_record_id": "a",
+              "revision": 1
+            },
+            {
+              "device_id": "d-h",
+              "ecosystem": "hearth_fit",
+              "origin_record_id": "h",
+              "revision": 1
+            }
+          ],
+          "start_ms": 1793548800000,
+          "subtype": "traditional_strength",
+          "title": "Pull / café"
+        }
+      },
+      {
+        "kind": "workout",
+        "id": "w2",
+        "data": {
+          "active_energy_mkcal": null,
+          "active_ms": 1800000,
+          "date": "2026-11-01",
+          "distance_mm": null,
+          "effort": 4,
+          "effort_method": "auto_hr",
+          "end_ms": 1793550600000,
+          "hr": {
+            "ecosystems": [
+              "health_connect"
+            ],
+            "mean_bpm": 120,
+            "peak_bpm": 130,
+            "sample_count": 2
+          },
+          "review_ids": [],
+          "sets": [],
+          "sources": [
+            {
+              "device_id": "d-b",
+              "ecosystem": "health_connect",
+              "origin_record_id": "b",
+              "revision": 1
+            }
+          ],
+          "start_ms": 1793548800000,
+          "subtype": "traditional_strength",
+          "title": "Strength"
+        }
+      }
+    ],
+    "screens": {
+      "snapshot": {
+        "indexes": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "sha256": "0110e5106e6fd7ae3ede62c24253c035e2dda24df3438608708f66a58c704162"
+      },
+      "today": {
+        "indexes": [
+          2,
+          3
+        ],
+        "sha256": "2a365a8d72bf2f956bf2a4f07d49a797e5e3037b30cd42b34890044a793df013"
+      },
+      "week": {
+        "indexes": [
+          1,
+          4,
+          5
+        ],
+        "sha256": "b3920b030fbf7be3f8305648208744f6120db9f72c5713402595b70f7a099297"
+      },
+      "journal_30d": {
+        "indexes": [
+          4,
+          5
+        ],
+        "sha256": "5fb22c5f60c87d45ca4e0a6d9fe66e1b590507ff33e4a9a3f29b2008ff00215f",
+        "totals": {
+          "workouts": 2,
+          "active_days": 1,
+          "active_ms": 3600000
+        }
+      },
+      "journal_12m": {
+        "indexes": [
+          4,
+          5
+        ],
+        "sha256": "5fb22c5f60c87d45ca4e0a6d9fe66e1b590507ff33e4a9a3f29b2008ff00215f",
+        "totals": {
+          "workouts": 2,
+          "active_days": 1,
+          "active_ms": 3600000
+        }
+      },
+      "journal_all": {
+        "indexes": [
+          4,
+          5
+        ],
+        "sha256": "5fb22c5f60c87d45ca4e0a6d9fe66e1b590507ff33e4a9a3f29b2008ff00215f",
+        "totals": {
+          "workouts": 2,
+          "active_days": 1,
+          "active_ms": 3600000
+        }
+      },
+      "health": {
+        "indexes": [
+          0,
+          1,
+          2
+        ],
+        "sha256": "f26635dfaf6ee86f7c2dd9ad30c9028967ce07abd8c0d5272b53ee8691a0613b"
+      },
+      "muscles": {
+        "indexes": [
+          4
+        ],
+        "sha256": "0746819c5fd409e7b82fe7814b875366cc987ba25686ee2dc057f1dad2db3ff6"
+      }
+    }
+  },
+  "changes": {
+    "version": 1,
+    "reporting_time_zone": "America/Chicago",
+    "records": [
+      {
+        "kind": "day",
+        "id": "2026-11-01",
+        "data": {
+          "active_energy_mkcal": null,
+          "date": "2026-11-01",
+          "distance_mm": null,
+          "hrv_method": "rmssd",
+          "hrv_milli_ms": 45200,
+          "readiness": null,
+          "rhr_milli_bpm": 61000,
+          "sleep": {
+            "asleep_ms": 28800000,
+            "ecosystem": "health_connect",
+            "end_ms": 1793534400000,
+            "stages": [
+              {
+                "end_ms": 1793534400000,
+                "stage": "core",
+                "start_ms": 1793505600000
+              }
+            ],
+            "start_ms": 1793505600000
+          },
+          "source_counts": {
+            "apple_health": 1,
+            "health_connect": 1,
+            "hearth_fit": 1
+          },
+          "steps": 8200,
+          "strain_milli": 50200,
+          "workout_efforts": [
+            {
+              "effort": 7,
+              "id": "w1"
+            }
+          ]
+        }
+      },
+      {
+        "kind": "sources",
+        "id": "all",
+        "data": {
+          "source_counts": {
+            "apple_health": 1,
+            "health_connect": 1,
+            "hearth_fit": 1
+          }
+        }
+      },
+      {
+        "kind": "today",
+        "id": "today",
+        "data": {
+          "date": "2026-11-02",
+          "message": "No sleep recorded last night",
+          "readiness": null,
+          "sleep": null,
+          "steps": null,
+          "strain_milli": null
+        }
+      },
+      {
+        "kind": "workout",
+        "id": "w1",
+        "data": {
+          "active_energy_mkcal": null,
+          "active_ms": 1800000,
+          "date": "2026-11-01",
+          "distance_mm": null,
+          "effort": 7,
+          "effort_method": "review",
+          "end_ms": 1793550600000,
+          "hr": {
+            "ecosystems": [
+              "health_connect"
+            ],
+            "mean_bpm": 120,
+            "peak_bpm": 130,
+            "sample_count": 2
+          },
+          "review_ids": [
+            "r"
+          ],
+          "sets": [
+            {
+              "exercise": "Row",
+              "id": "s",
+              "reps": 8,
+              "weight_g": 30000
+            }
+          ],
+          "sources": [
+            {
+              "device_id": "d-a",
+              "ecosystem": "apple_health",
+              "origin_record_id": "a",
+              "revision": 1
+            },
+            {
+              "device_id": "d-b",
+              "ecosystem": "health_connect",
+              "origin_record_id": "b",
+              "revision": 1
+            },
+            {
+              "device_id": "d-h",
+              "ecosystem": "hearth_fit",
+              "origin_record_id": "h",
+              "revision": 1
+            }
+          ],
+          "start_ms": 1793548800000,
+          "subtype": "traditional_strength",
+          "title": "Pull / café"
+        }
+      }
+    ],
+    "screens": {
+      "snapshot": {
+        "indexes": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "sha256": "0c538cb3322547cb49a93385723f47a176789f21d8f84b81ebdb9b2cfc762879"
+      },
+      "today": {
+        "indexes": [
+          1,
+          2
+        ],
+        "sha256": "066449e29f70e2d63b629d2c841886c77db4709681f446a608606c0c3d6254bf"
+      },
+      "week": {
+        "indexes": [
+          0,
+          3
+        ],
+        "sha256": "b25e8406ebeda1706b0c654ca382c6f94aa6efcfda75f21e23fe6b417f317e6e"
+      },
+      "journal_30d": {
+        "indexes": [
+          3
+        ],
+        "sha256": "6bdc36935b05d16eb92b9003c5ec8dab6a00f8af8ef4650355657fd728719e40",
+        "totals": {
+          "workouts": 1,
+          "active_days": 1,
+          "active_ms": 1800000
+        }
+      },
+      "journal_12m": {
+        "indexes": [
+          3
+        ],
+        "sha256": "6bdc36935b05d16eb92b9003c5ec8dab6a00f8af8ef4650355657fd728719e40",
+        "totals": {
+          "workouts": 1,
+          "active_days": 1,
+          "active_ms": 1800000
+        }
+      },
+      "journal_all": {
+        "indexes": [
+          3
+        ],
+        "sha256": "6bdc36935b05d16eb92b9003c5ec8dab6a00f8af8ef4650355657fd728719e40",
+        "totals": {
+          "workouts": 1,
+          "active_days": 1,
+          "active_ms": 1800000
+        }
+      },
+      "health": {
+        "indexes": [
+          0,
+          1
+        ],
+        "sha256": "654bac08d35e4f508ca25604a4bc69844cb16bba85abc2036b4a364ac3e305cd"
+      },
+      "muscles": {
+        "indexes": [
+          3
+        ],
+        "sha256": "6bdc36935b05d16eb92b9003c5ec8dab6a00f8af8ef4650355657fd728719e40"
+      }
+    }
+  }
+}
