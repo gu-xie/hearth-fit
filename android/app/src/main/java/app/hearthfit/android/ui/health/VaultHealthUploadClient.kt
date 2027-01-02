@@ -4,7 +4,6 @@ import android.util.Log
 import app.hearthfit.android.BuildConfig
 import app.hearthfit.android.platform.HEALTH_CONNECT_ECOSYSTEM
 import app.hearthfit.android.platform.HealthConnectVaultSyncBatch
-import app.hearthfit.android.platform.HistoryProgress
 import app.hearthfit.android.platform.InvalidHealthRecords
 import app.hearthfit.android.platform.RawActivitySampleDto
 import app.hearthfit.android.platform.RawBodySampleDto
@@ -872,15 +871,16 @@ internal class VaultHealthUploadClient(
         return parseVaultTrendsPayload(json, from, through)
     }
 
-    internal fun reportHistory(progress: HistoryProgress) {
-        if (syncBase.encodedPath.trimEnd('/') != "/phone") return
+    internal fun openHistoryStream(): okhttp3.WebSocket? {
+        if (!syncBase.isHttps || syncBase.port != 443 || syncBase.encodedPath.trimEnd('/') != "/phone" ||
+            syncBase.host !in setOf("app.hearthfit.app", "staging-app.hearthfit.app")) return null
         val request = Request.Builder().url(endpoint("/history-progress"))
-            .header("Authorization", authorization())
-            .post(vaultHealthUploadJson.encodeToString(progress).toRequestBody("application/json".toMediaType()))
-            .build()
-        http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("Progress unavailable (${response.code})")
-        }
+            .header("Authorization", authorization()).build()
+        return http.newWebSocket(request, object : okhttp3.WebSocketListener() {
+            override fun onClosing(webSocket: okhttp3.WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+            }
+        })
     }
 
     /**

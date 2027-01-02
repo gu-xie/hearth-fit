@@ -103,10 +103,12 @@ internal fun syncStatus(
     val failed = history.failedTypes + history.readErrors + (if (history.paused) history.queuedTypes else emptySet())
     val totals = history.receipts.values.fold(IngestCounts()) { sum, row -> sum + row }
     val invalid = maxOf(history.localInvalid.toLong(), totals.invalid, history.pendingInvalid.toLong())
-    val accounting = if (history.receipts.isEmpty() && history.outsideGrant == 0) null else
+    val counts = if (history.receipts.isEmpty() && history.outsideGrant == 0) null else
         "Accepted ${totals.accepted} · Stale ${totals.stale} · Blocked by deletion ${totals.tombstoned}" +
             " · Other workouts ignored ${totals.ignoredWorkouts} · Outside permission ${totals.outsideGrant}" +
             " · Local only ${history.outsideGrant}"
+    val accounting = listOfNotNull(history.lastImportEnd?.let(HistoryEnd::description), counts)
+        .joinToString("\n").ifEmpty { null }
     if (failed.isNotEmpty() || invalid > 0) {
         val detail = listOfNotNull(
             when (failed.size) {

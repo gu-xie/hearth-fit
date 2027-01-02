@@ -197,6 +197,240 @@ describe("automatic enrollment, device relay and hub", () => {
       .bind(route.enrollmentId).first("last_seen_at")).toBe(later);
   });
 
+  async function importFixture() {
+    const {approve,credential,mac} = await setup();
+    expect((await approve()).status).toBe(200);
+    const {mf,db} = fixture;
+    const auth = {authorization:"Bearer " + credential};
+    const url = origin + "/phone/history-progress";
+    const roster = [{device_id:"fixture",bearer_hash:await sha256Hex(credential)}];
+    const heartbeat = async (relay_devices = roster) => {
+      const response = await mf.dispatchFetch(api+"vaults/self/heartbeat", {
+        method:"POST",headers:mac,body:JSON.stringify({app_version:"0.2.4",device_name:"Mac",relay_devices}),
+      });
+      expect(response.status).toBe(200);
+      const reply = await response.json() as {ok:boolean; progress?:typeof counts};
+      expect(reply.ok).toBe(true);
+      return reply;
+    };
+    const report = async (p: typeof counts) => mf.dispatchFetch(url, {
+      method:"POST",headers:{...auth,"content-type":"application/json"},body:JSON.stringify(p),
+    });
+    const connect = async () => {
+      const response = await mf.dispatchFetch(url,{headers:{...auth,Upgrade:"websocket"}});
+      expect(response.status).toBe(101);
+      const ws = response.webSocket!;
+      ws.accept();
+      return ws;
+    };
+    const row = () => db.prepare("SELECT completed,total,finished,state,updated_at,end_reason,error_code FROM transfer_progress").first();
+    return {connect,report,heartbeat,row,mac,auth};
+  }
+
+  const counts = {completed:31,total:34,finished:false};
+  const done = {completed:34,total:34,finished:true};
+
+  function build6() {
+    // vault-v0.2.4 account.rs sync_with_control_plane_once and state.rs
+    // try_update. A successful reply REPLACES a previously latched gate.
+    let blocked = true;
+    const apply = (reply: {progress?:typeof counts}) => {
+      const p = reply.progress;
+      blocked = !!p && !p.finished && p.total > 0 && p.completed <= p.total;
+    };
+    const eligible = (uploads=0,quiet=60,indexing=false,writer=false) =>
+      uploads === 0 && quiet >= 60 && !indexing && !writer && !blocked;
+    return {apply,eligible};
+  }
+
+  it("releases an unmodified 0.2.4 vault on a stale checkpoint, but protects a real legacy upload", async () => {
+    const {report,heartbeat,row,mac,auth} = await importFixture();
+    const {mf} = fixture;
+    const {apply,eligible} = build6();
+    expect((await report(counts)).status).toBe(204);
+    apply(await heartbeat());
+    expect(eligible()).toBe(true);
+    expect([eligible(1),eligible(0,59),eligible(0,60,true),eligible(0,60,false,true)]).toEqual(Array(4).fill(false));
+    expect(await row()).toMatchObject({state:"checkpoint",completed:31,total:34,finished:0});
+
+    const socket = (await mf.dispatchFetch(api+"vaults/self/phone",{headers:{...mac,Upgrade:"websocket"}})).webSocket!;
+    socket.accept();
+    try {
+      const sent = new Promise<string>(resolve => socket.addEventListener("message",
+        e => resolve(JSON.parse(String(e.data)).request_id)));
+      const media = "application/vnd.pulsebridge.e2ee+json";
+      const upload = mf.dispatchFetch(origin+"/phone/api/v1/sync/canonical/health", {
+        method:"POST",headers:{...auth,"content-type":media},
+        body:JSON.stringify({version:2,device_id:"fixture",ephemeral_pubkey_b64:TEST_DEVICE_PUBKEY_A,
+          nonce_b64:btoa("0".repeat(24)),ciphertext_b64:btoa("x".repeat(32))}),
+      });
+      const request_id = await sent;
+      const live = await heartbeat();
+      expect(live.progress).toEqual(counts);
+      apply(live);
+      expect(eligible()).toBe(false);
+      socket.send(JSON.stringify({type:"http_response",request_id,status:503}));
+      expect((await upload).status).toBe(503);
+      apply(await heartbeat());
+      expect(eligible()).toBe(true);
+      expect(await row()).toMatchObject({finished:0,completed:31});
+    } finally { socket.close(); }
+  });
+
+  it("scopes live progress to the owner and prevents stale completion, close and legacy writes", async () => {
+    const {connect,report,heartbeat,row} = await importFixture();
+    const first = await connect();
+    first.send(JSON.stringify(counts));
+    await vi.waitFor(async () => expect((await heartbeat()).progress).toEqual(counts));
+
+    const next = await connect();
+    expect(await row()).toMatchObject({state:"superseded",end_reason:"superseded",finished:0});
+    const current = {...counts,completed:34};
+    next.send(JSON.stringify(current));
+    await vi.waitFor(async () => expect((await heartbeat()).progress).toEqual(current));
+    await report(done);
+    expect((await heartbeat()).progress).toEqual(current);
+    next.send(JSON.stringify(done));
+    await vi.waitFor(async () => expect(await row()).toMatchObject({state:"completed",end_reason:"finished",error_code:null,finished:1}));
+    await report(counts);
+    expect((await heartbeat()).progress).toBeUndefined();
+    expect(await row()).toMatchObject({state:"completed",end_reason:"finished",error_code:null,finished:1});
+  });
+
+  it.each([
+    [4001,"cancelled",null], [4002,"superseded",null], [1000,"error","stream_closed"],
+    [4101,"error","network"], [4503,"error","http_503"], [4999,"error","stream_closed"],
+  ] as const)("records only the allowed outcome for close %i and preserves it across a new pass",
+    async (code,reason,error) => {
+      const {connect,heartbeat,row} = await importFixture();
+      const ws = await connect();
+      ws.send(JSON.stringify(counts));
+      await vi.waitFor(async () => expect((await heartbeat()).progress).toEqual(counts));
+      ws.close(code,"private text must never be persisted");
+      await vi.waitFor(async () => expect(await row()).toMatchObject({
+        state:reason,end_reason:reason,error_code:error,completed:31,finished:0,
+      }));
+      expect((await heartbeat()).progress).toBeUndefined();
+      const cookie = (await signInWeb(app,makeEnv(fixture.db))).sessionCookieHeader!;
+      const hub = await fixture.mf.dispatchFetch(api+"vaults/hub",{headers:{cookie}});
+      const data = await hub.json() as import("../contract").VaultHubResponse;
+      expect(data.devices[0].history).toEqual({...counts,paused:true,endReason:reason,
+        ...(error ? {errorCode:error} : {})});
+      const next = await connect();
+      next.send(JSON.stringify(done));
+      await vi.waitFor(async () => expect(await row()).toMatchObject({end_reason:"finished",error_code:null}));
+      expect(await fixture.db.prepare("SELECT reason,error_code FROM transfer_endings").first())
+        .toEqual({reason,error_code:error});
+    });
+
+  it("retires a silent phone as lost_owner on continued build 6 heartbeats without a final report", async () => {
+    const {connect,heartbeat,row,mac} = await importFixture();
+    const {apply,eligible} = build6();
+    const ws = await connect();
+    try {
+      ws.send(JSON.stringify(counts));
+      await vi.waitFor(async () => expect(await row()).toMatchObject({state:"active",end_reason:null}));
+      // Equal counters across heartbeats are safe while ownership is intact.
+      for (let i=0; i<2; i++) {
+        apply(await heartbeat());
+        expect(eligible()).toBe(false);
+      }
+      // Same vault, enrollment and counters. A fresh authenticated relay
+      // generation has no owner. No close callback or terminal phone frame.
+      const env = makeEnv(fixture.db);
+      const web = await signInWeb(app,env);
+      const vault = await linkPrimaryVault(app,env,web.sessionCookieValue!);
+      mac.authorization = "Bearer " + vault.vaultToken;
+      apply(await heartbeat());
+      expect(eligible()).toBe(true);
+      expect(eligible(1)).toBe(false);
+      const lost = await row();
+      expect(lost).toMatchObject({state:"abandoned",end_reason:"lost_owner",error_code:null,
+        completed:31,total:34,finished:0,updated_at:expect.any(String)});
+      apply(await heartbeat());
+      expect(eligible()).toBe(true);
+      expect(await row()).toEqual(lost);
+      const hub = await fixture.mf.dispatchFetch(api+"vaults/hub",{headers:{cookie:web.sessionCookieHeader!}});
+      expect(await hub.json()).toMatchObject({devices:[{history:{...counts,paused:true,endReason:"lost_owner"}}]});
+    } finally { ws.close(); }
+  });
+
+  it("retires a replaced route even with a live old socket", async () => {
+    const {connect,heartbeat,row} = await importFixture();
+    const ws = await connect();
+    ws.send(JSON.stringify(counts));
+    await vi.waitFor(async () => expect((await heartbeat()).progress).toEqual(counts));
+    expect((await heartbeat([{device_id:"fixture",bearer_hash:await sha256Hex("rotated")}])).progress).toBeUndefined();
+    ws.send(JSON.stringify(done));
+    await vi.waitFor(async () => expect(await row()).toMatchObject({state:"superseded",end_reason:"superseded",finished:0}));
+  });
+
+  it("preserves the gate on an inconclusive read and retires a removed owner on the next roster", async () => {
+    const {connect,heartbeat,row,mac} = await importFixture();
+    const ws = await connect();
+    ws.send(JSON.stringify(counts));
+    await vi.waitFor(async () => expect((await heartbeat()).progress).toEqual(counts));
+    const env = makeEnv(fixture.db);
+    env.WEB_RELAY = {
+      idFromName: () => ({}),
+      get: () => ({fetch: async () => { throw Error("offline"); }}),
+    } as unknown as DurableObjectNamespace;
+    const reply = await app.request(api+"vaults/self/heartbeat",{method:"POST",headers:mac,body:"{}"},env);
+    expect(reply.status).toBe(503);
+    expect(await row()).toMatchObject({state:"active",finished:0});
+    expect((await heartbeat([])).progress).toBeUndefined();
+    expect(await row()).toMatchObject({state:"superseded",end_reason:"superseded",finished:0});
+    ws.close();
+  });
+
+  it("retains only the current run across seeded late reports, disconnects and completions", async () => {
+    const {heartbeat,auth} = await importFixture();
+    const store = new D1AccountStore(fixture.db);
+    const route = await sha256Hex(auth.authorization.slice(7));
+    const device = await store.phoneRoute(route);
+    if (typeof device === "number" || !device.enrollmentId) throw Error("unlinked");
+    const enrollment = device.enrollmentId;
+    const vault = device.tokenHash;
+    const owner = {enrollment,route,vault};
+    const vaultId = await fixture.db.prepare("SELECT vault_id FROM account_devices WHERE id=?")
+      .bind(enrollment).first<string>("vault_id");
+    const transfers = store.transfers;
+    let seed = 747;
+    const random = () => (seed = (Math.imul(seed,1664525) + 1013904223) >>> 0);
+    let run = "0";
+    let active = false;
+    let finished = false;
+    for (let step = 1; step <= 64; step++) {
+      const old = String(random() % (Number(run) || 1));
+      switch (random() >>> 29) {
+        case 0: case 1: case 2:
+          run = String(step);
+          await transfers.report(owner,counts,run,true);
+          active = true;
+          finished = false;
+          break;
+        case 3:
+          await transfers.end(enrollment,run,"cancelled");
+          active = false;
+          break;
+        case 4:
+          if (active) {
+            await transfers.report(owner,done,run,false);
+            active = false;
+            finished = true;
+          }
+          break;
+        case 5: await transfers.end(enrollment,old,"lost_owner"); break;
+        case 6: if (run !== "0") await transfers.report(owner,done,old,false); break;
+        case 7: if (run !== "0") await transfers.report(owner,counts,run,false); break;
+      }
+      const state = await transfers.snapshot(vaultId!, async () => [{enrollment,route,run}]);
+      expect(!!state.progress).toBe(active);
+      expect(state.history.get(enrollment)?.finished ?? false).toBe(finished);
+    }
+    expect((await heartbeat()).progress).toBeUndefined();
+  });
+
   it("reports only aggregate progress for the current enrollment", async () => {
     const {env,approve,credential,headers,mac} = await setup();
     expect((await approve()).status).toBe(200);
@@ -217,25 +451,25 @@ describe("automatic enrollment, device relay and hub", () => {
       expect((await post(bad)).status).toBe(400);
     }
     expect((await post(counts)).status).toBe(204);
-    expect((await read()).devices[0].history).toEqual(counts);
+    expect((await read()).devices[0].history).toEqual({...counts,paused:true});
     const dashboard = async () => (await mf.dispatchFetch(api+"vaults/dashboard", {
       headers:{cookie,"X-Dashboard-Offset":"0"},
     })).json();
-    expect(await dashboard()).toMatchObject({state:"offline",progress:counts});
+    expect(await dashboard()).not.toHaveProperty("progress");
     const heartbeat = await mf.dispatchFetch(api+"vaults/self/heartbeat", {method:"POST",headers:mac,body:"{}"});
-    expect(await heartbeat.json()).toMatchObject({progress:counts});
+    expect(await heartbeat.json()).not.toHaveProperty("progress");
     const estimate = {...counts, phase:"samples",percent:42,etaSeconds:180};
     expect((await post(estimate)).status).toBe(204);
-    expect((await read()).devices[0].history).toEqual(estimate);
+    expect((await read()).devices[0].history).toEqual({...counts,phase:"samples",percent:42,paused:true});
     for (const bad of [{...estimate,phase:"custom"}, {...estimate,percent:100},
         {...estimate,etaSeconds:-1}, {...estimate,etaSeconds:0.5}, {...estimate,extra:"no"}]) {
       expect((await post(bad)).status).toBe(400);
     }
-    expect(await dashboard()).toMatchObject({state:"offline",progress:estimate});
+    expect(await dashboard()).not.toHaveProperty("progress");
     const done = {...counts,completed:51,finished:true};
     expect((await post(done)).status).toBe(204);
     const {devices} = await read();
-    expect(devices[0].history).toEqual(done);
+    expect(devices[0].history).toEqual({...done,endReason:"finished"});
     expect(await dashboard()).not.toHaveProperty("progress");
     expect((await mf.dispatchFetch(hub + "/devices/" + devices[0].id + "/revoke",
       {method:"POST",headers:{cookie,origin}})).status).toBe(200);

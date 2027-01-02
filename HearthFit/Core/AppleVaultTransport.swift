@@ -25,7 +25,7 @@ struct AppleVaultTransport: Sendable {
     let credentials: SyncCredentials
     var onRelayStatus: (@MainActor @Sendable (Bool) -> Void)?
     var onReceipt: (@MainActor @Sendable (Int, Int) -> Void)?
-    var onFailure: (@MainActor @Sendable (SyncOutage.Cause) -> Void)?
+    var onFailure: (@MainActor @Sendable (SyncOutage.Cause, Int) -> Void)?
     var send: PairedVaultTrendsClient.Transport
 
     init(credentials: SyncCredentials,
@@ -51,23 +51,18 @@ struct AppleVaultTransport: Sendable {
         return request
     }
 
-    func report(_ progress: HistoryProgress) async throws {
-        // Only the account service accepts these aggregate counts. Never send
-        // them to a legacy Vault endpoint, relay or an arbitrary path prefix.
+    func progressRequest() throws -> URLRequest? {
+        // Only the account service may receive aggregate counters.
         let base = credentials.baseURL
         guard base.scheme == "https", base.port == nil, base.user == nil, base.password == nil,
               base.query == nil, base.fragment == nil,
               ["app.hearthfit.app", "staging-app.hearthfit.app"].contains(base.host ?? ""),
-              base.path(percentEncoded: true) == "/phone" else { return }
+              base.path(percentEncoded: true) == "/phone" else { return nil }
         var request = try authorizedRequest(path: "history-progress")
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(progress)
-        try Task.checkCancellation()
-        let (_, response) = try await send(request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw AppleImportError.rejected
-        }
+        guard let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        parts.scheme = "wss"
+        request.url = parts.url
+        return request
     }
 
     func perform(path: String, body: Data? = nil, query: [URLQueryItem] = [], recordCount: Int? = nil, compress: Bool = true) async throws -> Data {
@@ -100,7 +95,7 @@ struct AppleVaultTransport: Sendable {
         let status = (response as? HTTPURLResponse)?.statusCode
         if status == 401 || status == 403 { throw SyncClientError.deviceRevoked }
         if batch, let status, status == 408 || status == 429 || (500...599).contains(status) {
-            await onFailure?(status == 503 && credentials.baseURL.path == "/phone" ? .vault : .relay)
+            await onFailure?(status == 503 && credentials.baseURL.path == "/phone" ? .vault : .relay, status)
             await onRelayStatus?(true)
             throw BatchTransportError.busy
         }
@@ -117,5 +112,96 @@ struct AppleVaultTransport: Sendable {
             method: method, path: path, envelope: envelope)
         if batch { await onRelayStatus?(false) }
         return plaintext
+    }
+}
+
+/// Stable application close codes shared with the Worker. Only a finished
+/// progress frame can commit success. Never send arbitrary error text.
+enum HistoryEnd: Sendable {
+    case cancelled, superseded, incomplete, network, revoked, unavailable
+    case rejected, invalidData, tooLarge, protocolError, importFailed, reportFailed
+    case http(Int)
+
+    var code: Int {
+        switch self {
+        case .cancelled: 4001
+        case .superseded: 4002
+        case .incomplete: 4100
+        case .network: 4101
+        case .revoked: 4102
+        case .unavailable: 4103
+        case .rejected: 4105
+        case .invalidData: 4106
+        case .tooLarge: 4107
+        case .protocolError: 4108
+        case .importFailed: 4109
+        case .reportFailed: 4110
+        case .http(let status): (400...599).contains(status) ? 4000 + status : 4105
+        }
+    }
+
+    static func description(_ code: Int) -> String {
+        switch code {
+        case 1000: SyncCopy.lastImportFinished
+        case 4001: SyncCopy.lastImportCancelled
+        case 4002: SyncCopy.lastImportReplaced
+        default: SyncCopy.lastImportError(code: String(code))
+        }
+    }
+
+    static func failure(_ error: Error) -> Self {
+        switch error {
+        case is CancellationError: .cancelled
+        case is URLError: .network
+        case SyncClientError.deviceRevoked: .revoked
+        case BatchTransportError.busy, SyncClientError.vaultOffline: .unavailable
+        case BatchTransportError.tooLarge: .tooLarge
+        case AppleImportError.rejected: .rejected
+        case AppleImportError.invalidSample: .invalidData
+        case AppleImportError.interrupted: .incomplete
+        case is DecodingError: .protocolError
+        case SyncClientError.httpError(let status): .http(status)
+        default: .importFailed
+        }
+    }
+}
+
+/// One ordered, best-effort stream per pass. Never cancel a final receipt
+/// to make room for a subsequent estimate. Sync itself uses HTTPS as before.
+@MainActor
+final class HistoryReporter {
+    private let socket: URLSessionWebSocketTask
+    private(set) var outcome: Int?
+    private var failure: HistoryEnd?
+
+    func record(_ reason: HistoryEnd) {
+        if failure == nil { failure = reason }
+    }
+
+    init?(credentials: SyncCredentials) {
+        guard let request = try? AppleVaultTransport(credentials: credentials).progressRequest() else { return nil }
+        socket = URLSession.shared.webSocketTask(with: request)
+        socket.resume()
+    }
+
+    func report(_ progress: HistoryProgress) {
+        guard outcome == nil, let data = try? JSONEncoder().encode(progress) else { return }
+        let final = progress.finished
+        if final { outcome = 1000 }
+        socket.send(.string(String(decoding: data, as: UTF8.self))) { [socket] error in
+            if error != nil {
+                socket.cancel(with: .init(rawValue: HistoryEnd.reportFailed.code)!, reason: nil)
+            } else if final {
+                socket.cancel(with: .normalClosure, reason: nil)
+            }
+        }
+    }
+
+    func end(_ reason: HistoryEnd? = nil) {
+        guard outcome == nil else { return }
+        let result = (reason ?? failure ?? .incomplete).code
+        outcome = result
+        let code = URLSessionWebSocketTask.CloseCode(rawValue: result)!
+        socket.cancel(with: code, reason: nil)
     }
 }

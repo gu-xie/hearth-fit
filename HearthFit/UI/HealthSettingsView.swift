@@ -266,10 +266,11 @@ struct HealthSettingsView: View {
     }
 
     @ViewBuilder private var diagnostics: some View {
-        if importer.run != nil || importer.failure?.visible(at: .now) == true || importer.keptLatestEdit
+        if importer.lastImportEnd != nil || importer.run != nil || importer.failure?.visible(at: .now) == true || importer.keptLatestEdit
             || !health.snapshot.openReplicaTriageItems.isEmpty {
             Section {
                 DisclosureGroup(SyncCopy.details, isExpanded: $details) {
+                    if let reason = importer.lastImportEnd { Text(reason) }
                     if let failure = importer.failure, failure.visible(at: .now) {
                         Text(failure.cause == .vault ? SyncCopy.vault : SyncCopy.relay)
                         Text("Retries: \(failure.retries)")
