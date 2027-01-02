@@ -77,6 +77,9 @@ import app.hearthfit.android.platform.HealthV5ReminderTime
 import app.hearthfit.android.platform.LocalHealthConnectSnapshot
 import app.hearthfit.android.platform.MorningNotificationScheduler
 import app.hearthfit.android.platform.buildLocalHealthConnectSnapshot
+import app.hearthfit.android.ui.health.LocalSyncStatus
+import app.hearthfit.android.ui.health.rememberSyncStatus
+import app.hearthfit.android.ui.health.syncAge
 import app.hearthfit.android.ui.health.AndroidTrainingSyncController
 import app.hearthfit.android.ui.health.BedtimeGoalSheet
 import app.hearthfit.android.ui.health.DayPhase
@@ -356,13 +359,7 @@ internal suspend fun runLiveClockSyncLoop(
 }
 
 internal fun lastSyncAge(last: Instant?, current: Instant): String? {
-    val minutes = Duration.between(last ?: return null, current).toMinutes()
-    return when {
-        minutes < 15 -> null
-        minutes < 60 -> "${minutes}m ago"
-        minutes < 1440 -> "${minutes / 60}h ago"
-        else -> "${minutes / 1440}d ago"
-    }
+    return syncAge(Duration.between(last ?: return null, current).toMillis())?.let { "$it ago" }
 }
 
 // MainActivity requests a training pull on resume. Its completion refreshes the paired
@@ -422,7 +419,7 @@ internal suspend fun reloadTrends(
                     } else {
                         current.copy(
                             trendLoading = false,
-                            trendError = if (error.isTransientSyncFailure()) null else error.message ?: "Couldn't load vault trends.",
+                            trendError = if (error.isTransientSyncFailure()) null else "Couldn’t load saved trends.",
                         )
                     }
                 }
@@ -864,6 +861,11 @@ internal fun RootView(
                 }
             }
             launch {
+                trainingSyncController.savedChoices.collect { ids ->
+                    healthUi = healthUi.copy(savedChoiceIds = ids)
+                }
+            }
+            launch {
                 trainingSyncController.conflictError.collect { err ->
                     healthUi = healthUi.copy(conflictError = err)
                 }
@@ -914,6 +916,7 @@ internal fun RootView(
             dayPhase = effectiveDayPhase,
             core = healthUi.core,
             vaultConflicts = healthUi.vaultConflicts,
+            savedChoiceIds = healthUi.savedChoiceIds,
             sessionLoadError = healthUi.sessionLoadError,
             resolvingConflictId = healthUi.resolvingConflictId,
             conflictError = healthUi.conflictError,
@@ -1015,12 +1018,6 @@ internal fun RootView(
                     resolvingConflictId = conflict.id,
                     conflictError = null,
                 )
-                val chosenLabel = when (choice) {
-                    VaultChoice.KeepAccepted ->
-                        "${conflict.acceptedDeviceLabel}: ${conflict.acceptedLabel}"
-                    VaultChoice.ApplyIncoming ->
-                        "${conflict.incomingDeviceLabel}: ${conflict.incomingLabel}"
-                }
                 if (inbox != null) {
                     runCatching { withContext(Dispatchers.IO) { inbox.resolve(conflict, choice) } }
                         .onSuccess {
@@ -1028,7 +1025,6 @@ internal fun RootView(
                                 vaultConflicts = inbox.conflicts.value,
                                 resolvingConflictId = null,
                                 conflictError = null,
-                                toastMessage = "Resolved conflict ($chosenLabel)",
                             )
                         }
                         .onFailure { error ->
@@ -1048,7 +1044,6 @@ internal fun RootView(
                                 vaultConflicts = syncController.openVaultConflicts.value,
                                 resolvingConflictId = null,
                                 conflictError = null,
-                                toastMessage = "Resolved conflict ($chosenLabel)",
                             )
                         }
                         .onFailure { error ->
@@ -1235,6 +1230,7 @@ internal fun RootView(
     }
 
     CompositionLocalProvider(
+        LocalSyncStatus provides rememberSyncStatus(history, trainingSyncController, clock),
         LocalWorkoutStore provides store,
         LocalLiveAccess provides liveAccess,
         LocalAppActions provides actions,
@@ -1329,7 +1325,6 @@ internal fun RootView(
                                 selectedTab = selectedTab,
                                 unresolved = healthUi.totalOpenAlerts,
                                 onSelectTab = { selectedTab = it },
-                                hasUnresolvedConflict = healthUi.hasAnyConflict,
                                 badgeText = healthUi.badgeText,
                             )
                         },
@@ -1496,7 +1491,11 @@ internal fun RootView(
 
             if (showHealthSettings) {
                 FullScreenSheetContainer(onDismiss = { showHealthSettings = false }) {
-                    HealthSettingsSheet(onDismiss = { showHealthSettings = false })
+                    HealthSettingsSheet(
+                        onDismiss = { showHealthSettings = false },
+                        onRefreshVault = if (history?.consented == true && history.run?.manual != true)
+                            appInstance?.history?.let { it::refreshVaultData } else null,
+                    )
                 }
             }
 
@@ -1676,9 +1675,7 @@ internal fun HearthBottomBar(
     selectedTab: AppTab,
     unresolved: Int = 0,
     onSelectTab: (AppTab) -> Unit,
-    hasUnresolvedConflict: Boolean = false,
     badgeText: String? = when {
-        hasUnresolvedConflict -> "!"
         unresolved > 0 -> unresolved.toString()
         else -> null
     },
@@ -1686,9 +1683,8 @@ internal fun HearthBottomBar(
     val brand = Brand.colors
     val colors = remember(brand) { HealthColors(brand) }
     val compactIconsOnly = LocalDensity.current.fontScale >= HealthLayout.highFontScaleThreshold
-    val badgeContainer = if (hasUnresolvedConflict) Brand.danger else Brand.caution
+    val badgeContainer = Brand.caution
     val badgeContent = when {
-        hasUnresolvedConflict -> Brand.onAccent
         brand.isDark -> colors.onCaution
         else -> Brand.onAccent
     }

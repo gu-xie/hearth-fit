@@ -41,7 +41,7 @@ internal object HealthV5Copy {
     const val TREND_DISCLAIMER = "Local trend summary · Training estimate · Not medical advice"
 
     // ---- Empty Detail Reasons & Unreachable Vault Copy ----
-    const val VAULT_UNREACHABLE = "Can't reach your Mac vault"
+    const val VAULT_UNREACHABLE = SyncCopy.vault
     const val VITALS_NOT_LINKED = "Not linked to local Vault"
     const val VITALS_PERMISSION_REQUIRED = "Health Connect permission required"
     const val VITALS_NO_READINGS_YET = "No readings yet"
@@ -50,7 +50,7 @@ internal object HealthV5Copy {
     // ---- Trends Subtitle Copy (Aligned Across iOS & Android) ----
     const val TRENDS_SUBTITLE_UNPAIRED = "Link your local vault to see 7D, 30D, and 90D trends"
     const val TRENDS_SUBTITLE_OFFLINE = VAULT_UNREACHABLE
-    const val TRENDS_SUBTITLE_OFFLINE_SAVED = "Can't reach your Mac vault · showing saved history"
+    const val TRENDS_SUBTITLE_OFFLINE_SAVED = SyncCopy.vault
     const val TRENDS_SUBTITLE_BASELINES_READY = "28-day baselines from local history on Mac"
     const val TRENDS_SUBTITLE_BUILDING = "7D, 30D, and 90D history from your Mac vault"
 

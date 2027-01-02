@@ -121,6 +121,21 @@ class HealthConnectAccessCardRobolectricTest {
         }
     }
 
+    @Test @Config(qualifiers = "w412dp-h915dp-mdpi")
+    fun syncPixel() = renderSync("pixel", 412, 915)
+
+    @Test @Config(qualifiers = "w360dp-h780dp-mdpi")
+    fun syncFolded() = renderSync("duo-folded", 360, 780)
+
+    @Test @Config(qualifiers = "w720dp-h960dp-mdpi")
+    fun syncUnfolded() = renderSync("duo-unfolded", 720, 960)
+
+    private fun renderSync(device: String, width: Int, height: Int) {
+        val client = FakeHealthConnectClient(requested = pixelRequestedPermissions,
+            granted = pixelRequestedPermissions - HealthConnectReadSet.READ_RESTING_HEART_RATE)
+        renderSyncStates(composeRule, newStore(client), stubAppActions(), device, width, height)
+    }
+
     private class FakeHealthConnectClient(
         var availability: HealthConnectAvailability = HealthConnectAvailability.Available,
         var requested: Set<String>,
@@ -184,6 +199,12 @@ class HealthConnectAccessCardRobolectricTest {
         override suspend fun authorize(includeMetrics: Boolean) = Unit
 
         override suspend fun workouts(includeMetrics: Boolean): List<HealthWorkout> = emptyList()
+
+        override suspend fun readTypeSummaries() = HealthConnectReadSet.SHIP_LIST_TYPES.mapIndexed { i, type ->
+            app.hearthfit.core.HealthConnectTypeSummary(type.typeKey, type.displayName, type.permission,
+                type.permission in granted, type.recordClass != null, if (type.typeKey == "distance") 0 else 1204 + i * 36,
+                lastDate = LocalDate.now(), status = app.hearthfit.core.HealthConnectTypeStatus.Granted)
+        }
     }
 
     private fun newStore(client: WorkoutHealthClient): WorkoutStore {
@@ -380,7 +401,7 @@ class HealthConnectAccessCardRobolectricTest {
             .performScrollTo()
             .assertIsDisplayed()
         composeRule.onNodeWithTag("healthPermissionsSummaryCount")
-            .assertTextEquals("24 of 24")
+            .assertTextEquals("24 of 24 allowed")
         composeRule.onNodeWithTag("healthGrantPermissions").assertDoesNotExist()
     }
 
@@ -463,7 +484,7 @@ class HealthConnectAccessCardRobolectricTest {
         composeRule.onNodeWithTag("healthRationaleCard").assertIsDisplayed()
         composeRule.onNodeWithTag("healthRationaleTitle")
             .assertIsDisplayed()
-            .assertTextEquals("Let Hearth Fit read your health data")
+            .assertTextEquals("Let Hearth Fit read your health data.")
         composeRule.onNodeWithTag("healthRationaleContinue").assertIsDisplayed()
         composeRule.onNodeWithTag("healthRationaleNotNow").assertIsDisplayed()
         composeRule.onNodeWithTag("healthPermissionsPartialRow").assertDoesNotExist()
@@ -565,7 +586,7 @@ class HealthConnectAccessCardRobolectricTest {
         composeRule.onNodeWithTag("healthRationaleCard").assertDoesNotExist()
         composeRule.onNodeWithTag("healthPermissionsPartialRow").assertDoesNotExist()
         composeRule.onNodeWithTag("healthPermissionsSummary").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("healthPermissionsSummaryCount").assertTextEquals("24 of 24")
+        composeRule.onNodeWithTag("healthPermissionsSummaryCount").assertTextEquals("24 of 24 allowed")
 
         // 3. User revokes 2 permissions in system Health Connect and returns -> compact partial row appears
         composeRule.runOnIdle {
@@ -636,7 +657,7 @@ class HealthConnectAccessCardRobolectricTest {
             composeRule.onNodeWithTag("healthPermissionsPartialRow").assertDoesNotExist()
             assertEquals(
                 0,
-                composeRule.onAllNodesWithText("Let Hearth Fit read your health data", substring = true)
+                composeRule.onAllNodesWithText("Let Hearth Fit read your health data.", substring = true)
                     .fetchSemanticsNodes().size,
             )
         }

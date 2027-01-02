@@ -193,7 +193,7 @@ class RootLaunchFollowUpsTest {
         shouldFail = true
         assertFalse(reloadTrends(repo, scoreDate) { uiState = it(uiState) })
         assertFalse(uiState.trendLoading)
-        assertEquals("Vault offline", uiState.trendError)
+        assertEquals("Couldn’t load saved trends.", uiState.trendError)
         assertEquals(76, uiState.trendPoints.last().day?.readiness)
 
         shouldFail = false

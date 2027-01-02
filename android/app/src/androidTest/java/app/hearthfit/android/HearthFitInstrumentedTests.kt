@@ -743,17 +743,17 @@ class HearthFitInstrumentedTests {
             healthScenario = "conflict",
             healthPage = "inbox",
         ).use {
-            waitForHealthBadgeText("!").assertIsDisplayed()
+            waitForHealthBadgeText("2").assertIsDisplayed()
             scrollAndAssertDisplayed(waitForTag("health.vaultConflict.vc-101"))
-            scrollAndAssertDisplayed(waitForTag("health.vaultConflict.keepAccepted.vc-101"))
-            scrollAndAssertDisplayed(waitForTag("health.vaultConflict.applyIncoming.vc-101"))
-            tapTag("health.vaultConflict.keepAccepted.vc-101")
+            scrollAndAssertDisplayed(waitForTag("health.vaultConflict.vc-101.0"))
+            scrollAndAssertDisplayed(waitForTag("health.vaultConflict.vc-101.1"))
+            tapTag("health.vaultConflict.vc-101.0")
             waitUntilTagGone("health.vaultConflict.vc-101")
 
             scrollAndAssertDisplayed(waitForTag("health.conflict.card"))
-            scrollAndAssertDisplayed(waitForTag("health.conflict.choose.iphone"))
-            scrollAndAssertDisplayed(waitForTag("health.conflict.choose.pixel"))
-            tapTag("health.conflict.choose.pixel")
+            scrollAndAssertDisplayed(waitForTag("health.conflict.card.0"))
+            scrollAndAssertDisplayed(waitForTag("health.conflict.card.1"))
+            tapTag("health.conflict.card.1")
             waitUntilTagGone("health.conflict.card")
             waitForTag("health.toast.undo").assertIsDisplayed()
         }

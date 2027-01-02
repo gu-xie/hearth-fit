@@ -43,7 +43,7 @@ class HistoryCardRobolectricTest {
             }
         }
         compose.onNodeWithText("Enable health uploads").performClick()
-        compose.onNodeWithText("Syncing history: 3 of 30 days").assertIsDisplayed()
+        compose.onNodeWithText(SyncCopy.stop).assertIsDisplayed()
         compose.onNodeWithText("Allow history access to sync older Health Connect data").assertIsDisplayed()
         compose.onNodeWithText("Allow history access").performClick()
         compose.runOnIdle {
@@ -57,7 +57,7 @@ class HistoryCardRobolectricTest {
                 )),
             )
         }
-        compose.onNodeWithText("History synced").assertIsDisplayed()
+        compose.onNodeWithText("Allow history access").assertDoesNotExist()
         compose.onNodeWithText("View history").performClick()
         compose.onNodeWithText("Morning run", substring = true).assertIsDisplayed()
         compose.onNodeWithText("142 steps").assertIsDisplayed()

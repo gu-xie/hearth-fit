@@ -23,6 +23,7 @@ class HealthHistorySyncTest {
     private val pages = mutableListOf<String?>()
     private val acknowledged = mutableListOf<Long>()
     private val reports = mutableListOf<HistoryProgress>()
+    private val windows = mutableListOf<Triple<Int, Int, String?>>()
     private var allowed = true
     private var failAt: Long? = null
     private var expires = false
@@ -76,6 +77,7 @@ class HealthHistorySyncTest {
                 acknowledged.add(points.first().bpm)
             },
             { reports.add(it) }, ZoneOffset.UTC,
+            onWindow = { completed, total, key -> windows.add(Triple(completed, total, key)) },
         ).run(saved, types, limited, now)
     }
 
@@ -131,11 +133,13 @@ class HealthHistorySyncTest {
         assertTrue(runCatching { runSync() }.exceptionOrNull() is IOException)
         assertEquals("second", saved.cursors.getValue("heart_rate").page)
         assertEquals(HistoryProgress(12, 30, false), reports.last())
+        assertTrue(windows.all { it == Triple(0, 2, "heart_rate") })
         failAt = null
         runSync()
         assertEquals(listOf(null, "second", "second"), pages)
         assertEquals(listOf(50L, 60L, 460L, 860L), acknowledged)
         assertEquals(HistoryProgress(30, 30, true), reports.last())
+        assertEquals(Triple(2, 2, null), windows.last())
         assertEquals("after", saved.cursors.getValue("heart_rate").changes)
         changes = true
         runSync()

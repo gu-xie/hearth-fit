@@ -16,54 +16,9 @@ class HealthDrillDownPolishTest {
     }
 
     @Test
-    fun offlineCacheDeviceLabelCombinesManufacturerAndModelWithoutDuplicatePrefix() {
-        assertEquals(
-            "Google Pixel 9",
-            offlineCacheDeviceLabel(model = "Pixel 9", manufacturer = "Google"),
-        )
-        assertEquals(
-            "Samsung SM-S928U",
-            offlineCacheDeviceLabel(model = "SM-S928U", manufacturer = "Samsung"),
-        )
-        assertEquals(
-            "Samsung Galaxy S24",
-            offlineCacheDeviceLabel(model = "Samsung Galaxy S24", manufacturer = "Samsung"),
-        )
-        assertEquals(
-            "samsung galaxy s24",
-            offlineCacheDeviceLabel(model = "  samsung galaxy s24  ", manufacturer = "  Samsung "),
-        )
-    }
-
-    @Test
-    fun offlineCacheDeviceLabelHandlesSingleFieldAndBlankOrNullFallback() {
-        assertEquals("Pixel 9", offlineCacheDeviceLabel(model = "Pixel 9", manufacturer = null))
-        assertEquals("Pixel 9", offlineCacheDeviceLabel(model = "Pixel 9", manufacturer = "   "))
-        assertEquals("Google", offlineCacheDeviceLabel(model = null, manufacturer = "Google"))
-        assertEquals("Google", offlineCacheDeviceLabel(model = "", manufacturer = "  Google  "))
-        assertEquals("this device", offlineCacheDeviceLabel(model = null, manufacturer = null))
-        assertEquals("this device", offlineCacheDeviceLabel(model = "   ", manufacturer = ""))
-    }
-
-    @Test
-    fun offlineCacheBannerMessageUsesDynamicDeviceLabelWithoutHardcodedPixel() {
-        val samsungMessage = offlineCacheBannerMessage(
-            model = "Samsung Galaxy S24",
-            manufacturer = "Samsung",
-        )
-        assertEquals(
-            "Showing cached readings. Local cache active on Samsung Galaxy S24; review choices queue locally.",
-            samsungMessage,
-        )
-        assertFalse(samsungMessage.contains("on Pixel"))
-
-        val fallbackMessage = offlineCacheBannerMessage(model = null, manufacturer = null)
-        assertEquals(
-            "Showing cached readings. Local cache active on this device; review choices queue locally.",
-            fallbackMessage,
-        )
-        assertTrue(fallbackMessage.contains("on this device"))
-        assertFalse(fallbackMessage.contains("on Pixel"))
+    fun relayAndVaultUseHumanCopyOnly() {
+        assertEquals("Relay unavailable, will retry", SyncFailure(0, false, 2).title)
+        assertEquals("Can't reach your Mac vault", SyncFailure(0, true, 2).title)
     }
 
     @Test

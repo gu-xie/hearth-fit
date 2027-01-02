@@ -16,6 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
@@ -26,8 +27,13 @@ internal data class HistoryState(
     val needsReadAccess: Boolean = false,
     val progress: HistoryProgress? = null,
     val paused: Boolean = false,
-    val pauseReason: String? = null,
+    val run: SyncRun? = null,
+    val failure: SyncFailure? = null,
+    val result: RefreshResult? = null,
+    val background: Boolean = false,
+    val queuedTypes: Set<String> = emptySet(),
     val syncedAtMs: Long? = null,
+    val successAtMs: Long? = null,
     val days: List<MergedDay> = emptyList(),
 )
 
@@ -43,7 +49,48 @@ internal class HistoryController(private val app: HearthFitApplication) {
     private var generation = 0L
     private var retry: Job? = null
     private var attempts = 0
-    private var blockedSince: Instant? = null
+    private val foreground = MutableStateFlow(true)
+
+    @Synchronized
+    fun setForeground(value: Boolean) {
+        foreground.value = value
+        mutableState.value = state.value.copy(background = !value)
+    }
+
+    private suspend fun awaitForeground() {
+        app.imports.awaitScreen()
+        foreground.first { it }
+    }
+
+    @Synchronized
+    fun pending(key: String, types: Set<String>, error: Throwable? = null) {
+        if (current?.vaultPublicKeyHex != key || error is CancellationException) return
+        val previous = state.value
+        // A foreground import can fail independently of the history pass. Record the
+        // outage alongside the pending types so it never flashes a waiting chip.
+        val transient = error?.takeIf { it.isTransientSyncFailure() }
+        mutableState.value = previous.copy(
+            queuedTypes = types,
+            failure = if (transient == null) previous.failure
+                else previous.failure.failed(transient, System.currentTimeMillis()),
+        )
+        if (transient != null && job?.isActive != true) scheduleRetry(generation)
+    }
+
+    private fun scheduleRetry(ticket: Long) {
+        if (retry?.isActive == true) return
+        val wait = syncRetryDelay(attempts++)
+        retry = app.applicationScope.launch {
+            delay(wait)
+            active(ticket) { refresh() }
+        }
+    }
+
+    @Synchronized
+    fun refreshVaultData() {
+        if (!state.value.consented || state.value.run?.manual == true) return
+        refresh(force = true, manual = true)
+    }
 
     @Synchronized
     fun configure(credentials: VaultSyncCredentials?) {
@@ -55,43 +102,56 @@ internal class HistoryController(private val app: HearthFitApplication) {
             cache.clear()
         }
         attempts = 0
-        blockedSince = null
         current = credentials
         job = null
         refresh()
     }
 
     @Synchronized
-    fun refresh(force: Boolean = false) {
+    fun refresh(force: Boolean = false, manual: Boolean = false) {
         val credentials = current ?: return
         if (!force && job?.isActive == true) return
         retry?.cancel()
         job?.cancel()
         val ticket = ++generation
+        val previous = state.value
+        val requested = manual || (!force && previous.run?.manual == true)
+        var run = previous.run?.takeIf { !force && previous.failure != null }
+            ?: SyncRun(System.currentTimeMillis(), manual = requested)
+        if (manual) mutableState.value = previous.copy(run = run, result = null)
         job = app.applicationScope.launch {
             try {
-                sync(credentials, ticket)
-                active(ticket) { attempts = 0; blockedSince = null }
+                sync(credentials, ticket) { update ->
+                    active(ticket) {
+                        run = update(run)
+                        if (state.value.failure == null || requested) {
+                            mutableState.value = state.value.copy(run = run)
+                        }
+                    }
+                }
+                active(ticket) {
+                    attempts = 0
+                    if (state.value.queuedTypes.isNotEmpty()) scheduleRetry(ticket)
+                    val now = System.currentTimeMillis()
+                    mutableState.value = state.value.copy(
+                        run = null, failure = null, paused = false, successAtMs = now,
+                        result = if (requested) RefreshResult(now, run.records) else state.value.result,
+                    )
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: VaultSyncRevokedException) {
                 active(ticket) { app.accountConnectionManager.handleRevokedByVault() }
             } catch (error: Exception) {
                 active(ticket) {
-                    val now = Instant.now()
-                    blockedSince = if (error.isTransientSyncFailure()) null else blockedSince ?: now
-                    val sustained = blockedSince?.plusSeconds(900)?.let { !now.isBefore(it) } == true
-                    val reason = if (!sustained) null else when (error) {
-                        is VaultHttpException, is VaultProtocolException -> error.message
-                        is SecurityException -> "Health Connect access is unavailable"
-                        else -> "Could not validate the saved history or vault response"
-                    }
-                    mutableState.value = state.value.copy(paused = sustained, pauseReason = reason)
-                    val wait = syncRetryDelay(attempts++)
-                    retry = app.applicationScope.launch {
-                        delay(wait)
-                        active(ticket) { refresh() }
-                    }
+                    val now = System.currentTimeMillis()
+                    val failure = state.value.failure.failed(error, now)
+                    mutableState.value = state.value.copy(
+                        failure = failure, paused = failure.visible(now),
+                        result = if (requested) RefreshResult(now, null) else state.value.result,
+                        run = state.value.run?.copy(indexingSince = null),
+                    )
+                    scheduleRetry(ticket)
                 }
             }
         }
@@ -103,15 +163,23 @@ internal class HistoryController(private val app: HearthFitApplication) {
         block()
     }
 
-    private suspend fun sync(credentials: VaultSyncCredentials, ticket: Long) {
-        app.imports.awaitScreen()
+    private suspend fun sync(
+        credentials: VaultSyncCredentials,
+        ticket: Long,
+        updateRun: ((SyncRun) -> SyncRun) -> Unit,
+    ) {
+        awaitForeground()
         val identity = credentials.identity
         val key = credentials.vaultPublicKeyHex
         val local = app.localHealthStore
         val consented = local.resolvePendingConsentForPairing(key)
         val cached = cache.timeline(identity)
         active(ticket) {
-            mutableState.value = HistoryState(paired = true, consented = consented, days = cached.days, syncedAtMs = cached.syncedAtMs)
+            mutableState.value = state.value.copy(
+                paired = true, consented = consented, days = cached.days,
+                syncedAtMs = state.value.syncedAtMs ?: cached.syncedAtMs, background = !foreground.value,
+                queuedTypes = if (consented) state.value.queuedTypes else emptySet(),
+            )
         }
         val http = transport.newBuilder().addInterceptor { chain ->
             active(ticket) {
@@ -139,13 +207,32 @@ internal class HistoryController(private val app: HearthFitApplication) {
                 active(ticket) {
                     mutableState.value = state.value.copy(limited = limited, needsReadAccess = types.isEmpty())
                 }
+                if (types.isNotEmpty()) updateRun { it.copy(indexingSince = null) }
+                else if (state.value.run?.manual == true) throw SecurityException()
+                if (state.value.queuedTypes.isNotEmpty()) app.syncPendingLocalHealthToVault()?.getOrThrow()
                 var lastSent = -1
                 HealthHistorySync(
                     source = adapter.historySource(),
-                    awaitScreen = app.imports::awaitScreen,
+                    awaitScreen = ::awaitForeground,
                     allowed = { local.allowsUpload(key) },
                     persist = { checkpoint -> active(ticket) { cache.save(identity, checkpoint) } },
-                    upload = { batch -> client.uploadHealthBatch(batch).getOrThrow() },
+                    upload = { batch ->
+                        val ack = client.uploadHealthBatch(batch).getOrThrow()
+                        val count = batch.rawWorkouts.size + ack.acceptedSleep + ack.acceptedHrv +
+                            ack.acceptedRhr + ack.acceptedHeartRate + ack.acceptedVitals +
+                            ack.acceptedBody + ack.acceptedActivity
+                        active(ticket) {
+                            attempts = 0
+                            mutableState.value = state.value.copy(failure = null, paused = false)
+                        }
+                        updateRun { it.acknowledged(count, System.currentTimeMillis()) }
+                    },
+                    onWindow = { done, total, type ->
+                        updateRun {
+                            it.copy(completed = done, total = total, activeType = type,
+                                indexingSince = if (type == null) System.currentTimeMillis() else null)
+                        }
+                    },
                     progress = { progress ->
                         active(ticket) { mutableState.value = state.value.copy(progress = progress) }
                         val percent = progress.completed * 100 / progress.total
@@ -166,10 +253,14 @@ internal class HistoryController(private val app: HearthFitApplication) {
             }
         }
         currentCoroutineContext().ensureActive()
-        app.imports.awaitScreen()
+        awaitForeground()
         client.readMergedHistory(
             cached, now.atZone(zone).toLocalDate(), app.healthSession.currentGoalMinutes, zone,
-            awaitScreen = app.imports::awaitScreen,
+            awaitScreen = {
+                awaitForeground()
+                // Once the feed answers, the following downloads aren't final indexing.
+                if (state.value.run?.indexingSince != null) updateRun { it.copy(indexingSince = null) }
+            },
         ) {
             active(ticket) {
                 cache.save(identity, it)

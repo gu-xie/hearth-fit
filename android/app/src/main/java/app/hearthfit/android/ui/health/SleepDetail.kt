@@ -74,10 +74,8 @@ internal fun SleepDetail(
                 .padding(horizontal = 14.dp).padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if ((book.offline || state.isVaultUnreachable) && (night != null || book.other.isNotEmpty())) {
-                    val stamp = book.syncedAt?.let {
-                        Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d, h:mm a"))
-                    } ?: state.lastSyncedLabel?.takeUnless { it == "Synced" }
-                    SleepNote("Offline · Cached sleep" + (stamp?.let { " · Last synced $it" } ?: ""))
+                    val sync = LocalSyncStatus.current
+                    if (sync.caution) SleepNote(sync.title)
                 }
                 if (trends) {
                     SleepTrends(book, state.scoreDate, goal, range, { range = it }, naps, { naps = it }, pick)

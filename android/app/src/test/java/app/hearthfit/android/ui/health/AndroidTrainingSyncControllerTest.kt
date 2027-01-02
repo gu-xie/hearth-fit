@@ -92,7 +92,7 @@ class AndroidTrainingSyncControllerTest {
             assertEquals(errors.indices.toList(), delays)
             assertNull(controller.syncError.value)
             assertNull(app.hearthfit.android.ui.lastSyncAge(today, today.plusSeconds(899)))
-            assertEquals("15m ago", app.hearthfit.android.ui.lastSyncAge(today, today.plusSeconds(900)))
+            assertEquals("15 min ago", app.hearthfit.android.ui.lastSyncAge(today, today.plusSeconds(900)))
         } finally {
             controller.close()
             scope.cancel()
@@ -120,9 +120,11 @@ class AndroidTrainingSyncControllerTest {
             assertNull(controller.syncError.value)
             time = today.plusSeconds(901)
             assertTrue(controller.syncNow(TrainingSyncTrigger.Reconnect).isFailure)
-            assertEquals("Vault request failed (HTTP 422). Retrying automatically.", controller.syncError.value)
+            assertNull(controller.syncError.value)
+            assertTrue(controller.failure.value!!.visible(time.toEpochMilli()))
             blocked = false
             controller.syncNow(TrainingSyncTrigger.Reconnect).getOrThrow()
+            assertNull(controller.failure.value)
             assertNull(controller.syncError.value)
         } finally {
             controller.close()
@@ -213,7 +215,7 @@ class AndroidTrainingSyncControllerTest {
                 val choices = controller.openVaultConflicts.value
                 if (open.isNotEmpty()) {
                     assertEquals("Tablet", choices.single().acceptedDeviceLabel)
-                    assertEquals("This phone", choices.single().incomingDeviceLabel)
+                    assertEquals(SyncCopy.otherDevice, choices.single().incomingDeviceLabel)
                     open = ""
                 } else {
                     assertTrue(choices.isEmpty())

@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import app.hearthfit.android.R
 import app.hearthfit.android.account.AccountConnectionUiState
 import app.hearthfit.android.account.AccountPairingPhase
+import app.hearthfit.android.ui.health.SyncCopy
 import app.hearthfit.android.ui.theme.Brand
 import app.hearthfit.android.ui.theme.MainActionButton
 import app.hearthfit.android.ui.theme.PlateShape
@@ -805,7 +806,7 @@ internal fun OnboardingV2VaultConnectionScreen(
     val (chipLabel, chipTint) = when (phase) {
         is AccountPairingPhase.AwaitingApproval ->
             if (phase.vaultReachable) "Connecting securely…" to Brand.accent
-            else "Mac offline" to Brand.caution
+            else SyncCopy.vault to Brand.caution
         is AccountPairingPhase.DiscoveringVault, is AccountPairingPhase.ExchangingCode ->
             "Finding vault…" to Brand.accent
         is AccountPairingPhase.NoVaultLinked -> "Waiting for Mac" to Brand.caution
@@ -924,14 +925,14 @@ internal fun OnboardingV2VaultConnectionScreen(
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // ALWAYS enabled — never blocked by Mac offline, no vault, or network hang.
+            // ALWAYS enabled — never blocked by an unreachable Mac, no vault, or network hang.
             MainActionButton(
                 onClick = onContinue,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("onboarding.vault.continue"),
             ) {
-                Text("Continue")
+                Text(SyncCopy.continueAction)
             }
         }
     }
@@ -952,15 +953,6 @@ internal fun OnboardingV2HealthScreen(
     onInstallOrUpdateHealthConnect: () -> Unit,
 ) {
     var expandedTypes by remember { mutableStateOf(false) }
-
-    val baseCopy =
-        "Hearth Fit can ask for 26 read permissions in Health Connect: workouts, activity, sleep, heart data, breathing, blood pressure, and body measurements, plus history older than 30 days and background reads. GPS routes are asked for separately. Hearth Fit never writes to Health Connect."
-    val bodyCopy = when (path) {
-        OnboardingV2Path.Google ->
-            "$baseCopy Data stays on this phone and syncs end-to-end to your Mac vault once connected."
-        OnboardingV2Path.Offline ->
-            "$baseCopy Data stays on this phone. Nothing is sent to a vault."
-    }
 
     val needsInstallOrUpdate = healthAvailability == HealthConnectAvailability.NotInstalled ||
         healthAvailability == HealthConnectAvailability.UpdateRequired
@@ -989,7 +981,7 @@ internal fun OnboardingV2HealthScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                text = "Let Hearth Fit read your health data.",
+                text = SyncCopy.firstRunTitle,
                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                 color = Brand.text,
                 modifier = Modifier
@@ -998,11 +990,13 @@ internal fun OnboardingV2HealthScreen(
             )
 
             Text(
-                text = bodyCopy,
+                text = SyncCopy.firstRunBody,
                 style = MaterialTheme.typography.bodyMedium,
                 color = Brand.secondary,
                 modifier = Modifier.testTag("onboarding.health.body"),
             )
+
+            Text(SyncCopy.changePermissions, style = MaterialTheme.typography.bodySmall, color = Brand.secondary)
 
             if (needsInstallOrUpdate) {
                 Surface(
@@ -1052,7 +1046,7 @@ internal fun OnboardingV2HealthScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "View all 26 read-only Health Connect permissions",
+                            text = SyncCopy.readOnly,
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = Brand.accent,
                             modifier = Modifier.weight(1f),
@@ -1131,7 +1125,7 @@ internal fun OnboardingV2HealthScreen(
                             color = Brand.onAccent,
                         )
                     } else {
-                        Text("Continue")
+                        Text(SyncCopy.continueAction)
                     }
                 }
             }
@@ -1148,7 +1142,7 @@ internal fun OnboardingV2HealthScreen(
                     .testTag("onboarding.health.notNow"),
             ) {
                 Text(
-                    text = "Not now",
+                    text = SyncCopy.notNow,
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = Brand.text,
                 )

@@ -229,7 +229,7 @@ class HealthV5FoundationTest {
         val alerts3 = runBlocking { HealthV5DebugFixtures.uiState(HealthV5DebugScenario.EdgeAlerts3) }
         assertEquals(3, alerts3.totalOpenAlerts)
         assertTrue(alerts3.shouldCollapseAlerts)
-        assertEquals("!", alerts3.badgeText)
+        assertEquals("2", alerts3.badgeText)
         val afterDismissStale = alerts3.resolveStaleAlert("stale-fitbit")
         assertEquals(2, afterDismissStale.totalOpenAlerts)
         assertFalse(afterDismissStale.shouldCollapseAlerts)

@@ -61,6 +61,7 @@ internal class HealthHistorySync(
     private val progress: suspend (HistoryProgress) -> Unit,
     private val zone: ZoneId = ZoneId.systemDefault(),
     private val awaitScreen: suspend () -> Unit = {},
+    private val onWindow: (completed: Int, total: Int, type: String?) -> Unit = { _, _, _ -> },
 ) {
     suspend fun run(
         saved: HistoryCheckpoint,
@@ -95,6 +96,8 @@ internal class HealthHistorySync(
         }
 
         for (type in types) if (type.typeKey !in cursors) begin(type)
+        // Each initial snapshot and each per-type delta is one bounded read window.
+        var snapshots = cursors.values.count { !it.scanned }
         val drained = mutableSetOf<String>()
         var last: HistoryProgress? = null
         while (true) {
@@ -113,6 +116,7 @@ internal class HealthHistorySync(
             }
             val type = pending.minByOrNull { cursors.getValue(it.typeKey).coveredBefore }
                 ?: types.firstOrNull { it.typeKey !in drained } ?: break
+            onWindow(snapshots - pending.size + drained.size, snapshots + types.size, type.typeKey)
             val key = type.typeKey
             var cursor = cursors.getValue(key)
             awaitScreen()
@@ -120,6 +124,7 @@ internal class HealthHistorySync(
             val page = source.read(type, cursor, limited)
             if (page == null) {
                 begin(type)
+                if (cursor.scanned && !cursors.getValue(key).scanned) snapshots++
                 continue
             }
             val parts = page.batch.uploadParts().iterator()
@@ -140,6 +145,7 @@ internal class HealthHistorySync(
             save(key, page.next.copy(acknowledgedParts = emptySet()))
             if (cursor.scanned && !page.hasMore) drained.add(key)
         }
+        onWindow(snapshots + types.size, snapshots + types.size, null)
     }
 }
 
