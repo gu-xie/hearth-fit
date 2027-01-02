@@ -69,10 +69,47 @@ Launch with these arguments, substituting the UUID from the file.
    must have exactly one serving line across all launches.
 4. Stop the server and terminate the app. Launch again with console capture.
    Check the line beginning with `Replica Journal appeared` for revision 12,
-   one workout and `process_ms` at most 1000. This measures process start to
+   one workout and `process_ms` strictly below 1000. This measures process start to
    Journal's first SwiftUI appearance with data, including Keychain access,
    database open, decoding and view construction. It excludes simulator boot.
    The `app-init` marker includes startup before the SwiftUI app initializer.
    Subtract `before-open` from `restored` for Keychain, SQLCipher, pending rows
    and model construction. Use the full `Journal appeared` time for the target.
    Record the fixture size, build configuration and device with the result.
+
+## Cold Journal release gate
+
+Run the offline launch on both iPhone 18 Pro and iPhone Duo. Use the same
+fixture UUID and isolated bundle ID across configurations on each simulator.
+Keep the server stopped. Finish builds before measuring, record host load,
+and start video before launching a fresh process. Keep one console per
+launch. Collect stack samples separately because sampling affects startup.
+
+Use the Debug command above unchanged for development numbers. For the
+Release-like run use the archive configuration with its normal optimization,
+whole-module compilation and executable layout. Enable the existing simulator
+fixture code only for this build invocation. Production archives omit it.
+
+```sh
+xcodebuild -project HearthFit.xcodeproj -scheme HearthFit -configuration Release \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath "$PWD/build/DerivedData" \
+  -jobs 2 ARCHS=arm64 -xcconfig "$PWD/build/ReplicaSim.xcconfig" \
+  'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) DEBUG' \
+  CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_IDENTITY=- build
+app=build/DerivedData/Build/Products/Release-iphonesimulator/HearthFit.app
+codesign --verify --deep --strict "$app"
+bash scripts/qa/ios-replica/check-linkage.sh "$app"
+```
+
+Install the signed product unchanged. Run the same offline launch as step 4.
+Check every log from the measured runs together, for example
+
+```sh
+python3 scripts/qa/ios-replica/check-launch.py build/pro.log build/duo.log
+```
+
+The app seeds the tab selection from the pending route. SwiftUI can still
+evaluate offscreen tabs while collecting preferences, so the shell constructs
+each page on first selection. The check rejects any other page built before
+the first populated Journal, even if the other page never appeared onscreen.
+The deadline includes dynamic loading, app initialization and rendering.
