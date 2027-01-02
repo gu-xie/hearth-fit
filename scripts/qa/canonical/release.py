@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 from measurements import GateError, performance, require, storage
-from native import OPERATIONS, collect, measure_pages, run
+from native import OPERATIONS, android_volume, collect, measure_pages, run
 from parity import ROOT, compare, contract, load, model_hashes
 from scenario import CLOCKS, check_history
 
@@ -110,7 +110,11 @@ def volume(evidence=None, device=None, full=False):
                           stdin=subprocess.DEVNULL) as host:
         try:
             if device:
-                samples = measure_pages(device, int(host.stdout.readline()), full)
+                port = int(host.stdout.readline())
+                if full and evidence and device.startswith("emulator-"):
+                    samples = android_volume(device, port, evidence)
+                else:
+                    samples = measure_pages(device, port, full, evidence=evidence)
             data = host.stdout.read()
             require(host.wait() == 0, "Vault volume probe failed")
         finally:
@@ -172,13 +176,24 @@ def verify(candidate, evidence):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["fast", "capture", "volume", "pull", "verify"])
+    parser.add_argument("command", choices=["fast", "capture", "volume", "pull", "web", "verify"])
     parser.add_argument("--vault", type=Path)
     parser.add_argument("--evidence", type=Path, default=os.getenv("HEARTH_CANONICAL_EVIDENCE"))
     for device in DEVICES:
         parser.add_argument("--" + device)
     args = parser.parse_args()
     os.environ["PULSEBRIDGE_NO_KEYCHAIN"] = "1"
+    if args.command == "web":
+        if not args.evidence:
+            parser.error("web needs --evidence or HEARTH_CANONICAL_EVIDENCE")
+        directory = args.evidence.resolve()
+        require((directory / "vault.jsonl.gz").is_file(), "run volume before web")
+        run(ROOT, CARGO + ["--release", "-p", "pulsebridge-core", "--features", "analytics-v2",
+                           "--lib", "canonical_web_volume", "--", "--ignored"],
+            CANONICAL_WEB_VOLUME=str(directory))
+        run(ROOT, ["node", "scripts/qa/canonical/web-volume.mjs", str(directory)])
+        require((directory / "web.jsonl.gz").is_file(), "missing web capture")
+        return
     if args.command in ("volume", "pull"):
         devices = [getattr(args, k) for k in DEVICES if getattr(args, k)]
         if len(devices) > 1:

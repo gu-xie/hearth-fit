@@ -125,16 +125,26 @@ impl History {
 
 pub(super) fn project(db: &Database, scope: &str, revision: i64) -> Result<Projection> {
     let conn = db.conn();
+    let mut stmt = conn.prepare(
+        "SELECT kind,id,data_json FROM canonical_v1_records
+        WHERE valid_to IS NULL AND data_json IS NOT NULL ORDER BY kind,id",
+    )?;
+    let rows = stmt.query([])?;
+    from_rows(db, scope, revision, rows)
+}
+
+pub(super) fn from_rows(
+    db: &Database,
+    scope: &str,
+    revision: i64,
+    mut rows: rusqlite::Rows<'_>,
+) -> Result<Projection> {
+    let conn = db.conn();
     let (zone, next_wake): (String, Option<i64>) = conn.query_row(
         "SELECT reporting_time_zone,next_wake FROM canonical_v1_meta WHERE id=1",
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let mut stmt = conn.prepare(
-        "SELECT kind,id,data_json FROM canonical_v1_records
-        WHERE valid_to IS NULL AND data_json IS NOT NULL ORDER BY kind,id",
-    )?;
-    let mut rows = stmt.query([])?;
     let mut days = BTreeMap::new();
     let mut workouts = Vec::new();
     #[cfg(test)]

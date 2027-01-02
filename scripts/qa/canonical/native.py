@@ -1,5 +1,7 @@
 """Build and collect independent SQLCipher and browser fixture captures on an integrated checkout."""
 
+import gzip
+import json
 import os
 import re
 import shutil
@@ -59,6 +61,7 @@ def ios(work, device, exports=None, port=None, full=False):
         if full:
             (work / "qa-full").touch()
         name = "CanonicalPages.swift"
+        shutil.copyfile(HERE / "native/CanonicalVolume.swift", tests / "CanonicalVolume.swift")
     shutil.copyfile(HERE / "native" / name, tests / name)
     run(work, ["xcodebuild", "test", "-scheme", "HearthFitCore-Package",
                "-destination", "platform=iOS Simulator,id=" + device,
@@ -124,7 +127,14 @@ def collect(platform, device, exports):
         return result
 
 
-def measure_pages(device, port, full=False):
+def join_volume(evidence, role, path, header):
+    evidence.mkdir(parents=True, exist_ok=True)
+    with (evidence / (role + ".jsonl.gz")).open("xb") as out, path.open("rb") as source:
+        out.write(gzip.compress((json.dumps(dict(header, role=role)) + "\n").encode()))
+        shutil.copyfileobj(source, out)
+
+
+def measure_pages(device, port, full=False, extra=(), evidence=None):
     def results(read):
         result = dict(durable_ns=load(read("durable.json")), phases=load(read("phases.json")))
         if full:
@@ -134,7 +144,13 @@ def measure_pages(device, port, full=False):
     if not device.startswith("emulator-"):
         with tempfile.TemporaryDirectory(dir=Path.home(), prefix="canonical-pages-") as directory:
             work = Path(directory)
+            if full and evidence:
+                (work / "qa-export").touch()
             ios(work, device, port=port, full=full)
+            if full and evidence:
+                header = load((work / "volume.json").read_text())
+                for role in ("ios_store", "ios_model"):
+                    join_volume(evidence, role, work / (role + ".body.gz"), header)
             return results(lambda file: (work / file).read_text())
     require(re.fullmatch(r"emulator-[0-9]+", device), "expected emulator serial")
     adb = ["adb", "-s", device]
@@ -144,10 +160,26 @@ def measure_pages(device, port, full=False):
         result = subprocess.check_output(adb + [
             "shell", "am", "instrument", "-w", "-e", "class",
             "app.hearthfit.android.ui.health.CanonicalPages", "-e", "port", local,
-            "-e", "full", str(full).lower(),
+            "-e", "full", str(full).lower(), *extra,
             "app.hearthfit.android.replicatest.test/androidx.test.runner.AndroidJUnitRunner",
         ], stderr=subprocess.DEVNULL)
         require(b"OK (1 test)" in result, "Android 90-day transport or publication failed")
         return results(lambda file: read_android(device, file).decode())
     finally:
         subprocess.check_call(adb + ["reverse", "--remove", "tcp:" + local])
+
+
+def android_volume(device, port, evidence):
+    """Collect closed gzip files after the encrypted database has been released."""
+    result = measure_pages(device, port, full=True, extra=["-e", "export", "true"])
+    adb = ["adb", "-s", device, "exec-out", "run-as", "app.hearthfit.android.replicatest"]
+    header = load(subprocess.check_output(adb + ["cat", "files/volume.json"]).decode())
+    evidence.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=evidence) as tmp:
+        for role in ("android_store", "android_model"):
+            path = Path(tmp) / (role + ".body.gz")
+            with path.open("xb") as out:
+                subprocess.run(adb + ["cat", "files/" + path.name], stdout=out, check=True)
+            join_volume(evidence, role, path, header)
+            subprocess.run(adb + ["rm", "files/" + path.name], check=True)
+    return result

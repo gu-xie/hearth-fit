@@ -78,6 +78,9 @@ class CanonicalPages {
                     if (full) {
                         File(context.cacheDir, "pull.json").writeText(
                             """{"start_ns":$start,"durable_ns":$durable,"before":0,"after":$expected,"expected":$expected,"records":$expected,"bytes":$traffic}""")
+                        if (InstrumentationRegistry.getArguments().getString("export") == "true") {
+                            restored.exportVolume(context.filesDir)
+                        }
                         fun changes(db: CanonicalReplica, op: Int): Long {
                             val request = db.position()
                             check(request.operation == "changes")

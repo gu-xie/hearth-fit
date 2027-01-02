@@ -100,6 +100,9 @@ import Testing
             let pull = ["start_ns": start, "durable_ns": durable, "before": 0, "after": count,
                         "expected": count, "records": count, "bytes": received]
             try JSONEncoder().encode(pull).write(to: root.appending(path: "pull.json"))
+            if FileManager.default.fileExists(atPath: root.appending(path: "qa-export").path) {
+                try exportVolume(reopened, root)
+            }
             func changes(_ replica: CanonicalReplica, _ op: UInt8) throws -> UInt64 {
                 let request = try replica.request
                 try #require(request.operation == .changes)

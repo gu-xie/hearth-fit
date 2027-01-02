@@ -6,9 +6,9 @@ can run the hosted checks by itself. For local integration, use a clean archive 
 the combined tree so no signing material, device stores or user data are copied.
 
 ```sh
-git fetch origin main p0/242-vault-replication p0/242-android-replica
+git fetch origin main p0/242-android-replica
 git merge-base --is-ancestor origin/main HEAD
-git merge-base --is-ancestor origin/p0/242-vault-replication origin/p0/242-android-replica
+git merge-base --is-ancestor origin/main origin/p0/242-android-replica
 tree=$(git merge-tree --write-tree HEAD origin/p0/242-android-replica) || exit 1
 work=$(mktemp -d "$HOME/canonical-qa.XXXXXXXX")
 git archive "$tree" | tar xf - -C "$work"
@@ -98,10 +98,20 @@ signing. The separate 0.2.6 release has no dependency on this gate.
   source copy. Use the simulator probe described in ../ios-replica/README.md
   for the iOS launch marker.
 
-The small capture, volume reference and native window tests are runnable
-here. The large phone and browser stream exporters and candidate-wide
-performance recording are still outstanding. A successful hosted run or a
-video of the small fixtures cannot clear the full release gate.
+After generating vault.jsonl.gz, run the web exporter with Node 24 or newer.
+
+```sh
+python3 scripts/qa/canonical/release.py web --evidence "$evidence"
+```
+
+The Rust test projects every reporting date through the dashboard and
+checks each workout detail against its redacted index entry. Node runs the
+dashboard JavaScript models over this stream. The native exporters query
+their reopened stores and compare each screen selection to persisted rows.
+Complete reporting dates partition this synthetic history, so each workout
+and active day contributes to exactly one partition. The verifier independently
+checks the ordered union and global totals. The Chrome fixture tests remain
+necessary for DOM behavior, overlap, sleep, strength and mixed-source inputs.
 
 ### Offline iOS launch series
 
@@ -130,10 +140,14 @@ With the integrated Android instrumentation APK installed, or an isolated
 simulator test package, run one client per invocation.
 
 ```sh
-python3 scripts/qa/canonical/release.py pull --android "$ANDROID_SERIAL"
-python3 scripts/qa/canonical/release.py pull --pro "$PRO_UDID"
+python3 scripts/qa/canonical/release.py pull --android "$ANDROID_SERIAL" --evidence "$evidence"
+python3 scripts/qa/canonical/release.py pull --pro "$PRO_UDID" --evidence "$evidence"
 python3 scripts/qa/canonical/release.py pull --duo "$DUO_UDID"
 ```
+
+Passing --evidence also captures the store and model before consuming
+changes. Use one simulator for the iOS streams and measure both phones.
+Files are created exclusively in a fresh evidence directory.
 
 The full transfer reads version intervals at revision 242 while a body import
 commits. The phone measures through terminal SQLCipher publication, checks

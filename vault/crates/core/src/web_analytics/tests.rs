@@ -811,3 +811,105 @@ fn new_year_release_projection() -> Result<()> {
     }
     Ok(())
 }
+
+// Partition only the synthetic test input, by complete reporting day.
+// Each row still runs through the production allowlist and detail selector.
+// The browser model rejoins these scoped keys with pre-redaction inputs.
+#[test]
+#[ignore = "requires the full synthetic volume export"]
+fn canonical_web_volume() -> Result<()> {
+    use std::io::{BufRead, BufReader, BufWriter, Write};
+    use std::process::{Command, Stdio};
+    let dir =
+        std::path::PathBuf::from(std::env::var_os("CANONICAL_WEB_VOLUME").context("evidence")?);
+    let mut reader = Command::new("gzip")
+        .arg("-dc")
+        .arg(dir.join("vault.jsonl.gz"))
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut lines = BufReader::new(reader.stdout.take().unwrap()).lines();
+    let header: Value = serde_json::from_str(&lines.next().context("header")??)?;
+    ensure!(
+        header["revision"] == 242
+            && header["reporting_time_zone"] == "UTC"
+            && header["reporting_date"] == "2027-01-01"
+            && header["role"] == "vault"
+    );
+    let output = std::fs::File::create_new(dir.join("web-wire.jsonl.gz"))?;
+    let mut writer = Command::new("gzip")
+        .arg("-1")
+        .stdin(Stdio::piped())
+        .stdout(output)
+        .spawn()?;
+    let mut out = BufWriter::new(writer.stdin.take().unwrap());
+    let db = Database::open_in_memory(&MasterKey::from_bytes([31; 32]))?;
+    db.conn().execute(
+        "UPDATE canonical_v1_meta SET reporting_time_zone='UTC',revision=242",
+        [],
+    )?;
+    let mut statement = db
+        .conn()
+        .prepare("SELECT value->>'$.kind',value->>'$.id',value->'$.data' FROM json_each(?)")?;
+    let mut partition = Vec::new();
+    let mut days = BTreeMap::new();
+    let mut singletons = Vec::new();
+    let mut date = String::new();
+    let mut count = 0;
+    let mut publish = |items: &mut Vec<Value>| -> Result<()> {
+        let input = serde_json::to_string(items)?;
+        let mut view = canonical::from_rows(&db, "synthetic", 242, statement.query([input])?)?;
+        let day = view.day(view.first);
+        let mut workouts = Vec::new();
+        for index in 0..view.entries.len() {
+            let key = view.entries[index].row["key"].as_str().unwrap().to_owned();
+            let mut detail = view.report(&db, &Selector::Workout { key })?;
+            ensure!(
+                detail["workout"] == view.entries[index].row
+                    && detail["sets"].as_array().unwrap().is_empty()
+            );
+            workouts.push(detail["workout"].take());
+        }
+        let history = view.canonical.as_ref().unwrap();
+        writeln!(
+            out,
+            "{}",
+            json!({"canonical":history.overview, "day":day,
+            "workouts":workouts, "inputs":history.inputs,"revision":view.revision})
+        )?;
+        items.clear();
+        Ok(())
+    };
+    for line in lines {
+        let mut item: Value = serde_json::from_str(&line?)?;
+        let row = item["record"].take();
+        count += 1;
+        match row["kind"].as_str() {
+            Some("day") => {
+                ensure!(days
+                    .insert(row["id"].as_str().unwrap().to_owned(), row.to_string())
+                    .is_none());
+            }
+            Some("today" | "sources") => singletons.push(row),
+            Some("workout") => {
+                let next = row["data"]["date"].as_str().unwrap();
+                if date != next {
+                    if !partition.is_empty() {
+                        publish(&mut partition)?;
+                    }
+                    date = next.to_owned();
+                    partition.extend(singletons.iter().cloned());
+                    partition.push(serde_json::from_str(
+                        &days.remove(next).context("missing reporting day")?,
+                    )?);
+                }
+                partition.push(row);
+            }
+            _ => anyhow::bail!("bad volume key"),
+        }
+    }
+    publish(&mut partition)?;
+    ensure!(count == 4_800_002 && days.is_empty() && reader.wait()?.success());
+    drop(out);
+    ensure!(writer.wait()?.success());
+    Ok(())
+}
