@@ -609,3 +609,41 @@ fn canonical_publication_updates_daily_detail_and_zones_together() -> Result<()>
     assert!(cache.needs_publication(&db, NOW + 6 * 3_600_000)?);
     Ok(())
 }
+
+#[test]
+fn canonical_sleep_keeps_published_night_and_adds_only_nonoverlapping_naps() -> Result<()> {
+    let mut db = Database::open_in_memory(&MasterKey::from_bytes([18; 32]))?;
+    let date = date_from_timestamp_ms(NOW, 0);
+    let hour = 3_600_000;
+    let wake = NOW + 7 * hour;
+    let nap = NOW + 14 * hour;
+    crate::canonical_triage::ingest_canonical_health_batch(
+        &mut db,
+        "ios",
+        "watch",
+        &serde_json::from_value(json!({"sleep_sessions": [
+            {"origin_record_id": "overlap", "start_ms": wake - 9 * hour,
+             "end_ms": wake, "asleep_duration_ms": 9 * hour},
+            {"origin_record_id": "nap", "start_ms": nap, "end_ms": nap + hour,
+             "asleep_duration_ms": hour}
+        ]}))?,
+    )?;
+    let days = BTreeMap::from([(
+        date,
+        json!({"sleep": {"start_ms": wake - 8 * hour, "end_ms": wake,
+            "asleep_ms": 8 * hour, "ecosystem": "health_connect", "stages": []}}),
+    )]);
+    let report = crate::sleep_report::canonical_sleep(
+        &db,
+        &days,
+        chrono_tz::UTC,
+        date,
+        8.0,
+        nap + hour,
+        false,
+    )?;
+    assert_eq!(report["sleep_night"]["asleep_ms"], 8 * hour);
+    assert_eq!(report["sleep_naps"].as_array().unwrap().len(), 1);
+    assert_eq!(report["sleep_naps"][0]["start_ms"], nap);
+    Ok(())
+}

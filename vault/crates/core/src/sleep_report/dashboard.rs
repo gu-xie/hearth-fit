@@ -145,6 +145,8 @@ pub(crate) fn canonical_sleep(
     now: i64,
     trends: bool,
 ) -> Result<BTreeMap<&'static str, Value>> {
+    use crate::canonical_triage::reconciled_nights;
+    use crate::dedupe_bridge::{report_state, SleepState};
     use anyhow::Context;
     use chrono::{DateTime, Offset};
     let local = |ms| {
@@ -198,8 +200,10 @@ pub(crate) fn canonical_sleep(
             headline: String::new(),
         });
     }
-    let engine = crate::dedupe_bridge::load_dedupe_engine(db)?;
-    for n in reconciled_nights(&engine) {
+    let (state, _) = report_state::<SleepState>(db)?;
+    let sessions = state.sleep_sessions.into_iter().collect();
+    let winners = reconciled_nights(&sessions, &state.policy);
+    for n in &winners {
         if n.end_ms > now || n.end_ms <= n.start_ms || n.asleep_duration_ms <= 0 {
             continue;
         }
@@ -221,10 +225,10 @@ pub(crate) fn canonical_sleep(
             n.start_ms,
             n.end_ms,
             n.asleep_duration_ms,
-            stored_stages(&n),
+            stored_stages(n),
         )?);
     }
-    enrich(db, &engine, &mut days, goal, 0, false)?;
+    enrich(db, &sessions, &winners, &mut days, goal, 0, false)?;
     for i in 0..days.len() {
         let (past, tail) = days.split_at_mut(i);
         let day = &mut tail[0];

@@ -1,6 +1,6 @@
 import { buildSync } from "esbuild";
 import { chromium, type Page } from "playwright-core";
-import { expect, it } from "vitest";
+import { expect, inject, it } from "vitest";
 import { createApp } from "../app";
 import { analyticsFixture } from "./analyticsFixture";
 import { syntheticDashboard } from "./syntheticDashboard";
@@ -21,7 +21,7 @@ const stored = (page: Page) => page.evaluate<number | undefined>(`new Promise(re
 it("restores a scoped snapshot, recovers on restart and clears on revoke and offline sign-out", async () => {
   const script = buildSync({entryPoints:["src/index.ts"],bundle:true,write:false,format:"esm"}).outputFiles[0].text;
   const fixture = await createTestD1(script);
-  const browser = await chromium.launch({channel:"chrome",headless:true});
+  const browser = await chromium.connect(inject("dashboardChrome"));
   const dir = process.env.DASHBOARD_VIDEO;
   const viewport = {width:1280,height:860};
   const context = await browser.newContext({viewport, recordVideo:dir ? {dir,size:viewport} : undefined});

@@ -1,6 +1,6 @@
 import { buildSync } from "esbuild";
 import { chromium, type BrowserContextOptions } from "playwright-core";
-import { expect } from "vitest";
+import { expect, inject } from "vitest";
 import { createApp } from "../app";
 import { createTestD1, linkPrimaryVault, makeEnv, makeOAuthClient, OWNER_IDENTITY, signInWeb } from "./testHelpers";
 
@@ -32,10 +32,10 @@ async function linkedWorker() {
 }
 
 export async function browserRelay(options:BrowserContextOptions) {
-  // Start a fresh browser alongside the authenticated Worker. If either
+  // Open a fresh connection alongside the authenticated Worker. If either
   // fails, wait for the other resource so it can be closed too.
   const [client, server] = await Promise.allSettled([
-    chromium.launch({channel:"chrome",headless:true}),
+    chromium.connect(inject("dashboardChrome")),
     linkedWorker(),
   ]);
   if (client.status==="rejected") {
