@@ -51,9 +51,9 @@ class CanonicalPages {
                         traffic += length + 4L
                         val sealed = ByteArray(length).also(input::readFully)
                         split(0)
-                        val body = codec.open("GET", "/api/v1/sync/canonical/v1/snapshot", sealed)
+                        val body = decodeCanonicalResponse(codec.open("GET", "/api/v1/sync/canonical/v1/snapshot", sealed))
                         split(1)
-                        val position = replica.applyPage(replica.position(), body.decodeToString())
+                        val position = replica.applyPage(replica.position(), body)
                         split(2)
                     } while (position.next != null)
                     val durable = SystemClock.elapsedRealtimeNanos()
@@ -84,7 +84,7 @@ class CanonicalPages {
                             output.write(java.nio.ByteBuffer.allocate(9).put(op.toByte()).putLong(request.revision).array())
                             val packet = ByteArray(input.readInt()).also(input::readFully)
                             val body = codec.open("GET", "/api/v1/sync/canonical/v1/changes", packet)
-                            check(db.applyPage(request, body.decodeToString()).next == null)
+                            check(db.applyPage(request, decodeCanonicalResponse(body)).next == null)
                             return packet.size + 13L
                         }
                         changes(restored, 253)

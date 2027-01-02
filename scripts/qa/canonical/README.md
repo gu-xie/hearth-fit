@@ -144,3 +144,12 @@ and include the probe request for the unchanged measurement. For window runs
 the phase arrays contain receive (including server wait), envelope open, and
 apply through commit. Swift breaks out page decoding before apply. Android
 also reports ART bytes allocated after the three timing columns.
+
+### Storage at initial population
+
+Each volume run on main with schema 15 performs a TRUNCATE WAL checkpoint
+after the last committed row. It requires zero busy, log and checkpoint
+counters, and measures database, WAL and SHM lengths before closing the
+writer. The #252 starting population at a029e2c is 3,392,880,640 decimal
+bytes. A total over 3,732,168,704 blocks release. Never count the year of
+projected growth or an uncheckpointed WAL as extra space in this comparison.

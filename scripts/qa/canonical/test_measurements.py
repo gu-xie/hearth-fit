@@ -1,6 +1,6 @@
 import unittest
 
-from measurements import GateError, performance
+from measurements import GateError, performance, PROJECTED_BYTES, storage
 
 
 def sample():
@@ -40,3 +40,12 @@ class Budgets(unittest.TestCase):
         run["pages"].pop()
         with self.assertRaises(GateError):
             performance(run)
+
+    def test_checkpoint_counts_sidecars_and_rejects_one_byte_over(self):
+        total = PROJECTED_BYTES * 11 // 10
+        files = dict(db_bytes=total - 32768, shm_bytes=32768, wal_bytes=0, total_bytes=total)
+        self.assertEqual(storage(files)["maximum_bytes"], total)
+        for bad in (dict(shm_bytes=32769, total_bytes=total + 1), dict(total_bytes=total - 1),
+                    dict(wal_bytes=1, db_bytes=total - 32769), dict(shm_bytes=0, db_bytes=total)):
+            with self.assertRaises(GateError):
+                storage({**files, **bad})

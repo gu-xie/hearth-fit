@@ -855,6 +855,7 @@ internal class VaultHealthUploadClient(
     internal fun replicaPage(position: ReplicaPosition): String {
         val path = "/api/v1/sync/canonical/v1/${position.operation}"
         val url = endpoint(path).newBuilder()
+        url.addQueryParameter("encoding", "zlib")
         position.cursor?.let { url.addQueryParameter("cursor", it) }
         return executeEncrypted(Request.Builder().url(url.build()).get(), path)
     }
@@ -986,7 +987,10 @@ internal class VaultHealthUploadClient(
             }
             val rawBody = response.body?.bytes()
                 ?: throw IOException("Missing canonical health response body")
-            return e2eeCodec.open(request.method, canonicalPath, rawBody).decodeToString()
+            val body = e2eeCodec.open(request.method, canonicalPath, rawBody)
+            return if (canonicalPath.startsWith("/api/v1/sync/canonical/v1/")) {
+                decodeCanonicalResponse(body)
+            } else body.decodeToString()
         }
     }
 
@@ -1434,5 +1438,28 @@ private fun formatSleepGoalHours(hours: Double): String {
         formatted.endsWith("00") -> String.format(Locale.US, "%.1f", hours)
         formatted.endsWith("0") -> formatted.dropLast(1)
         else -> formatted
+    }
+}
+
+// Invoked only after sender authentication. Plain JSON is valid even when
+// compression was requested. Never accept a prefix of a malformed stream.
+internal fun decodeCanonicalResponse(body: ByteArray): String {
+    if (body.firstOrNull()?.toInt() != 0x78) return body.decodeToString(throwOnInvalidSequence = true)
+    val inflater = java.util.zip.Inflater()
+    try {
+        inflater.setInput(body)
+        val out = java.io.ByteArrayOutputStream()
+        val block = ByteArray(32768)
+        while (!inflater.finished()) {
+            val count = inflater.inflate(block)
+            if (count == 0 && !inflater.finished()) throw VaultProtocolException()
+            out.write(block, 0, count)
+        }
+        if (inflater.remaining != 0) throw VaultProtocolException()
+        return out.toByteArray().decodeToString(throwOnInvalidSequence = true)
+    } catch (_: java.util.zip.DataFormatException) {
+        throw VaultProtocolException()
+    } finally {
+        inflater.end()
     }
 }

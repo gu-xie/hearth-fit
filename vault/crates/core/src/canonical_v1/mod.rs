@@ -1,5 +1,18 @@
 //! The writer publishes one immutable version per changed key. Readers pin a
 //! revision and seek by the keys documented in docs/sync/canonical-v1.md.
+/// Compress each complete response independently before v2 authentication.
+/// Keep raw JSON when compression would expand it. JSON starts with '{',
+/// while a zlib stream uses the CMF byte 0x78 for a 32K DEFLATE window.
+pub fn encode_page(json: Vec<u8>, zlib: bool) -> Vec<u8> {
+    if zlib {
+        let encoded = miniz_oxide::deflate::compress_to_vec_zlib(&json, 1);
+        if encoded.len() < json.len() {
+            return encoded;
+        }
+    }
+    json
+}
+
 mod activity;
 pub(crate) mod archive;
 mod days;

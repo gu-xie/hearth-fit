@@ -63,6 +63,25 @@ fn main() -> Result<()> {
         params![REVISION, today],
     )?;
     tx.commit()?;
+    // Measure all three files while the writer still owns the WAL and SHM.
+    // Closing the last handle first can silently remove both sidecars.
+    let checkpoint = db
+        .conn()
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+    ensure!(checkpoint == (0, 0, 0), "checkpoint busy or incomplete");
+    let main = path.metadata()?.len();
+    let wal = path.with_extension("db-wal").metadata()?.len();
+    let shm = path.with_extension("db-shm").metadata()?.len();
+    let total = main + wal + shm;
+    let disk = json!({"db_bytes":main,"wal_bytes":wal,"shm_bytes":shm,"total_bytes":total});
+    eprintln!("Post-TRUNCATE {disk}");
+    ensure!(wal == 0 && shm > 0 && main > 0);
     drop(db);
     let db = Database::open_file_readonly(&path, &key)?;
     let (records,bytes):(u64,u64)=db.conn().query_row("SELECT COUNT(*), SUM(length(CAST(data_json AS BLOB))) FROM canonical_v1_records WHERE valid_to IS NULL AND data_json IS NOT NULL",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
@@ -113,7 +132,7 @@ fn main() -> Result<()> {
     let pages = concurrent_reads(&path, &key, today)?;
     println!(
         "{}",
-        json!({"concurrent_imports":if pages.is_empty() { 1 } else { pages.len() },"pages_ns":pages,"records":records,"payload_bytes":bytes,"revision":REVISION,"reporting_time_zone":"UTC","reporting_date":today,"snapshot":hash})
+        json!({"storage":disk,"concurrent_imports":if pages.is_empty() { 1 } else { pages.len() },"pages_ns":pages,"records":records,"payload_bytes":bytes,"revision":REVISION,"reporting_time_zone":"UTC","reporting_date":today,"snapshot":hash})
     );
     Ok(())
 }
@@ -270,6 +289,7 @@ struct Snapshot<'a> {
     vault: &'a E2eeKeypair,
     recipient: &'a str,
     frame: Vec<u8>,
+    zlib: bool,
     index: usize,
 }
 
@@ -284,6 +304,7 @@ impl<'a> Snapshot<'a> {
             vault,
             recipient,
             frame: header(),
+            zlib: std::env::var_os("CANONICAL_ANDROID_ENCODING").is_some(),
             index: 0,
         }
     }
@@ -302,18 +323,21 @@ impl<'a> Snapshot<'a> {
     fn flush(&mut self, terminal: bool) -> Result<()> {
         self.index += 1;
         finish(&mut self.frame, (!terminal).then_some(self.index));
+        let body = pulsebridge_core::canonical_v1::encode_page(
+            std::mem::replace(&mut self.frame, header()),
+            self.zlib,
+        );
         let sealed = serde_json::to_vec(&pulsebridge_core::e2ee::seal_authenticated_envelope(
             self.vault,
             self.recipient,
             "synthetic",
             "GET",
             "/api/v1/sync/canonical/v1/snapshot",
-            &self.frame,
+            &body,
         )?)?;
         self.socket
             .write_all(&u32::try_from(sealed.len())?.to_be_bytes())?;
         self.socket.write_all(&sealed)?;
-        self.frame = header();
         Ok(())
     }
 }
@@ -350,7 +374,7 @@ fn full_pull(
     use pulsebridge_core::canonical_triage::ingest_canonical_health_batch;
     let db = Database::open_file_readonly(path, key)?;
     let mut q = db.conn().prepare(
-        "SELECT kind,id,revision,data_json FROM canonical_v1_records
+        "SELECT kind,id,revision,vault_unpack(data_json) FROM canonical_v1_records
         WHERE revision<=?1 AND (valid_to IS NULL OR valid_to>?1) AND data_json IS NOT NULL
         ORDER BY kind,id",
     )?;
@@ -393,7 +417,7 @@ fn full_pull(
             ensure!(head == checkpoint && writer.conn().total_changes() == before);
         }
         let mut query = writer.conn().prepare(
-            "SELECT revision,kind,id,data_json,replaced_by FROM canonical_v1_records
+            "SELECT revision,kind,id,vault_unpack(data_json),replaced_by FROM canonical_v1_records
             WHERE revision>?1 AND revision<=?2 ORDER BY revision,kind,id",
         )?;
         let mut changes = Vec::new();
@@ -407,6 +431,10 @@ fn full_pull(
             &json!({"version":1,"reporting_time_zone":"UTC","revision":head,
             "records":changes,"next_cursor":null,"changes_cursor":format!("checkpoint-{head}")}),
         )?;
+        let body = pulsebridge_core::canonical_v1::encode_page(
+            body,
+            std::env::var_os("CANONICAL_ANDROID_ENCODING").is_some(),
+        );
         let wire = serde_json::to_vec(&pulsebridge_core::e2ee::seal_authenticated_envelope(
             vault,
             recipient,

@@ -164,6 +164,19 @@ class MergedHistoryTest {
     }
 
     @Test
+    fun canonicalEncodingIsLosslessAndRejectsTrailingOrTruncatedInput() {
+        val json = """{"records":["café","夜"]}"""
+        val out = java.io.ByteArrayOutputStream()
+        java.util.zip.DeflaterOutputStream(out).use { it.write(json.encodeToByteArray()) }
+        val packed = out.toByteArray()
+        assertEquals(json, decodeCanonicalResponse(packed))
+        assertEquals(json, decodeCanonicalResponse(json.encodeToByteArray()))
+        for (broken in listOf(packed + byteArrayOf(1), packed.copyOf(packed.size - 1))) {
+            assertTrue(runCatching { decodeCanonicalResponse(broken) }.isFailure)
+        }
+    }
+
+    @Test
     fun rejectsPlaintextAndSurfacesRevocation() {
         val cursor = "opaque?+/%=#"
         assertEquals("{}", client().replicaPage(ReplicaPosition(changes = cursor)))

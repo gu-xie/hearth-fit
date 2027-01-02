@@ -68,3 +68,17 @@ def performance(run):
     unchanged(delta, full)
     return dict(records=records, pull_ns=elapsed, full_bytes=full["bytes"], pages=len(samples),
                 p95_ns=p95, offline_ns=launch, changed=delta["changed"], delta_bytes=delta["bytes"])
+
+
+# #252 at a029e2c, decimal bytes at the starting population. The annual
+# growth scenarios and the pre-checkpoint WAL are not additional headroom.
+PROJECTED_BYTES = 3_392_880_640
+
+
+def storage(files):
+    counters(files, "db_bytes wal_bytes shm_bytes total_bytes")
+    measured = files["db_bytes"] + files["wal_bytes"] + files["shm_bytes"]
+    require(files["db_bytes"] > 0 and files["wal_bytes"] == 0 and files["shm_bytes"] > 0
+            and files["total_bytes"] == measured, "incomplete TRUNCATE measurement")
+    require(10 * measured <= 11 * PROJECTED_BYTES, "checkpoint footprint exceeds projection by over 10%")
+    return dict(**files, projected_bytes=PROJECTED_BYTES, maximum_bytes=11 * PROJECTED_BYTES // 10)

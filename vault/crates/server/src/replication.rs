@@ -38,6 +38,13 @@ pub(crate) fn routes() -> Router<AppState> {
 #[serde(deny_unknown_fields)]
 struct Request {
     cursor: Option<String>,
+    encoding: Option<Encoding>,
+}
+
+#[derive(Deserialize)]
+enum Encoding {
+    #[serde(rename = "zlib")]
+    Zlib,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -167,7 +174,8 @@ async fn serve(
             ),
             Error::Unavailable => unavailable(),
         })?;
-        Ok((state, headers, device, bytes))
+        let wire = canonical_v1::encode_page(bytes, request.encoding.is_some());
+        Ok((state, headers, device, wire))
     })
     .await;
     match result {
@@ -229,10 +237,12 @@ struct Record {
 const CURRENT: &str = "SELECT revision,kind,id,data_json,replaced_by FROM canonical_v1_records INDEXED BY canonical_v1_live
     WHERE (kind,id) > (?1,?2) AND revision <= ?3 AND valid_to IS NULL
       AND data_json IS NOT NULL ORDER BY kind,id";
-const LIVE: &str = "SELECT revision,kind,id,vault_unpack(data_json),replaced_by FROM canonical_v1_records
+const LIVE: &str =
+    "SELECT revision,kind,id,vault_unpack(data_json),replaced_by FROM canonical_v1_records
     WHERE (kind,id) > (?1,?2) AND revision <= ?3 AND (valid_to IS NULL OR valid_to > ?3)
       AND data_json IS NOT NULL ORDER BY kind,id";
-const EVENTS: &str = "SELECT revision,kind,id,vault_unpack(data_json),replaced_by FROM canonical_v1_records
+const EVENTS: &str =
+    "SELECT revision,kind,id,vault_unpack(data_json),replaced_by FROM canonical_v1_records
     WHERE (revision,kind,id) > (?1,?2,?3) AND revision <= ?4 ORDER BY revision,kind,id";
 
 fn page(

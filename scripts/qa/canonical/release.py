@@ -12,7 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from measurements import GateError, performance, require
+from measurements import GateError, performance, require, storage
 from native import OPERATIONS, collect, measure_pages, run
 from parity import ROOT, compare, contract, load, model_hashes
 from scenario import CLOCKS, check_history
@@ -101,6 +101,9 @@ def volume(evidence=None, device=None, full=False):
     command = ["cargo", "run", "--release", "--locked", "--manifest-path",
                "vault/Cargo.toml", "-p", "pulsebridge-core", "--example", "canonical_release"]
     env.pop("CANONICAL_PHONE_PAGES", None)
+    env.pop("CANONICAL_ANDROID_ENCODING", None)
+    if device and device.startswith("emulator-"):
+        env["CANONICAL_ANDROID_ENCODING"] = "1"
     if device:
         env["CANONICAL_PHONE_PAGES"] = "1"
     with subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
@@ -119,6 +122,7 @@ def volume(evidence=None, device=None, full=False):
         path.unlink()
     result = load(data.decode())
     require(result["records"] == SCALE, "wrong pinned row count")
+    result["storage"] = storage(result["storage"])
     if device:
         result.update(samples)
     if full:
