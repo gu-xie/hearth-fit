@@ -332,8 +332,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
         val zone = ZoneId.systemDefault()
         val now = Instant.now()
         val adapter = app.healthConnectAdapter
-        var pulled = false
-        var uploaded = false
+        val refresh = HistoryReplicaRefresh(::pull)
         if (consented && adapter.available) {
             val granted = adapter.getGrantedPermissions()
             val limited = HealthConnectReadSet.READ_HEALTH_DATA_HISTORY !in granted
@@ -345,9 +344,6 @@ internal class HistoryController(private val app: HearthFitApplication) {
             else if (state.value.run?.manual == true) throw SecurityException()
             var needsFlush = state.value.queuedTypes.isNotEmpty()
             val saved = cache.checkpoint(identity)
-            // A process may have stopped after the final recent receipt but
-            // before the merged page was saved.
-            var interrupted = saved.cursors.values.any { !it.scanned }
             active(ticket) { mutableState.value = state.value.copy(receipts = saved.cursors.mapValues { it.value.counts }) }
             var checkpoint: HistoryProgress? = null
             fun publish(progress: HistoryProgress) {
@@ -379,7 +375,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
                 upload = { batch ->
                     val ack = client.uploadHealthBatch(batch).getOrThrow()
                     val count = ack.verifiedFor(batch).accepted.toInt()
-                    uploaded = true
+                    refresh.uploaded()
                     updateRun { it.acknowledged(count, System.currentTimeMillis()) }
                     ack
                 },
@@ -394,12 +390,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
                         needsFlush = false
                         app.syncPendingLocalHealthToVault()?.getOrThrow()
                     }
-                    if ((!pulled || uploaded || interrupted) && state.value.queuedTypes.isEmpty()) {
-                        pull()
-                        pulled = true
-                    }
-                    interrupted = false
-                    uploaded = false
+                    if (state.value.queuedTypes.isEmpty()) refresh.recentReady()
                 },
                 onWindow = { done, total, type ->
                     updateRun {
@@ -430,7 +421,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
                 }
             }
         }
-        if (!pulled || uploaded) pull()
+        refresh.finish()
     }
 
     private val VaultSyncCredentials.identity: String get() = "$deviceId/$vaultPublicKeyHex"
