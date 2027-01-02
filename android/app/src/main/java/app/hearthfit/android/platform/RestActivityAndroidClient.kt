@@ -25,7 +25,7 @@ class RestActivityAndroidClient(
 
     override val areActivitiesEnabled: Boolean
         get() {
-            if (!RestTimerService.hasNotificationPermission(appContext)) return false
+            if (!canPostNotifications(appContext)) return false
             val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = manager.getNotificationChannel(RestTimerService.CHANNEL_ID_LIVE)
             if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) {

@@ -32,7 +32,7 @@ Run these commands from the repository root.
 
 ```sh
 cd android
-./gradlew :core:test :app:assembleDebug :app:assembleDebugAndroidTest
+./gradlew :app:lintRelease :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
 # With a device or emulator connected
 ./gradlew :app:connectedDebugAndroidTest
 ```
@@ -49,7 +49,7 @@ Copy `android/keystore.properties.example` to `android/keystore.properties`. Ent
 
 ```sh
 cd android
-./gradlew :app:lintVitalRelease :app:assembleRelease :app:bundleRelease
+./gradlew :app:lintRelease :app:assembleRelease :app:bundleRelease
 ```
 
 Without the local signing file Gradle produces unsigned release artifacts. Signed outputs are under `android/app/build/outputs/apk/release/` and `android/app/build/outputs/bundle/release/`.
