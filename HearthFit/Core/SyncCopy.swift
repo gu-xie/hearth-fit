@@ -59,6 +59,10 @@ enum SyncCopy {
     static func minutes(value: String) -> String { "\(value) min" }
     static func hours(value: String) -> String { "\(value) h" }
     static func days(value: String) -> String { "\(value) d" }
+    static let lastImportFinished = "Last import · Finished"
+    static let lastImportCancelled = "Last import · Cancelled"
+    static let lastImportReplaced = "Last import · Replaced"
+    static func lastImportError(code: String) -> String { "Last import · Error \(code)" }
     static let missing = "—"
     static let workouts = "Workouts"
     static let sleep = "Sleep"

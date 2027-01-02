@@ -179,7 +179,11 @@ export interface VaultRegisterRequest {
   replace_vault_id?: string;
 }
 
+export type TransferEndReason = "finished" | "cancelled" | "superseded" | "lost_owner" | "error";
+
 export interface TransferProgress {
+  endReason?: TransferEndReason;
+  errorCode?: string;
   paused?: true; // Hub output only. Never accepted from the phone.
   completed: number; total: number; finished: boolean;
   phase?: "recent" | "history" | "samples" | "finishing" | "complete";

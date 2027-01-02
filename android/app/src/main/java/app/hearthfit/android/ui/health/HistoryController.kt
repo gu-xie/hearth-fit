@@ -31,6 +31,7 @@ internal data class HistoryState(
     val limited: Boolean = false,
     val needsReadAccess: Boolean = false,
     val progress: HistoryProgress? = null,
+    val lastImportEnd: Int? = null,
     val paused: Boolean = false,
     val run: SyncRun? = null,
     val failure: SyncFailure? = null,
@@ -60,7 +61,9 @@ internal class HistoryController(private val app: HearthFitApplication) {
     private var reporter: HistoryReporter? = null
 
     private fun releaseReporter(code: Int) {
-        reporter?.end(code)
+        val stream = reporter ?: return
+        stream.end(code)
+        mutableState.value = state.value.copy(lastImportEnd = stream.outcome)
         reporter = null
     }
     private var generation = 0L
@@ -71,7 +74,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
 
     @Synchronized
     fun setForeground(value: Boolean) {
-        if (!value) releaseReporter(4001)
+        if (!value) releaseReporter(HistoryEnd.CANCELLED)
         foreground.value = value
         mutableState.value = state.value.copy(background = !value)
     }
@@ -126,7 +129,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
 
     @Synchronized
     fun configure(credentials: VaultSyncCredentials?) {
-        releaseReporter(if (credentials == null) 4001 else 4002)
+        releaseReporter(if (credentials == null) HistoryEnd.CANCELLED else HistoryEnd.SUPERSEDED)
         job?.cancel()
         retry?.cancel()
         generation++
@@ -149,7 +152,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
         }
         refreshChanges.set(false)
         retry?.cancel()
-        releaseReporter(4002)
+        releaseReporter(HistoryEnd.SUPERSEDED)
         job?.cancel()
         val ticket = ++generation
         val previous = state.value
@@ -340,11 +343,17 @@ internal class HistoryController(private val app: HearthFitApplication) {
                 },
                 zone = zone,
             )
+            var outcome = HistoryEnd.INCOMPLETE
             try {
                 history.run(saved, types, limited, now)
+            } catch (failure: Exception) {
+                outcome = HistoryEnd.failure(failure)
+                throw failure
             } finally {
+                // A finished receipt already closed the stream. A bare
+                // return without that receipt must never claim completion.
                 synchronized(this) {
-                    if (ticket == generation) releaseReporter(if (job?.isCancelled == true) 4001 else 1000)
+                    if (ticket == generation) releaseReporter(outcome)
                 }
             }
         }

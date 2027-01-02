@@ -1,4 +1,4 @@
-import { Transfers, type Activity, type End, type Owner } from "./transfers";
+import { closeOutcome, Transfers, type Activity, type End, type Owner } from "./transfers";
 import { parseProgress } from "./progress";
 
 // One hibernatable, write-only progress stream per phone import. The Mac
@@ -41,7 +41,7 @@ export class ImportSocket {
   close(socket: WebSocket, code: number) {
     return this.enqueue(async () => {
       const owner = socket.deserializeAttachment() as Stream;
-      await this.end(owner, code === 4001 ? "cancelled" : code === 4002 ? "superseded" : "abandoned");
+      await this.end(owner, closeOutcome(code));
     });
   }
 
@@ -52,7 +52,7 @@ export class ImportSocket {
       const p = typeof data === "string" ? parseProgress(data) : undefined;
       if (!p) {
         socket.serializeAttachment({...owner, ended:true});
-        await this.end(owner, "abandoned");
+        await this.end(owner, {error:"invalid_report"});
         socket.close(1008, "invalid progress");
         return;
       }
@@ -65,7 +65,10 @@ export class ImportSocket {
       }
       socket.serializeAttachment({...owner, started:true, ended:p.finished});
       if (p.finished) socket.close(1000, "completed");
-    }).catch(() => { socket.close(1011, "unavailable"); });
+    }).catch(async () => {
+      try { await this.end(socket.deserializeAttachment() as Stream, {error:"storage_error"}); }
+      finally { socket.close(1011, "unavailable"); }
+    });
   }
 
   activity(): Promise<Activity[]> {

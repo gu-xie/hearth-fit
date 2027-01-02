@@ -71,6 +71,17 @@ struct VaultHistoryTests {
                              calendar: fixture.calendar, goal: 480).latest == nil)
     }
 
+    @Test func importOutcomesUseOnlyProtocolCodes() {
+        #expect(HistoryEnd.failure(CancellationError()).code == 4001)
+        #expect(HistoryEnd.superseded.code == 4002)
+        #expect(HistoryEnd.description(4503) == SyncCopy.lastImportError(code: "4503"))
+        #expect(HistoryEnd.failure(URLError(.notConnectedToInternet)).code == 4101)
+        #expect(HistoryEnd.failure(SyncClientError.deviceRevoked).code == 4102)
+        #expect(HistoryEnd.failure(SyncClientError.httpError(503)).code == 4503)
+        #expect(HistoryEnd.failure(BatchTransportError.tooLarge).code == 4107)
+        #expect(HistoryEnd.failure(NSError(domain: "private detail", code: 123456)).code == 4109)
+    }
+
     @Test func progressOnlyGoesToAccountPhoneAndContainsCountsOnly() async throws {
         let fixture = HistoryFixture()
         var stream = HistoryProgress(total: 370)

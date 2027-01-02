@@ -333,8 +333,10 @@ const ACCOUNT_UI_JS = `
               finishing:history.percent < 99 ? "Sync pending" : "Finishing sync"}[history.phase];
             const eta = history.etaSeconds == null ? "Estimating time" :
               "About " + Math.max(1, Math.ceil(history.etaSeconds / 60)) + " min left";
+            const reason = {cancelled:"Sync cancelled", superseded:"Replaced by a new sync",
+              lost_owner:"Sync stopped · phone connection lost", error:"Sync error · " + history.errorCode}[history.endReason];
             row.append(el("p", null, history.finished ? "History synced" : history.paused ?
-              "Sync paused · " + history.completed.toLocaleString() + " of " + history.total.toLocaleString() + units : stage ?
+              (reason || "Sync paused") + " · " + history.completed.toLocaleString() + " of " + history.total.toLocaleString() + units : stage ?
               stage + " · " + history.percent + "% of windows · " + history.completed.toLocaleString() +
               units + " · " + eta :
               "Syncing history: " + history.completed + " of " + history.total + units));

@@ -190,14 +190,24 @@ class MergedHistoryTest {
         }
         val first = HistoryReporter { socket }
         first.report(HistoryProgress(3, 5, false))
-        first.end(4001)
+        first.end(HistoryEnd.CANCELLED)
         first.report(HistoryProgress(5, 5, true))
         val next = HistoryReporter { socket }
         next.report(HistoryProgress(5, 5, true))
-        next.end()
+        next.end(HistoryEnd.INCOMPLETE)
+        val failed = HistoryReporter { socket }
+        failed.report(HistoryProgress(1, 5, false))
+        failed.end(HistoryEnd.failure(VaultHttpException(503)))
+        assertEquals(4101, HistoryEnd.failure(IOException("private detail")))
+        assertEquals(4104, HistoryEnd.failure(SecurityException()))
+        assertEquals(4002, HistoryEnd.SUPERSEDED)
+        assertEquals(1000, next.outcome)
+        assertEquals(SyncCopy.lastImportError("4503"),
+            syncStatus(HistoryState(lastImportEnd = failed.outcome), 0).diagnostics)
         assertEquals(listOf(
             """{"completed":3,"total":5,"finished":false}""", "close 4001",
             """{"completed":5,"total":5,"finished":true}""", "close 1000",
+            """{"completed":1,"total":5,"finished":false}""", "close 4503",
         ), sent)
     }
 

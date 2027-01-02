@@ -223,25 +223,30 @@ describe("automatic enrollment, device relay and hub", () => {
       ws.accept();
       return ws;
     };
-    const row = () => db.prepare("SELECT completed,total,finished,state,updated_at FROM transfer_progress").first();
+    const row = () => db.prepare("SELECT completed,total,finished,state,updated_at,end_reason,error_code FROM transfer_progress").first();
     return {connect,report,heartbeat,row,mac,auth};
   }
 
   const counts = {completed:31,total:34,finished:false};
   const done = {completed:34,total:34,finished:true};
 
-  it("releases an unmodified 0.2.4 vault on a stale checkpoint, but protects a real legacy upload", async () => {
-    const {report,heartbeat,row,mac,auth} = await importFixture();
-    const {mf} = fixture;
+  function build6() {
     // vault-v0.2.4 account.rs sync_with_control_plane_once and state.rs
     // try_update. A successful reply REPLACES a previously latched gate.
     let blocked = true;
-    const apply = (reply: Awaited<ReturnType<typeof heartbeat>>) => {
+    const apply = (reply: {progress?:typeof counts}) => {
       const p = reply.progress;
       blocked = !!p && !p.finished && p.total > 0 && p.completed <= p.total;
     };
     const eligible = (uploads=0,quiet=60,indexing=false,writer=false) =>
       uploads === 0 && quiet >= 60 && !indexing && !writer && !blocked;
+    return {apply,eligible};
+  }
+
+  it("releases an unmodified 0.2.4 vault on a stale checkpoint, but protects a real legacy upload", async () => {
+    const {report,heartbeat,row,mac,auth} = await importFixture();
+    const {mf} = fixture;
+    const {apply,eligible} = build6();
     expect((await report(counts)).status).toBe(204);
     apply(await heartbeat());
     expect(eligible()).toBe(true);
@@ -279,41 +284,85 @@ describe("automatic enrollment, device relay and hub", () => {
     await vi.waitFor(async () => expect((await heartbeat()).progress).toEqual(counts));
 
     const next = await connect();
-    expect(await row()).toMatchObject({state:"superseded",finished:0});
+    expect(await row()).toMatchObject({state:"superseded",end_reason:"superseded",finished:0});
     const current = {...counts,completed:34};
     next.send(JSON.stringify(current));
     await vi.waitFor(async () => expect((await heartbeat()).progress).toEqual(current));
     await report(done);
     expect((await heartbeat()).progress).toEqual(current);
     next.send(JSON.stringify(done));
-    await vi.waitFor(async () => expect(await row()).toMatchObject({state:"completed",finished:1}));
+    await vi.waitFor(async () => expect(await row()).toMatchObject({state:"completed",end_reason:"finished",error_code:null,finished:1}));
     await report(counts);
     expect((await heartbeat()).progress).toBeUndefined();
-    expect(await row()).toMatchObject({state:"completed",finished:1});
+    expect(await row()).toMatchObject({state:"completed",end_reason:"finished",error_code:null,finished:1});
   });
 
-  it.each([[4001,"cancelled"],[1000,"abandoned"],[4002,"superseded"]] as const)(
-    "ends a disconnected owner (%i) as %s without manufacturing completion", async (code,state) => {
+  it.each([
+    [4001,"cancelled",null], [4002,"superseded",null], [1000,"error","stream_closed"],
+    [4101,"error","network"], [4503,"error","http_503"], [4999,"error","stream_closed"],
+  ] as const)("records only the allowed outcome for close %i and preserves it across a new pass",
+    async (code,reason,error) => {
       const {connect,heartbeat,row} = await importFixture();
       const ws = await connect();
       ws.send(JSON.stringify(counts));
       await vi.waitFor(async () => expect((await heartbeat()).progress).toEqual(counts));
-      ws.close(code);
-      await vi.waitFor(async () => expect(await row()).toMatchObject({state,completed:31,finished:0}));
+      ws.close(code,"private text must never be persisted");
+      await vi.waitFor(async () => expect(await row()).toMatchObject({
+        state:reason,end_reason:reason,error_code:error,completed:31,finished:0,
+      }));
       expect((await heartbeat()).progress).toBeUndefined();
+      const cookie = (await signInWeb(app,makeEnv(fixture.db))).sessionCookieHeader!;
+      const hub = await fixture.mf.dispatchFetch(api+"vaults/hub",{headers:{cookie}});
+      const data = await hub.json() as import("../contract").VaultHubResponse;
+      expect(data.devices[0].history).toEqual({...counts,paused:true,endReason:reason,
+        ...(error ? {errorCode:error} : {})});
+      const next = await connect();
+      next.send(JSON.stringify(done));
+      await vi.waitFor(async () => expect(await row()).toMatchObject({end_reason:"finished",error_code:null}));
+      expect(await fixture.db.prepare("SELECT reason,error_code FROM transfer_endings").first())
+        .toEqual({reason,error_code:error});
     });
 
-  it("ignores an orphaned active row and a replaced route even with a live old socket", async () => {
+  it("retires a silent phone as lost_owner on continued build 6 heartbeats without a final report", async () => {
+    const {connect,heartbeat,row,mac} = await importFixture();
+    const {apply,eligible} = build6();
+    const ws = await connect();
+    try {
+      ws.send(JSON.stringify(counts));
+      await vi.waitFor(async () => expect(await row()).toMatchObject({state:"active",end_reason:null}));
+      // Equal counters across heartbeats are safe while ownership is intact.
+      for (let i=0; i<2; i++) {
+        apply(await heartbeat());
+        expect(eligible()).toBe(false);
+      }
+      // Same vault, enrollment and counters. A fresh authenticated relay
+      // generation has no owner. No close callback or terminal phone frame.
+      const env = makeEnv(fixture.db);
+      const web = await signInWeb(app,env);
+      const vault = await linkPrimaryVault(app,env,web.sessionCookieValue!);
+      mac.authorization = "Bearer " + vault.vaultToken;
+      apply(await heartbeat());
+      expect(eligible()).toBe(true);
+      expect(eligible(1)).toBe(false);
+      const lost = await row();
+      expect(lost).toMatchObject({state:"abandoned",end_reason:"lost_owner",error_code:null,
+        completed:31,total:34,finished:0,updated_at:expect.any(String)});
+      apply(await heartbeat());
+      expect(eligible()).toBe(true);
+      expect(await row()).toEqual(lost);
+      const hub = await fixture.mf.dispatchFetch(api+"vaults/hub",{headers:{cookie:web.sessionCookieHeader!}});
+      expect(await hub.json()).toMatchObject({devices:[{history:{...counts,paused:true,endReason:"lost_owner"}}]});
+    } finally { ws.close(); }
+  });
+
+  it("retires a replaced route even with a live old socket", async () => {
     const {connect,heartbeat,row} = await importFixture();
     const ws = await connect();
     ws.send(JSON.stringify(counts));
     await vi.waitFor(async () => expect((await heartbeat()).progress).toEqual(counts));
     expect((await heartbeat([{device_id:"fixture",bearer_hash:await sha256Hex("rotated")}])).progress).toBeUndefined();
     ws.send(JSON.stringify(done));
-    await vi.waitFor(async () => expect(await row()).toMatchObject({state:"superseded",finished:0}));
-    await fixture.db.prepare("UPDATE transfer_progress SET state='active',run_id='orphan'").run();
-    expect((await heartbeat()).progress).toBeUndefined();
-    expect(await row()).toMatchObject({state:"abandoned",finished:0});
+    await vi.waitFor(async () => expect(await row()).toMatchObject({state:"superseded",end_reason:"superseded",finished:0}));
   });
 
   it("preserves the gate on an inconclusive read and retires a removed owner on the next roster", async () => {
@@ -330,7 +379,7 @@ describe("automatic enrollment, device relay and hub", () => {
     expect(reply.status).toBe(503);
     expect(await row()).toMatchObject({state:"active",finished:0});
     expect((await heartbeat([])).progress).toBeUndefined();
-    expect(await row()).toMatchObject({state:"superseded",finished:0});
+    expect(await row()).toMatchObject({state:"superseded",end_reason:"superseded",finished:0});
     ws.close();
   });
 
@@ -371,7 +420,7 @@ describe("automatic enrollment, device relay and hub", () => {
             finished = true;
           }
           break;
-        case 5: await transfers.end(enrollment,old,"abandoned"); break;
+        case 5: await transfers.end(enrollment,old,"lost_owner"); break;
         case 6: if (run !== "0") await transfers.report(owner,done,old,false); break;
         case 7: if (run !== "0") await transfers.report(owner,counts,run,false); break;
       }
@@ -420,7 +469,7 @@ describe("automatic enrollment, device relay and hub", () => {
     const done = {...counts,completed:51,finished:true};
     expect((await post(done)).status).toBe(204);
     const {devices} = await read();
-    expect(devices[0].history).toEqual(done);
+    expect(devices[0].history).toEqual({...done,endReason:"finished"});
     expect(await dashboard()).not.toHaveProperty("progress");
     expect((await mf.dispatchFetch(hub + "/devices/" + devices[0].id + "/revoke",
       {method:"POST",headers:{cookie,origin}})).status).toBe(200);

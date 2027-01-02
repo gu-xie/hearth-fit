@@ -428,12 +428,26 @@ Encrypted data and acknowledgements stay on the existing HTTPS sync routes.
 The relay assigns the run identity. The first valid report establishes
 ownership. Only the current run can update its counters. A phone sends
 `finished:true` after its acknowledged scan and final queue work. Equal
-counts alone are insufficient. Close code 4001 cancels, 4002 supersedes,
-and a new stream replaces the previous one for that enrollment. A lost
-stream without completion leaves an abandoned checkpoint. A late close or
-report cannot overwrite a newer run. D1 keeps the latest aggregate, state,
-run identity and server update time per enrollment. The account hub
-returns `paused:true` for inactive, incomplete history.
+counts alone are insufficient. A late close or report cannot overwrite a
+newer run. D1 keeps the latest aggregate, state, run identity, server update
+time, end reason and error code per enrollment. Replacing a run archives
+its reason, error code and end time in `transfer_endings` without copying
+counters. Deleting the enrollment cascades to those outcomes.
+
+The hub returns `paused:true` for inactive incomplete history, `endReason`
+for terminal runs and `errorCode` only on error. Native sync details show
+the phone's local result. The hub shows the outcome observed by the Worker.
+Neither close-frame text nor exception messages are retained.
+
+| Signal | End reason | Error code |
+| --- | --- | --- |
+| Valid finished receipt | `finished` | |
+| Close 4001 | `cancelled` | |
+| Close 4002, replacement stream or removed route | `superseded` | |
+| Heartbeat confirms the owner disappeared | `lost_owner` | |
+| Close 4100–4110, in order | `error` | `incomplete`, `network`, `revoked`, `vault_unavailable`, `permission`, `rejected`, `invalid_data`, `too_large`, `protocol`, `import_failed`, `report_failed` |
+| Close 4400–4599 | `error` | `http_` plus the three-digit status |
+| Invalid report, write failure, socket error or other close before completion | `error` | `invalid_report`, `storage_error`, `stream_error` or `stream_closed` |
 
 The vault heartbeat checks the current link, device roster, enrollment,
 relay credential and live run. An in-flight encrypted history upload also
