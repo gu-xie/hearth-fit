@@ -58,6 +58,8 @@ data class HealthWorkout(
     val caloriesLabel: String? = null,
     val autoRating: WorkoutAutoRating? = null,
     val indoor: Boolean = false,
+    // Health Connect groups hikes, stairs and elliptical workouts under legs.
+    val hiking: Boolean? = null,
 ) {
     /**
      * These are product estimates for planning, never measured readiness.

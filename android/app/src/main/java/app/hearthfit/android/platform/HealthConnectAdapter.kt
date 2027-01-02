@@ -541,6 +541,9 @@ class HealthConnectAdapter(
 
             val baseWorkout = HealthWorkout(
                 id = stableId,
+                hiking = if (activity == HealthWorkout.Activity.legs) {
+                    record.exerciseType == ExerciseSessionRecord.EXERCISE_TYPE_HIKING
+                } else null,
                 indoor = record.exerciseType == ExerciseSessionRecord.EXERCISE_TYPE_BIKING_STATIONARY ||
                     record.exerciseType == ExerciseSessionRecord.EXERCISE_TYPE_RUNNING_TREADMILL,
                 title = title,

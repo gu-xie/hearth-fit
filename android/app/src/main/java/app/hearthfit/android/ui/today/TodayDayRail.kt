@@ -234,10 +234,6 @@ internal fun TodayDayRail(
     val canUndoLighter = store.canUndoLighterPlan
     val effectiveIsRestDay = healthUi.edgeDayMode == EdgeDayMode.RestDay || snapshot.dayPlanOverride == DayPlanKind.rest
     val isCardioDay = snapshot.dayPlanOverride == DayPlanKind.cardio
-    val effectiveWakeHeadline = HealthV5Copy.wakeVerdictHeadline(
-        readinessScore = readinessScore,
-        isScheduledDayOff = effectiveIsRestDay,
-    )
     val wakeRationale = remember(healthUi, effectiveIsRestDay) {
         buildWakeRationale(healthUi, effectiveIsRestDay)
     }
@@ -253,6 +249,13 @@ internal fun TodayDayRail(
     val timelinePresentation = remember(healthUi, snapshot.revision, time, imports) {
         AndroidTodayTimelineAdapter.build(healthUi, store, time)
     }
+    // Today's recorded activity affects the verdict, never the scheduled workout controls.
+    val showRest = timelinePresentation.isRecordedRest ||
+        (effectiveIsRestDay && timelinePresentation.dayKind == app.hearthfit.core.WeekDayKind.Rest)
+    val effectiveWakeHeadline = HealthV5Copy.wakeVerdictHeadline(
+        readinessScore = readinessScore,
+        isScheduledDayOff = effectiveIsRestDay || showRest,
+    )
     val responsiveLayout = TodayResponsiveLayout.resolve(
         viewportWidth = screenWidthDp.value.toDouble(),
         isLargeAccessibilityText = fontScale >= HealthLayout.highFontScaleThreshold,
@@ -1789,6 +1792,7 @@ internal fun TodayDayRail(
                 if (!responsiveLayout.isDualPane) {
                     TodayScorecardHero(
                         verdictHeadline = effectiveWakeHeadline,
+                        showRest = showRest,
                         verdictTone = heroVerdictTone,
                         reasonText = heroReasonText,
                         baselineNights = healthUi.effectiveBaselineNights,
@@ -1849,6 +1853,7 @@ internal fun TodayDayRail(
                     ) {
                         TodayScorecardHero(
                             verdictHeadline = effectiveWakeHeadline,
+                            showRest = showRest,
                             verdictTone = heroVerdictTone,
                             reasonText = heroReasonText,
                             baselineNights = healthUi.effectiveBaselineNights,

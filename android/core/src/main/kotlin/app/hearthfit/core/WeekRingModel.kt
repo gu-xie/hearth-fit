@@ -11,23 +11,30 @@ fun WeekActivitySummary.rings(showSuggestion: Boolean = true) = days.map { day -
 
 class WeekRingModel internal constructor(val day: WeekActivityDay, val suggestion: WeekActivity?) {
     val activity = suggestion ?: day.activity
-    val glyph = if (day.kind == WeekDayKind.Light) "◌" else activity?.glyph ?: "—"
+    val glyph = activity?.glyph ?: "—"
     val title = if (suggestion != null) "Suggested" else day.kind.title
     data class Caption(val activity: WeekActivity, val text: String)
 
-    val captions = day.sessions.map { session ->
-        val symbol = if (session.walk) "◌" else session.activity.glyph
-        Caption(session.activity, "$symbol " + session.name)
+    private val training = day.sessions.filterNot { it.activity == WeekActivity.Rest }
+    private val walkMinutes = day.timeline.pastItems.sumOf { it.walk?.minutes ?: 0 }
+    val walkNote = if (walkMinutes > 0) "◌ Walk $walkMinutes min" else null
+    val captions = training.map { session ->
+        Caption(session.activity, "${session.activity.glyph} ${session.name}")
     }.ifEmpty { listOfNotNull(activity?.let { Caption(it, "$glyph " + it.title) }) }
     val names = captions.map { it.text }
     val percent = if (day.total > 0) (100 * day.strength / day.total).roundToInt() else 0
-    val shares = "$percent% strength · ${100 - percent}% cardio"
+    private val movement = when {
+        day.cardioActivity == null -> "light activity"
+        (day.readings.steps ?: 0) > 0 || day.sessions.any { it.activity == WeekActivity.Rest } -> "cardio and light activity"
+        else -> "cardio"
+    }
+    val shares = "$percent% strength · ${100 - percent}% $movement"
     val amount = when {
-        day.kind == WeekDayKind.Light || day.kind == WeekDayKind.Cardio -> if (day.minutes > 0) "${day.minutes} min" else "—"
-        day.sets > 0 -> "${day.sets} sets"
+        day.kind == WeekDayKind.Cardio -> "${training.sumOf { it.minutes }} min"
+        day.kind == WeekDayKind.Rest || day.sets > 0 -> "${day.sets} sets"
         else -> "—"
     }
-    val metric = if (day.sessions.size > 1) "${day.sessions.size} sessions" else amount
+    val metric = if (training.size > 1) "${training.size} sessions" else amount
     val strain = "${TodayStrainFormatter.format(day.total)} of ${TodayStrainFormatter.format(day.target)} strain"
 
     fun spoken(locale: Locale): String {
@@ -36,9 +43,10 @@ class WeekRingModel internal constructor(val day: WeekActivityDay, val suggestio
             suggestion != null -> parts += "Tomorrow’s suggestion, ${suggestion.title} day, non-binding"
             day.kind.isRecorded -> {
                 parts += title
-                if (day.sessions.size > 1) parts += metric
-                parts += day.sessions.joinToString(" and ") { it.name }.ifEmpty { activity?.title.orEmpty() }
+                if (training.size > 1) parts += metric
+                parts += training.joinToString(" and ") { it.name }.ifEmpty { activity?.title.orEmpty() }
                 if (amount != "—") parts += amount.replace(" min", " active minutes")
+                if (walkMinutes > 0) parts += "with a $walkMinutes minute walk"
                 parts += strain
                 if (day.total > 0) parts += shares
                 if (day.inProgress) parts += "Workout in progress now"

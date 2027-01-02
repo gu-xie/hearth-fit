@@ -38,12 +38,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hearthfit.android.ui.health.HealthType
 import app.hearthfit.android.ui.health.rememberHealthColors
 import app.hearthfit.android.ui.theme.Brand
 import app.hearthfit.android.ui.theme.WrapRow
+import app.hearthfit.android.ui.theme.tint
+import app.hearthfit.core.WeekActivity
 import app.hearthfit.core.TodayMergeStatus
 import app.hearthfit.core.TodayPastFeedCardModel
 import app.hearthfit.core.TodayTimelinePresentation
@@ -54,7 +57,7 @@ internal fun TodayPastTimelineSection(
     onSelectCard: (TodayPastFeedCardModel) -> Unit,
     onQuickMerge: (TodayPastFeedCardModel) -> Unit,
     modifier: Modifier = Modifier,
-    heading: String = "EARLIER TODAY · RESETS MIDNIGHT",
+    heading: String = "EARLIER TODAY · ${presentation.dayKind.title.uppercase()}",
 ) {
     if (presentation.pastFeedItems.isEmpty()) return
     val navigation = app.hearthfit.android.ui.LocalCardio.current
@@ -97,7 +100,9 @@ internal fun TodayPastTimelineSection(
                     val workout = store.health.workouts.firstOrNull {
                         it.activity.isCardio && it.id.toString().equals(card.workoutId, ignoreCase = true)
                     }
-                    if (workout != null && card.kind == TodayPastFeedCardModel.Kind.CardioWorkout) {
+                    val showReport = card.kind == TodayPastFeedCardModel.Kind.CardioWorkout ||
+                        card.kind == TodayPastFeedCardModel.Kind.LightActivity
+                    if (workout != null && showReport) {
                         navigation.open(workout, "today")
                     } else onSelectCard(card)
                 },
@@ -118,6 +123,7 @@ private fun TodayPastFeedCardRow(
         TodayPastFeedCardModel.Kind.Sleep -> Icons.Rounded.Bedtime to colors.sleepRem
         TodayPastFeedCardModel.Kind.CardioWorkout -> Icons.Rounded.DirectionsRun to colors.strainCardio
         TodayPastFeedCardModel.Kind.StrengthSession -> Icons.Rounded.FitnessCenter to Brand.push
+        TodayPastFeedCardModel.Kind.LightActivity -> Icons.Rounded.DirectionsWalk to WeekActivity.Rest.tint
         TodayPastFeedCardModel.Kind.ActivityBlock, TodayPastFeedCardModel.Kind.Steps ->
             Icons.Rounded.DirectionsWalk to colors.strainSteps
     }
@@ -143,6 +149,32 @@ private fun TodayPastFeedCardRow(
                 tint = tint,
                 modifier = Modifier.size(14.dp),
             )
+        }
+
+        val walk = card.walk
+        if (walk != null) {
+            Column(
+                modifier = Modifier.weight(1f)
+                    .clip(RoundedCornerShape(16.dp))
+                    .border(Dp.Hairline, Brand.separator, RoundedCornerShape(16.dp))
+                    .testTag("today.past.card.${card.id}")
+                    .clickable(role = Role.Button, onClick = onSelect)
+                    .padding(horizontal = 13.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text("${card.timestampLabel} · ${card.sourceLabel}", color = Brand.secondary, style = HealthType.caption)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(card.displayTitle, modifier = Modifier.weight(1f), color = Brand.secondary,
+                        style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold))
+                    if (walk.metrics.isNotEmpty()) {
+                        Text(walk.metrics, modifier = Modifier.weight(1f, fill = false), color = Brand.secondary,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.End, style = HealthType.captionTabular)
+                    }
+                }
+                Text("Light activity · counts toward strain", color = Brand.secondary, style = HealthType.caption)
+            }
+            return@Row
         }
 
         Column(
@@ -204,7 +236,7 @@ private fun TodayPastFeedCardRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = card.title,
+                    text = card.displayTitle,
                     style = HealthType.sectionHeading.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
                     color = Brand.text,
                     modifier = Modifier.weight(1f),

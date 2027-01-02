@@ -62,7 +62,7 @@ class CardioReportTests {
         val scenarios = listOf(
             emptyMap<java.time.LocalDate, WeekDayReadings>() to null,
             mapOf(today to WeekDayReadings(recovery = 39)) to WeekActivity.Rest,
-            mapOf(earlier to WeekDayReadings(steps = 5000), previous to WeekDayReadings(steps = 5000)) to WeekActivity.Cardio,
+            mapOf(earlier to WeekDayReadings(steps = 5000), previous to WeekDayReadings(steps = 5000)) to WeekActivity.Legs,
             mapOf(earlier to WeekDayReadings(steps = 0), previous to WeekDayReadings(steps = 0)) to WeekActivity.Legs,
         )
         for ((readings, expected) in scenarios) {

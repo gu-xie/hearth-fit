@@ -57,7 +57,7 @@ internal fun CardioEntries(date: LocalDate, origin: String) {
     val state by LocalWorkoutStore.current.health.state.collectAsState()
     val navigation = LocalCardio.current
     val zone = ZoneId.systemDefault()
-    for (w in state.workouts.filter { it.activity.isCardio && it.startedAt.atZone(zone).toLocalDate() == date }) {
+    for (w in state.workouts.filter { WeekActivity.from(it) == WeekActivity.Cardio && it.startedAt.atZone(zone).toLocalDate() == date }) {
         Row(Modifier.fillMaxWidth().background(Brand.surface, RoundedCornerShape(14.dp))
             .clickable(role = Role.Button) { navigation.open(w, origin) }.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically) {

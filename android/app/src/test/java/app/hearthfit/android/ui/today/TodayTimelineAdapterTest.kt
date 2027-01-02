@@ -1,5 +1,7 @@
 package app.hearthfit.android.ui.today
 
+import androidx.health.connect.client.records.ExerciseSessionRecord
+import app.hearthfit.android.platform.HealthConnectAdapter
 import app.hearthfit.android.ui.health.HealthDay
 import app.hearthfit.android.ui.health.HealthV5FeedMeta
 import app.hearthfit.android.ui.health.HealthV5SleepStagesMeta
@@ -16,6 +18,7 @@ import app.hearthfit.android.ui.health.VaultReadinessComponents
 import app.hearthfit.android.ui.health.VaultTrendDay
 import app.hearthfit.android.ui.health.WorkoutRoute
 import app.hearthfit.core.Gym
+import app.hearthfit.core.HealthWorkout
 import app.hearthfit.core.LocalLog
 import app.hearthfit.core.TodayHeaderCollapseState
 import app.hearthfit.core.TodayHeroLayoutMode
@@ -23,6 +26,7 @@ import app.hearthfit.core.TodayPastFeedCardModel
 import app.hearthfit.core.TodayResponsiveLayout
 import app.hearthfit.core.TodayRingKind
 import app.hearthfit.core.TodayStrainFormatter
+import app.hearthfit.core.WeekDayKind
 import app.hearthfit.core.WorkoutStore
 import java.io.File
 import java.text.SimpleDateFormat
@@ -31,6 +35,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.Locale
+import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -46,6 +51,47 @@ class TodayTimelineAdapterTest {
         file.delete()
         file.deleteOnExit()
         return WorkoutStore(file = LocalLog(file))
+    }
+
+    @Test
+    fun todayKeepsSyntheticHealthConnectWalksVisibleWithoutMakingTheDayCardio() {
+        val store = tempWorkoutStore()
+        val now = Instant.parse("2026-06-16T14:15:00Z")
+        val ui = HealthV5UiState(
+            core = HealthViewState(day = HealthDay(steps = 9_000)),
+            scoreDate = LocalDate.of(2026, 6, 16),
+        )
+        fun feed(vararg types: Int) = run {
+            store.health.seedStoredWorkouts(types.mapIndexed { index, type ->
+                val (title, activity) = HealthConnectAdapter.mapExerciseType(type)
+                val start = now.minusSeconds((index + 1) * 3600L)
+                HealthWorkout(UUID.randomUUID(), title, activity, "Health Connect", start, start.plusSeconds(1800), 1800.0)
+            })
+            AndroidTodayTimelineAdapter.build(ui, store, timeAt(now))
+        }
+
+        assertEquals(WeekDayKind.Rest, feed().dayKind)
+        val walk = ExerciseSessionRecord.EXERCISE_TYPE_WALKING
+        val walking = feed(walk)
+        assertEquals(WeekDayKind.Rest, walking.dayKind)
+        assertEquals("◌ Walk · 30 min", walking.pastFeedItems.first().displayTitle)
+        assertEquals(1, walking.completedSessionCount)
+        assertTrue(requireNotNull(walking.strainRingTotal) > 9.0)
+        assertEquals(WeekDayKind.Strength, feed(walk, ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING).dayKind)
+        assertEquals(WeekDayKind.Cardio, feed(walk, ExerciseSessionRecord.EXERCISE_TYPE_BIKING_STATIONARY).dayKind)
+    }
+
+    @Test
+    fun todayRecognizesLoggedWalksWithoutAnImportedWorkout() {
+        val walk = UnifiedWorkout("Evening walk", listOf(Recording("walk", "Watch", "30 min", 1, activeMinutes = 30)))
+        val ui = HealthV5UiState(
+            core = HealthViewState(day = HealthDay(), route = WorkoutRoute(workouts = listOf(walk))),
+            scoreDate = LocalDate.of(2026, 6, 16),
+        )
+        val feed = AndroidTodayTimelineAdapter.build(ui, tempWorkoutStore(), timeAt(Instant.parse("2026-06-16T21:00:00Z")))
+        assertEquals(WeekDayKind.Rest, feed.dayKind)
+        assertEquals("◌ Walk · 30 min", feed.pastFeedItems.single().displayTitle)
+        assertEquals(30.0, feed.strainRingTotal)
     }
 
     @Test
