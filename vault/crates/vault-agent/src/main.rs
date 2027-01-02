@@ -28,6 +28,7 @@ USAGE:
   pulsebridge-vault run [--port 8787] [--bind 127.0.0.1] [--demo] [--data-dir PATH] [--static-dir PATH] [--relay-url wss://...] [--relay-token TOKEN] [--control-plane-url https://app.hearthfit.app] [--lan-only]
   pulsebridge-vault --gui [--port 8787] [--demo] [--data-dir PATH] [--static-dir PATH] [--relay-url wss://...] [--control-plane-url https://app.hearthfit.app] [--lan-only]
   pulsebridge-vault status [--data-dir PATH]
+  pulsebridge-vault settings-diagnostic [--data-dir PATH] [--json]
   pulsebridge-vault export-recovery-key [--data-dir PATH]
   pulsebridge-vault backup --out DIR [--data-dir PATH] [--json]
   pulsebridge-vault restore --backup-dir DIR [--data-dir PATH] [--recovery-key-file PATH] [--force] [--json]
@@ -536,15 +537,27 @@ async fn cmd_run(paths: VaultPaths, opts: Opts) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    let opts = parse_args()?;
+    let paths = VaultPaths::new(opts.data_dir.clone().unwrap_or_else(default_data_dir));
+
+    if opts.command == "settings-diagnostic" {
+        // No tracing or partial output. Storage and parse errors may include private data.
+        let report = paths
+            .load_existing_master_key()
+            .and_then(|(master, _, _)| {
+                pulsebridge_core::settings_diagnostic::read(&paths.db_path, &master)
+            })
+            .map_err(|_| anyhow::anyhow!("Cannot read settings diagnostic from existing vault"))?;
+        println!("{report}");
+        return Ok(());
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "pulsebridge_vault=info,pulsebridge_server=info".into()),
         )
         .init();
-
-    let opts = parse_args()?;
-    let paths = VaultPaths::new(opts.data_dir.clone().unwrap_or_else(default_data_dir));
 
     match opts.command.as_str() {
         "smoke-test" => {

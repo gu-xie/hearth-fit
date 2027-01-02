@@ -77,6 +77,14 @@ flowchart TB
 
 ---
 
+## Check settings sync locally
+
+Run `pulsebridge-vault settings-diagnostic --json` on the Mac with access to the existing vault key. Use `--data-dir PATH` for a separate vault. The command opens a read-only snapshot and writes JSON to standard output. It needs no network access, phone permissions, or running server. It never creates a key, applies migrations or prints setting values.
+
+Match a phone in `paired_phones` to a field’s `last_writer` using `device_hash`. Compare that field’s `value_hash` with the hashes in `conflict_history` to see which recorded value the vault kept. Treat the report as private because repeated hashes and timestamps reveal changes. The vault cannot confirm what a phone has applied without a report from that phone. See [settings diagnostic evidence and limits](docs/DATA_MODEL.md#settings-diagnostic).
+
+---
+
 ## Backup, Restore & Full Vault Export
 
 PulseBridge separates encrypted disaster-recovery backups from explicit, user-initiated full plaintext exports (which are themselves distinct from training-only exports):
