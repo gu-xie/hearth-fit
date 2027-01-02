@@ -70,7 +70,7 @@ fn overlapping_totals_and_both_repeated_hours_survive_moves_and_deletes() -> Res
     put(&mut db, "android", json!({"activity_samples":[moved]}))?;
     assert_eq!(read(&db, "day", "2026-11-01")["steps"], 110);
     assert_eq!(read(&db, "day", "2026-10-30")["strain_milli"], 90);
-    let pinned:i64=db.conn().query_row("SELECT json_extract(data_json,'$.steps') FROM canonical_v1_records WHERE kind='day' AND id='2026-11-01' AND revision<=?1 AND valid_to>?1",[before],|r|r.get(0))?;
+    let pinned:i64=db.conn().query_row("SELECT json_extract(vault_unpack(data_json),'$.steps') FROM canonical_v1_records WHERE kind='day' AND id='2026-11-01' AND revision<=?1 AND valid_to>?1",[before],|r|r.get(0))?;
     assert_eq!(pinned, 130);
     put(
         &mut db,
@@ -416,7 +416,7 @@ fn source_provenance_distinguishes_replay_edit_and_tombstone() -> Result<()> {
     a["is_deleted"] = json!(true);
     a["source_revision"] = json!(3);
     put(&mut db, "ios", json!({"activity_samples":[a]}))?;
-    let mut q=db.conn().prepare("SELECT source_revision,json_extract(old_json,'$.int_value') FROM canonical_v1_source_history WHERE family='raw_activity_samples' ORDER BY sequence")?;
+    let mut q=db.conn().prepare("SELECT source_revision,json_extract(vault_unpack(old_json),'$.int_value') FROM canonical_v1_source_history WHERE family='raw_activity_samples' ORDER BY sequence")?;
     let history = q
         .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;

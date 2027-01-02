@@ -83,7 +83,7 @@ fn main() -> Result<()> {
     };
     let start = Instant::now();
     let db = Database::open_file_readonly(&path, &key)?;
-    let mut query=db.conn().prepare("SELECT kind,id,revision,data_json FROM canonical_v1_records
+    let mut query=db.conn().prepare("SELECT kind,id,revision,vault_unpack(data_json) FROM canonical_v1_records
         WHERE (kind,id)>(?1,?2) AND revision<=?3 AND (valid_to IS NULL OR valid_to>?3) AND data_json IS NOT NULL ORDER BY kind,id LIMIT 256")?;
     let mut count = 0;
     let mut cursor = (String::new(), String::new());
@@ -111,7 +111,7 @@ fn main() -> Result<()> {
         let date = first + Days::new(i * 97);
         let start = Instant::now();
         let db = Database::open_file_readonly(&path, &key)?;
-        let mut stmt=db.conn().prepare("SELECT kind,id,revision,data_json FROM canonical_v1_records WHERE reporting_date BETWEEN ?1 AND ?2
+        let mut stmt=db.conn().prepare("SELECT kind,id,revision,vault_unpack(data_json) FROM canonical_v1_records WHERE reporting_date BETWEEN ?1 AND ?2
             AND valid_to IS NULL AND data_json IS NOT NULL ORDER BY reporting_date,kind,id")?;
         let rows = transport.page(stmt.query(params![date, date + Days::new(89)])?, rev)?;
         times.push(start.elapsed().as_secs_f64() * 1000.);

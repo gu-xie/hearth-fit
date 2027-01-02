@@ -498,6 +498,23 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
     activity_samples: &[CanonicalActivityIngestItem],
 ) -> Result<ExtendedIngestCounts> {
     let mut counts = ExtendedIngestCounts::default();
+    // A local ID is never the sync identity. Keep the source keys and
+    // revision checks intact. Allocate only on new rows, committing the
+    // high water once with the page, including across restart and rollback.
+    let compact = crate::canonical_v1::archive::installed(tx)?;
+    let first_key: i64 = if compact {
+        tx.query_row("SELECT last_key FROM sample_key_sequence", [], |row| row.get(0))?
+    } else {
+        0
+    };
+    let mut last_key = first_key;
+    let mut sample_id = |new: bool| -> Result<String> {
+        let candidate = last_key.checked_add(1).ok_or_else(|| anyhow::anyhow!("sample key exhausted"))?;
+        if new {
+            last_key = candidate;
+        }
+        Ok(format!("s3:{candidate:08x}"))
+    };
 
     // 1. Heart Rate samples (`raw_hr_samples`)
     for item in heart_rate_samples {
@@ -614,16 +631,18 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
             .filter(|s| !s.is_empty())
             .unwrap_or("unknown");
         let meta_json = serialize_metadata_json(&item.metadata)?;
-        // Keep new primary keys adjacent in a chronological page. Existing
-        // IDs survive upsert and the origin/time identity stays unchanged.
-        let row_id = format!("hr2:{ecosystem}:{sample_time}:{origin}");
+        let row_id = if compact {
+            sample_id(existing.is_none())?
+        } else {
+            format!("hr2:{ecosystem}:{sample_time}:{origin}")
+        };
 
         tx.prepare_cached(
             "INSERT INTO raw_hr_samples (
                 id, ecosystem, origin_record_id, workout_origin_id, device_id, device_kind,
                 originating_app, sample_time, bpm, zone_offset_sec, tz_name, metadata_json,
                 source_revision, is_deleted, ingested_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?14)
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?15)
              ON CONFLICT(ecosystem, origin_record_id, sample_time) DO UPDATE SET
                 workout_origin_id = excluded.workout_origin_id,
                 device_id = excluded.device_id,
@@ -635,7 +654,7 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                 metadata_json = excluded.metadata_json,
                 source_revision = excluded.source_revision,
                 is_deleted = 0,
-                updated_at = excluded.updated_at
+                updated_at = excluded.ingested_at
              WHERE (workout_origin_id, device_id, device_kind, originating_app, bpm, zone_offset_sec,
                     tz_name, metadata_json, source_revision)
                 IS NOT (excluded.workout_origin_id, excluded.device_id, excluded.device_kind,
@@ -657,6 +676,7 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
             meta_json,
             incoming_rev,
             now,
+            (!compact).then_some(now),
         ])?;
         counts.accepted_heart_rate += 1;
     }
@@ -1144,11 +1164,12 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
             .filter(|s| !s.is_empty())
             .unwrap_or("unknown");
         let meta_json = serialize_metadata_json(&item.metadata)?;
-        // Keep chronological backfills local in the primary-key index. The
-        // separate (ecosystem, origin) constraint still handles corrections
-        // across dates, and the upsert never changes an existing row's ID.
-        let minute = item.start_time.trim().get(..16).unwrap_or_default();
-        let row_id = format!("act2:{ecosystem}:{minute}:{origin}");
+        let row_id = if compact {
+            sample_id(existing.is_none())?
+        } else {
+            let minute = item.start_time.trim().get(..16).unwrap_or_default();
+            format!("act2:{ecosystem}:{minute}:{origin}")
+        };
 
         tx.prepare_cached("INSERT INTO raw_activity_samples (
                 id, ecosystem, origin_record_id, device_id, device_tier, device_kind,
@@ -1156,7 +1177,7 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                 end_zone_offset_sec, tz_name, int_value, real_value, unit, recording_method,
                 metadata_json, source_revision, is_deleted, ingested_at, updated_at
              ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, 0, ?20, ?20
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, 0, ?20, ?21
              )
              ON CONFLICT(ecosystem, origin_record_id) DO UPDATE SET
                 device_id = excluded.device_id,
@@ -1176,7 +1197,7 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                 metadata_json = excluded.metadata_json,
                 source_revision = excluded.source_revision,
                 is_deleted = 0,
-                updated_at = excluded.updated_at
+                updated_at = excluded.ingested_at
              WHERE (device_id, device_tier, device_kind, originating_app, metric_type, start_time,
                     end_time, start_zone_offset_sec, end_zone_offset_sec, tz_name, int_value,
                     real_value, unit, recording_method, metadata_json, source_revision)
@@ -1206,11 +1227,15 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                 meta_json,
                 incoming_rev,
                 now,
+                (!compact).then_some(now),
             ],
         )?;
         counts.accepted_activity += 1;
     }
 
+    if last_key != first_key {
+        tx.execute("UPDATE sample_key_sequence SET last_key=?1", [last_key])?;
+    }
     Ok(counts)
 }
 
