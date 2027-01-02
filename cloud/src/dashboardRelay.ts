@@ -25,9 +25,9 @@ export class DashboardRelay {
   private phone: PhoneRelay;
   private pending = new Map<string, Read>();
 
-  constructor(private readonly ctx: DurableObjectState) {
+  constructor(private readonly ctx: DurableObjectState, env?: {DB?: D1Database}) {
     this.updates = new UpdateRelay(ctx);
-    this.phone = new PhoneRelay(ctx);
+    this.phone = new PhoneRelay(ctx,env?.DB);
   }
 
   // A watcher can only receive this fixed signal. Never relay Mac frames,
@@ -77,6 +77,7 @@ export class DashboardRelay {
   }
 
   webSocketClose(socket: WebSocket, code: number) {
+    if (this.ctx.getTags(socket).includes("import")) return this.phone.imports.close(socket,code);
     if (this.ctx.getTags(socket).includes("phone")) return this.phone.disconnect(socket);
     if (this.ctx.getTags(socket).includes("dashboard")) {
       console.info("dashboard socket closed", code);
@@ -87,6 +88,7 @@ export class DashboardRelay {
   }
 
   webSocketError(socket: WebSocket) {
+    if (this.ctx.getTags(socket).includes("import")) return this.phone.imports.close(socket,1006);
     if (this.ctx.getTags(socket).includes("phone")) return this.phone.disconnect(socket);
     if (this.ctx.getTags(socket).includes("dashboard")) this.invalidate();
     this.disconnect(socket);
@@ -95,6 +97,7 @@ export class DashboardRelay {
   webSocketMessage(socket: WebSocket, data: string | ArrayBuffer) {
     const tags = this.ctx.getTags(socket);
     if (tags.includes("watch")) return socket.close(1008, "read only");
+    if (tags.includes("import")) return this.phone.imports.message(socket,data);
     if (tags.includes("phone")) return this.phone.message(socket, data);
     if (tags.includes("updates")) return this.updates.message(socket, data);
     if (typeof data !== "string" || data.length > 8_000_000) return;

@@ -180,6 +180,7 @@ export interface VaultRegisterRequest {
 }
 
 export interface TransferProgress {
+  paused?: true; // Hub output only. Never accepted from the phone.
   completed: number; total: number; finished: boolean;
   phase?: "recent" | "history" | "samples" | "finishing" | "complete";
   percent?: number;

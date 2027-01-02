@@ -51,23 +51,18 @@ struct AppleVaultTransport: Sendable {
         return request
     }
 
-    func report(_ progress: HistoryProgress) async throws {
-        // Only the account service accepts these aggregate counts. Never send
-        // them to a legacy Vault endpoint, relay or an arbitrary path prefix.
+    func progressRequest() throws -> URLRequest? {
+        // Only the account service may receive aggregate counters.
         let base = credentials.baseURL
         guard base.scheme == "https", base.port == nil, base.user == nil, base.password == nil,
               base.query == nil, base.fragment == nil,
               ["app.hearthfit.app", "staging-app.hearthfit.app"].contains(base.host ?? ""),
-              base.path(percentEncoded: true) == "/phone" else { return }
+              base.path(percentEncoded: true) == "/phone" else { return nil }
         var request = try authorizedRequest(path: "history-progress")
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(progress)
-        try Task.checkCancellation()
-        let (_, response) = try await send(request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw AppleImportError.rejected
-        }
+        guard let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        parts.scheme = "wss"
+        request.url = parts.url
+        return request
     }
 
     func perform(path: String, body: Data? = nil, query: [URLQueryItem] = [], recordCount: Int? = nil, compress: Bool = true) async throws -> Data {
@@ -117,5 +112,35 @@ struct AppleVaultTransport: Sendable {
             method: method, path: path, envelope: envelope)
         if batch { await onRelayStatus?(false) }
         return plaintext
+    }
+}
+
+/// One ordered, best-effort stream per pass. Never cancel a final receipt
+/// to make room for a subsequent estimate. Sync itself uses HTTPS as before.
+@MainActor
+final class HistoryReporter {
+    private let socket: URLSessionWebSocketTask
+    private var ended = false
+
+    init?(credentials: SyncCredentials) {
+        guard let request = try? AppleVaultTransport(credentials: credentials).progressRequest() else { return nil }
+        socket = URLSession.shared.webSocketTask(with: request)
+        socket.resume()
+    }
+
+    func report(_ progress: HistoryProgress) {
+        guard !ended, let data = try? JSONEncoder().encode(progress) else { return }
+        let final = progress.finished
+        ended = final
+        socket.send(.string(String(decoding: data, as: UTF8.self))) { [socket] error in
+            if error != nil || final { socket.cancel(with: .normalClosure, reason: nil) }
+        }
+    }
+
+    func end(cancelled: Bool) {
+        guard !ended else { return }
+        ended = true
+        let code = cancelled ? URLSessionWebSocketTask.CloseCode(rawValue: 4001)! : .goingAway
+        socket.cancel(with: code, reason: nil)
     }
 }

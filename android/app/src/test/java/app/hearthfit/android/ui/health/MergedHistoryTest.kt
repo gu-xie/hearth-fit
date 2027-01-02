@@ -41,7 +41,6 @@ class MergedHistoryTest {
     private var status = 200
     private var plaintext = false
     private var pushed = ""
-    private var reported = ""
     private var healthAck = ""
 
     private fun client(prefix: String = "/phone"): VaultHealthUploadClient {
@@ -53,10 +52,6 @@ class MergedHistoryTest {
             val from = request.url.queryParameter("from")
             val through = request.url.queryParameter("through")
             val response = when (path) {
-                "/history-progress" -> {
-                    reported = body.decodeToString()
-                    "{}"
-                }
                 VAULT_WORKOUT_PUSH_PATH, VAULT_CANONICAL_HEALTH_PATH -> {
                     assertFalse(body.decodeToString().contains("synthetic-run"))
                     pushed = peer.open("POST", path, body).decodeToString()
@@ -88,7 +83,7 @@ class MergedHistoryTest {
                 }
                 else -> error("Unexpected request")
             }
-            val encrypted = !plaintext && path != "/history-progress"
+            val encrypted = !plaintext
             val bytes = if (encrypted) peer.seal(request.method, path, response.encodeToByteArray())
                 else response.encodeToByteArray()
             val media = if (encrypted) PULSEBRIDGE_E2EE_MEDIA_TYPE else "application/json"
@@ -179,11 +174,31 @@ class MergedHistoryTest {
         assertEquals("synthetic-run", workout.getValue("origin_record_id").jsonPrimitive.content)
         assertEquals("running", workout.getValue("raw_activity_type").jsonPrimitive.content)
         assertEquals("none", workout.getValue("route_status").jsonPrimitive.content)
-        val progress = HistoryProgress(3, 5, false)
-        client("/legacy").reportHistory(progress)
-        assertEquals("", reported)
-        client.reportHistory(progress)
-        assertEquals("""{"completed":3,"total":5,"finished":false}""", reported)
+        assertNull(client("/legacy").openHistoryStream())
+    }
+
+    @Test
+    fun progressEndsOnceAfterReceiptOrCancellation() {
+        val sent = mutableListOf<String>()
+        val socket = object : okhttp3.WebSocket {
+            override fun request(): okhttp3.Request = error("unused")
+            override fun queueSize() = 0L
+            override fun send(text: String) = sent.add(text)
+            override fun send(bytes: okio.ByteString): Boolean = error("unexpected binary data")
+            override fun close(code: Int, reason: String?) = sent.add("close $code")
+            override fun cancel() = error("must drain queued reports")
+        }
+        val first = HistoryReporter { socket }
+        first.report(HistoryProgress(3, 5, false))
+        first.end(4001)
+        first.report(HistoryProgress(5, 5, true))
+        val next = HistoryReporter { socket }
+        next.report(HistoryProgress(5, 5, true))
+        next.end()
+        assertEquals(listOf(
+            """{"completed":3,"total":5,"finished":false}""", "close 4001",
+            """{"completed":5,"total":5,"finished":true}""", "close 1000",
+        ), sent)
     }
 
     @Test

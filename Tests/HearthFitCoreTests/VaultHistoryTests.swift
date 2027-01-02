@@ -75,26 +75,19 @@ struct VaultHistoryTests {
         let fixture = HistoryFixture()
         var stream = HistoryProgress(total: 370)
         stream.acknowledge(250)
-        let valid = AppleVaultTransport(credentials: fixture.credentials()) { request in
-            let url = try #require(request.url)
-            #expect(url.path == "/phone/history-progress")
-            #expect(request.httpMethod == "POST")
-            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + fixture.credentials().transportBearer)
-            let json = try #require(try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any])
-            #expect(Set(json.keys) == ["completed", "total", "finished"])
-            #expect(json["completed"] as? Int == 250)
-            #expect(json["total"] as? Int == 370)
-            #expect(json["finished"] as? Bool == false)
-            return (Data(), HTTPURLResponse(url: url, statusCode: 204, httpVersion: nil, headerFields: nil)!)
-        }
-        try await valid.report(stream)
+        let valid = AppleVaultTransport(credentials: fixture.credentials())
+        let request = try #require(try valid.progressRequest())
+        #expect(request.url?.absoluteString == "wss://staging-app.hearthfit.app/phone/history-progress")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + fixture.credentials().transportBearer)
+        let json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(stream)) as? [String: Any])
+        #expect(Set(json.keys) == ["completed", "total", "finished"])
+        #expect(json["completed"] as? Int == 250)
+        #expect(json["total"] as? Int == 370)
+        #expect(json["finished"] as? Bool == false)
         for base in ["https://vault.example.test/phone", "https://app.hearthfit.app/phone/other",
                      "https://app.hearthfit.app", "http://app.hearthfit.app/phone", "https://app.hearthfit.app/phone?x=1"] {
-            let invalid = AppleVaultTransport(credentials: fixture.credentials(base)) { _ in
-                Issue.record("Progress escaped the account route")
-                throw AppleImportError.rejected
-            }
-            try await invalid.report(stream)
+            let invalid = AppleVaultTransport(credentials: fixture.credentials(base))
+            #expect(try invalid.progressRequest() == nil)
         }
     }
 

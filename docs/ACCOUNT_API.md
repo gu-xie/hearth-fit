@@ -414,19 +414,31 @@ reader pages trends and sleep in windows of up to 90 days back to that
 date and uses the feed's canonical workouts. The encrypted daily cache is
 scoped to the paired identity and cleared on sign-out or removal.
 
-### POST /phone/history-progress
+### Phone import ownership and progress
 
-Use the same scoped relay bearer and `application/json` with exactly
-`{"completed":12,"total":51,"finished":false}`. These are aggregate transfer
-counts, in records on Apple devices or days on Android. Both counts must
-be nonnegative integers, completed cannot exceed total, and finished
-requires equality. Requests are limited to 256 bytes. No dates, health
-values, record IDs or per-type breakdowns are accepted. A successful report
-returns 204. The account service stores only the latest counters for an
-active enrollment. A revoked device gets 403. A failed progress report
-does not invalidate a Vault acknowledgement.
+New phones open one authenticated WSS connection to `/phone/history-progress`
+per import pass. The existing scoped relay bearer selects the enrollment.
+Each text message is an aggregate such as
+`{"completed":12,"total":51,"finished":false}`. Apple counts records and
+Android counts days. Optional window estimates contain `phase`, `percent`
+and optionally `etaSeconds`. The same 256-byte schema applies to the legacy
+HTTP POST. Neither transport accepts health values, dates or record IDs.
+Encrypted data and acknowledgements stay on the existing HTTPS sync routes.
 
-Each linked device in the authenticated hub now has `history`, either null
-or those three fields. The hub refreshes every five seconds. Device progress
-is operational metadata visible to the service over TLS. The encrypted
-health payloads never pass through this endpoint.
+The relay assigns the run identity. The first valid report establishes
+ownership. Only the current run can update its counters. A phone sends
+`finished:true` after its acknowledged scan and final queue work. Equal
+counts alone are insufficient. Close code 4001 cancels, 4002 supersedes,
+and a new stream replaces the previous one for that enrollment. A lost
+stream without completion leaves an abandoned checkpoint. A late close or
+report cannot overwrite a newer run. D1 keeps the latest aggregate, state,
+run identity and server update time per enrollment. The account hub
+returns `paused:true` for inactive, incomplete history.
+
+The vault heartbeat checks the current link, device roster, enrollment,
+relay credential and live run. An in-flight encrypted history upload also
+holds the gate for older phones. A legacy POST alone is a checkpoint.
+A full heartbeat can retire a lost run by its exact identity. A failed
+activity query fails the heartbeat, preserving the previous gate on 0.2.4.
+A successful idle reply omits `progress` so 0.2.4 clears it. The vault
+independently enforces its upload, quiet-period, indexing and writer checks.

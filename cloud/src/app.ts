@@ -130,6 +130,7 @@ export function createApp(options: CreateAppOptions = {}) {
     });
   }
 
+  app.get("/phone/history-progress", bindRuntime, reportProgress);
   app.post("/phone/history-progress", bindRuntime, reportProgress);
   app.all("/phone/*", bindRuntime, routePhone);
   app.use("/api/v1/auth/*", bindRuntime);

@@ -1,3 +1,6 @@
+import { parseProgress } from "./progress";
+import type { Activity } from "./transfers";
+import { ImportSocket } from "./importSocket";
 import { activeSocket, replaceSocket } from "./relaySocket";
 import type { Context } from "hono";
 import { base64Decode, base64Encode, sha256Hex } from "./crypto";
@@ -48,7 +51,11 @@ export async function routePhone(c: Context<AppEnv>) {
   let response: Response;
   try {
     response = await ns.get(ns.idFromName("phone:" + route.tokenHash)).fetch("https://internal/phone/send", {
-      method: "POST", body: JSON.stringify({
+      method: "POST",
+      headers: route.enrollmentId && req.method === "POST" &&
+        ["/api/v1/sync/push","/api/v1/sync/canonical/health"].includes(path)
+        ? {"X-Enrollment":route.enrollmentId,"X-Route":hash} : {},
+      body: JSON.stringify({
         type: "http_request", request_id: crypto.randomUUID(), method: req.method, path, query: url.search,
         headers: { authorization: auth, "x-pulsebridge-e2ee": "1", "content-type": media },
         body_base64: body,
@@ -75,8 +82,11 @@ export async function routePhone(c: Context<AppEnv>) {
 // A separate Durable Object instance per live vault credential. The phone
 // connection has no access to the dashboard socket, owner routes or storage.
 export class PhoneRelay {
-  constructor(private readonly ctx: DurableObjectState) {}
-  private pending = new Map<string, { mac: WebSocket; finish: (response: Response) => void }>();
+  readonly imports: ImportSocket;
+  constructor(private readonly ctx: DurableObjectState, db?: D1Database) {
+    this.imports = new ImportSocket(ctx, db);
+  }
+  private pending = new Map<string, { mac: WebSocket; upload?: Activity; finish: (response: Response) => void }>();
 
   disconnect(socket: WebSocket) {
     for (const {mac, finish} of this.pending.values()) if (mac === socket) finish(offline());
@@ -106,13 +116,24 @@ export class PhoneRelay {
       for (const {finish} of this.pending.values()) finish(offline());
       return replaceSocket(this.ctx, "phone");
     }
+    if (path === "/phone/import") {
+      return this.imports.open({enrollment:request.headers.get("X-Enrollment")!,
+        route:request.headers.get("X-Route")!,vault:request.headers.get("X-Vault")!});
+    }
+    if (path === "/phone/activity") {
+      const activity = await this.imports.activity();
+      for (const {upload} of this.pending.values()) if (upload) activity.push(upload);
+      return Response.json(activity);
+    }
     const frame = await request.text();
     const mac = activeSocket(this.ctx, "phone");
     if (path !== "/phone/send" || !mac || this.pending.size >= 12) return offline();
     const id = JSON.parse(frame).request_id;
     return new Promise(resolve => {
       const timeout = setTimeout(() => this.pending.get(id)?.finish(offline()), 22000);
-      this.pending.set(id, { mac, finish: response => {
+      const enrollment = request.headers.get("X-Enrollment");
+      const upload = enrollment ? {enrollment,route:request.headers.get("X-Route")!} : undefined;
+      this.pending.set(id, { mac, upload, finish: response => {
         clearTimeout(timeout);
         this.pending.delete(id);
         resolve(response);
@@ -128,32 +149,27 @@ export async function reportProgress(c: Context<AppEnv>) {
   const auth = req.headers.get("authorization");
   if (!auth || !/^Bearer [a-f0-9]{64}$/.test(auth)) return error(401);
   if (req.headers.has("origin") || !req.url.startsWith("https://")) return error(403);
-  if (req.headers.get("content-type")?.split(";")[0].trim() !== "application/json") return error(415);
+
   if (Number(req.headers.get("content-length")) > 256) return error(413);
   const hash = await sha256Hex(auth.slice(7));
   const store = c.get("store");
   const route = await store.phoneRoute(hash);
   if (typeof route === "number") return error(route);
+  if (req.method === "GET") {
+    if (req.headers.get("Upgrade")?.toLowerCase() !== "websocket" || !route.enrollmentId) return error(403);
+    const ns = c.env.WEB_RELAY;
+    if (!ns) return offline();
+    return ns.get(ns.idFromName("phone:" + route.tokenHash)).fetch("https://internal/phone/import", {
+      headers:{Upgrade:"websocket","X-Enrollment":route.enrollmentId,"X-Route":hash,"X-Vault":route.tokenHash},
+    });
+  }
+  if (req.headers.get("content-type")?.split(";")[0].trim() !== "application/json") return error(415);
   const body = await req.text();
   if (body.length > 256) return error(413);
-  let value;
-  try { value = JSON.parse(body); } catch { return error(400); }
-  const keys = value && Object.keys(value).sort().join(",");
-  const extended = keys === "completed,finished,percent,phase,total" ||
-    keys === "completed,etaSeconds,finished,percent,phase,total";
-  if (extended && (!["recent", "history", "samples", "finishing", "complete"].includes(value.phase) ||
-      !Number.isSafeInteger(value.percent) || value.percent < 0 || value.percent > 100 ||
-      (value.phase === "complete") !== value.finished || (value.percent === 100) !== value.finished ||
-      ("etaSeconds" in value && (!Number.isSafeInteger(value.etaSeconds) || value.etaSeconds < 0 ||
-        value.etaSeconds > 604800 || value.finished)))) return error(400);
-  if (!value || (!extended && keys !== "completed,finished,total") ||
-      !Number.isSafeInteger(value.total) || !Number.isSafeInteger(value.completed) ||
-      value.completed < 0 || value.completed > value.total || value.total > 2147483647 ||
-      typeof value.finished !== "boolean" || (value.finished && value.completed !== value.total)) {
-    return error(400);
+  const p = parseProgress(body);
+  if (!p) return error(400);
+  if (route.enrollmentId) {
+    await store.transfers.report({enrollment:route.enrollmentId,route:hash,vault:route.tokenHash},p,null,false);
   }
-  const { completed, total, finished } = value;
-  await store.reportProgress(hash, { completed, total, finished,
-    ...(extended ? { phase: value.phase, percent: value.percent, etaSeconds: value.etaSeconds } : {}) });
   return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
 }
