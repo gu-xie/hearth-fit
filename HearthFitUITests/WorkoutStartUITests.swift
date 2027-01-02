@@ -2,7 +2,7 @@ import XCTest
 
 @MainActor
 final class WorkoutStartUITests: XCTestCase {
-    private func launch(rest: Bool = false, large: Bool = false, needsWeights: Bool = false) -> XCUIApplication {
+    private func launch(rest: Bool = false, large: Bool = false, needsWeights: Bool = false, tab: String? = nil) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
@@ -10,12 +10,29 @@ final class WorkoutStartUITests: XCTestCase {
         app.launchEnvironment["HEARTH_TEST_APPEARANCE"] = rest ? "dark" : "light"
         app.launchArguments += ["-healthv5-skip-setup", "-workout-start-fixture",
                                 "-healthv5-state", rest ? "edge-rest" : "normal"]
+        if let tab { app.launchArguments += ["-healthv5-tab", tab] }
         if large {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]
         }
         if needsWeights { app.launchArguments.append("-workout-start-weights") }
         app.launch()
         return app
+    }
+
+    func testLaunchIntoJournalKeepsTabsAndFilter() {
+        let app = launch(tab: "journal")
+        let period = app.segmentedControls.buttons["12 months"]
+        XCTAssertTrue(period.waitForExistence(timeout: 5))
+        for title in ["Today", "Week", "Muscles", "Journal", "Health"] {
+            XCTAssertTrue(app.buttons[title].isHittable, title)
+        }
+        period.tap()
+        XCTAssertTrue(period.isSelected)
+        app.buttons["Week"].tap()
+        XCTAssertTrue(app.buttons["day.0"].waitForExistence(timeout: 5))
+        app.buttons["Journal"].tap()
+        XCTAssertTrue(period.waitForExistence(timeout: 5))
+        XCTAssertTrue(period.isSelected)
     }
 
     func testAllTabsConfirmAndReturnToToday() {

@@ -170,6 +170,9 @@ struct HearthFitApp: App {
             await store?.skipRestFromIntent(sessionID: sessionID, restToken: restToken)
         }
         RestNotificationDelegate.install()
+        #if DEBUG && targetEnvironment(simulator)
+        ReplicaProbe.mark("init-complete")
+        #endif
     }
 
     /// The user-assigned name can be generic or personal. Register the hardware
@@ -349,10 +352,10 @@ struct HearthFitApp: App {
                 } else if let previewMode = HealthV5DebugLaunch.previewMode() {
                     HealthV5DebugPreviewHost(mode: previewMode)
                 } else {
-                    RootView()
+                    RootView(initialTab: healthV5.requestedTab ?? .today)
                 }
                 #else
-                RootView()
+                RootView(initialTab: healthV5.requestedTab ?? .today)
                 #endif
             }
             .tint(Brand.accent)
@@ -443,32 +446,27 @@ private struct PrivacyShieldView: View {
     }
 }
 
-struct RootView: View {
-    private enum Tab: CaseIterable, Hashable {
-        case today, week, muscles, journal, health
-
-        var title: String {
-            switch self {
-            case .today: "Today"
-            case .week: "Week"
-            case .muscles: "Muscles"
-            case .journal: "Journal"
-            case .health: "Health"
-            }
-        }
-
-        var symbol: String {
-            switch self {
-            case .today: "dumbbell.fill"
-            case .week: "calendar"
-            case .muscles: "figure.arms.open"
-            case .journal: "book.closed"
-            case .health: "waveform.path.ecg"
-            }
+private extension HealthV5Tab {
+    var symbol: String {
+        switch self {
+        case .today: "dumbbell.fill"
+        case .week: "calendar"
+        case .muscles: "figure.arms.open"
+        case .journal: "book.closed"
+        case .health: "waveform.path.ecg"
         }
     }
+}
 
-    @State private var tab: Tab = .today
+struct RootView: View {
+    @State private var tab: HealthV5Tab
+
+    // SwiftUI lays out the selected tab before the initial onChange runs.
+    // Start on the pending destination so we only build one screen at launch.
+    init(initialTab: HealthV5Tab) {
+        _tab = State(initialValue: initialTab)
+    }
+
     @State private var showingWorkoutStart = false
     @State private var emptyWorkoutStart: Date?
     @State private var keyboardVisible = false
@@ -506,11 +504,14 @@ struct RootView: View {
             } else if let gym = store.log.gym {
                 DuoAdaptiveTabShell(
                     selection: $tab,
-                    destinations: Tab.allCases,
+                    destinations: HealthV5Tab.allCases,
                     badge: { _ in .none },
                     title: \.title,
                     symbol: \.symbol
                 ) { destination in
+                    #if DEBUG && targetEnvironment(simulator)
+                    let _ = ReplicaProbe.mark("build-tab=\(destination.rawValue)")
+                    #endif
                     Group {
                         switch destination {
                         case .today:
@@ -687,13 +688,7 @@ struct RootView: View {
 
     private func applyRequestedTabIfNeeded() {
         guard let requested = healthV5.requestedTab else { return }
-        switch requested {
-        case .today: tab = .today
-        case .week: tab = .week
-        case .muscles: tab = .muscles
-        case .journal: tab = .journal
-        case .health: tab = .health
-        }
+        tab = requested
         healthV5.requestedTab = nil
     }
 
