@@ -7,6 +7,8 @@ import PulseBridgeKit
 /// Simulator-only, per-run synthetic identity. No real pairing, log or
 /// HealthKit source participates in the loopback launch measurement.
 enum ReplicaProbe {
+    @MainActor private static var finished = false
+
     static var id: String? {
         HealthV5DebugLaunch.argumentValue(after: "-replica-probe").flatMap(UUID.init(uuidString:))?.uuidString
     }
@@ -29,10 +31,11 @@ enum ReplicaProbe {
     @MainActor static func visible(_ projection: ReplicaProjection?, count: Int) {
         guard id != nil, let projection, count > 0 else { return }
         mark("Journal appeared revision=\(projection.revision) workouts=\(count)")
+        finished = true
     }
 
     @MainActor static func mark(_ stage: String) {
-        guard id != nil else { return }
+        guard !finished, id != nil else { return }
         var info = kinfo_proc()
         var bytes = MemoryLayout.size(ofValue: info)
         var keys = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
@@ -40,7 +43,8 @@ enum ReplicaProbe {
         let start = info.kp_proc.p_starttime
         let elapsed = (Date().timeIntervalSince1970 - Double(start.tv_sec)) * 1000 - Double(start.tv_usec) / 1000
         let result = "Replica \(stage) process_ms=\(Int(elapsed))\n"
-        FileHandle.standardOutput.write(Data(result.utf8))
+        // Console capture may disconnect while the simulator app is still alive.
+        try? FileHandle.standardOutput.write(contentsOf: Data(result.utf8))
     }
 }
 #endif

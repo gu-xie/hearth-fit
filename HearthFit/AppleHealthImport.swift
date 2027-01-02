@@ -76,6 +76,7 @@ final class AppleHealthImport {
     }
 
     private func interruptImport() {
+        releaseReporter(.cancelled)
         refreshTask?.cancel()
         running.values.forEach { $0.cancel() }
     }
@@ -162,6 +163,7 @@ final class AppleHealthImport {
     }
 
     private func retryIfNeeded(_ error: Error) {
+        reporter?.record(.failure(error))
         if error is URLError { noteFailure(.relay) }
         else if case BatchTransportError.busy = error { /* classified by transport */ }
         else { return }
@@ -213,8 +215,9 @@ final class AppleHealthImport {
             retry.reportUnavailable(unavailable)
             if !unavailable { outage = nil }
         }
-        transport.onFailure = { [weak self] cause in
+        transport.onFailure = { [weak self] cause, status in
             guard let self, token == generation, !Task.isCancelled else { return }
+            reporter?.record(.http(status))
             noteFailure(cause)
         }
         transport.onReceipt = { [weak self] count, accepted in
@@ -223,7 +226,16 @@ final class AppleHealthImport {
         }
         return transport
     }
-    private var reportTask: Task<Void, Never>?
+    private var reporter: HistoryReporter?
+    private(set) var lastImportEnd: String?
+
+    private func releaseReporter(_ reason: HistoryEnd?) {
+        guard let reporter else { return }
+        reporter.end(reason)
+        lastImportEnd = reporter.outcome.map(HistoryEnd.description)
+        self.reporter = nil
+    }
+
     private var lastReport: Date?
     private var pace = WindowPace()
     private var timingStart = ContinuousClock.now
@@ -370,7 +382,7 @@ final class AppleHealthImport {
             return
         }
 
-        stop()
+        stop(reason: effectiveVaultEnabled ? .superseded : .cancelled)
         scope = nextScope
         localReadEnabled = effectiveLocalEnabled
         enabled = effectiveVaultEnabled
@@ -489,7 +501,7 @@ final class AppleHealthImport {
         Task { try? await store.disableAllBackgroundDelivery() }
     }
 
-    private func stop() {
+    private func stop(reason: HistoryEnd = .cancelled) {
         if enabled {
             cancelScheduledImport()
             if let scope { UserDefaults.standard.removeObject(forKey: "appleLastSync." + scope) }
@@ -512,8 +524,7 @@ final class AppleHealthImport {
         paused = false
         sendingKind = nil
         interruptedKinds.removeAll()
-        reportTask?.cancel()
-        reportTask = nil
+        releaseReporter(reason)
         lastReport = nil
         ledgers.removeAll()
         failedLanes.removeAll()
@@ -618,7 +629,14 @@ final class AppleHealthImport {
         let token = generation
         if enabled && run == nil { startRun(manual: false) }
         if foreground { refreshHistory() }
-        let task = Task { await refreshStreams() }
+        let task = Task {
+            defer {
+                if generation == token {
+                    releaseReporter(Task.isCancelled ? .cancelled : nil)
+                }
+            }
+            await refreshStreams()
+        }
         refreshTask = task
         await task.value
         if generation == token, refreshTask == task {
@@ -757,9 +775,8 @@ final class AppleHealthImport {
               localHealthStore.consent.allowsUpload(toVaultPubkeyHex: credentials.vaultPubkeyHex) else { return }
         let kinds = AppleReadType.standard.filter { !access.disabled.contains($0) && !denied.contains($0) }
         let previous = progress
-        let queueReady = finishedQueue || previous?.finished == true
         progress = HistoryProgress.windowed(ledgers: ledgers, kinds: kinds, phase: phase,
-            queueReady: queueReady && failed.isDisjoint(with: kinds), pace: &pace, now: .now)
+            queueReady: (finishedQueue || (refreshTask == nil && previous?.finished == true)) && failed.isDisjoint(with: kinds), pace: &pace, now: .now)
         if let progress, force || previous?.completed != progress.completed {
             ImportTiming.checkpoint.record(since: timingStart, count: progress.completed)
         }
@@ -768,8 +785,9 @@ final class AppleHealthImport {
         lastReport = .now
         // Progress is best effort. A failed hub update cannot invalidate an
         // encrypted Vault receipt or prevent the next page from uploading.
-        reportTask?.cancel()
-        reportTask = Task { try? await AppleVaultTransport(credentials: credentials).report(progress) }
+        guard refreshTask != nil else { return }
+        if reporter == nil { reporter = HistoryReporter(credentials: credentials) }
+        reporter?.report(progress)
     }
 
     func flushLocalHealthToVaultIfConsented() async {
@@ -874,7 +892,10 @@ final class AppleHealthImport {
                     updateWindows()
                 }
             } catch SyncClientError.deviceRevoked {
-                if generation == token { history.onRevoked?() }
+                if generation == token {
+                    reporter?.end(.revoked)
+                    history.onRevoked?()
+                }
             } catch {
                 guard generation == token, !Task.isCancelled else { return }
                 if (error as? HKError)?.code == .errorAuthorizationDenied {

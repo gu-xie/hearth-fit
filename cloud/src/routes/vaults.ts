@@ -25,11 +25,21 @@ const ANALYTICS_MIN_VERSION = "0.2.5";
 
 export const APPROVAL_CLAIM_WINDOW_SECONDS = 5 * 60; // 5 minutes retry window
 
-// The phone already reports aggregate transfer progress to the account hub.
-// Do not infer totals from health records or expose per-device identifiers.
-async function importing(store: import("../store").AccountControlPlaneStore, id: string) {
-  const counts = await store.deviceProgress(id);
-  return [...counts.values()].find(p => !p.finished && p.total > 0);
+// An unfinished counter is resumable, but only a live importer or a
+// pending encrypted upload on this exact vault link can hold the update.
+function transfers(c: Context<AppEnv>, id: string, devices?: string[], heartbeat = false) {
+  return c.get("store").transfers.snapshot(id, async route => {
+    const ns = c.env.WEB_RELAY;
+    try {
+      if (!ns) throw new Error("Relay unavailable");
+      const response = await ns.get(ns.idFromName("phone:" + route)).fetch("https://internal/phone/activity");
+      if (!response.ok) throw new Error("Relay unavailable");
+      return await response.json<import("../transfers").Activity[]>();
+    } catch (error) {
+      if (heartbeat) throw error;
+      return []; // Keep account management available during a relay outage.
+    }
+  }, devices);
 }
 
 function validateSealedEnrollment(
@@ -166,11 +176,11 @@ export function createVaultsRouter() {
     if (!primary) return c.json({ vault: null, devices: [] });
     c.header("X-Dashboard-Scope", await sha256Hex(session.id + ":" + primary.id));
     const v = await toVaultSummary(primary, c.get("now")());
-    const progress = await store.deviceProgress(v.id);
+    const {history} = await transfers(c, v.id);
     const devices = (await store.listDevicesForUser(user.id))
       .filter(d => d.vault_id === v.id && !d.revoked_at)
       .map(d => ({ id: d.id, name: d.display_name, platform: d.ecosystem, linked_at: d.created_at,
-        history: progress.get(d.id) ?? null }));
+        history: history.get(d.id) ?? null }));
     return c.json({ vault: { id: v.id, name: v.device_name, version: v.app_version, online: v.online,
       last_seen_at: v.last_seen_at, ...await currentUpdate(c, v) }, devices } satisfies VaultHubResponse);
   });
@@ -267,7 +277,7 @@ export function createVaultsRouter() {
       // discovery heartbeat was delayed. Scope the snapshot to this link/session.
       c.header("X-Dashboard-Scope", await sha256Hex(session.id + ":" + vault.id));
       c.header("X-Dashboard-Expires", session.expires_at);
-      const progress = await importing(store, vault.id).catch(() => undefined);
+      const progress = await transfers(c, vault.id).then(t => t.progress).catch(() => undefined);
       const offline = () => c.json({ state: "offline", name: vault.device_name, progress });
       const ns = c.env.WEB_RELAY;
       if (!ns) return offline();
@@ -430,6 +440,14 @@ export function createVaultsRouter() {
       relayUrl,
     });
 
+    let progress;
+    try {
+      progress = (await transfers(c, auth.vault.id, body.relay_devices?.map(d => d.device_id), true)).progress;
+    } catch {
+      // A successful empty reply clears build 6's safety gate. On an
+      // inconclusive read preserve its last observation instead.
+      return c.json({code:"relay_unavailable"}, 503);
+    }
     return c.json({
       ok: true,
       vault_id: auth.vault.id,
@@ -438,7 +456,7 @@ export function createVaultsRouter() {
         google_sub: auth.user.google_sub,
         email: auth.user.email,
       },
-      progress: await importing(c.get("store"), auth.vault.id).catch(() => undefined),
+      progress,
       pending_approval_count: counts.pendingApprovalCount,
       pending_revocation_count: counts.pendingRevocationCount,
     });

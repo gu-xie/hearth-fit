@@ -31,6 +31,7 @@ internal data class HistoryState(
     val limited: Boolean = false,
     val needsReadAccess: Boolean = false,
     val progress: HistoryProgress? = null,
+    val lastImportEnd: Int? = null,
     val paused: Boolean = false,
     val run: SyncRun? = null,
     val failure: SyncFailure? = null,
@@ -57,6 +58,14 @@ internal class HistoryController(private val app: HearthFitApplication) {
     val state = mutableState.asStateFlow()
     private var current: VaultSyncCredentials? = null
     private var job: Job? = null
+    private var reporter: HistoryReporter? = null
+
+    private fun releaseReporter(code: Int) {
+        val stream = reporter ?: return
+        stream.end(code)
+        mutableState.value = state.value.copy(lastImportEnd = stream.outcome)
+        reporter = null
+    }
     private var generation = 0L
     private var retry: Job? = null
     private var attempts = 0
@@ -65,6 +74,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
 
     @Synchronized
     fun setForeground(value: Boolean) {
+        if (!value) releaseReporter(HistoryEnd.CANCELLED)
         foreground.value = value
         mutableState.value = state.value.copy(background = !value)
     }
@@ -119,6 +129,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
 
     @Synchronized
     fun configure(credentials: VaultSyncCredentials?) {
+        releaseReporter(if (credentials == null) HistoryEnd.CANCELLED else HistoryEnd.SUPERSEDED)
         job?.cancel()
         retry?.cancel()
         generation++
@@ -141,6 +152,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
         }
         refreshChanges.set(false)
         retry?.cancel()
+        releaseReporter(HistoryEnd.SUPERSEDED)
         job?.cancel()
         val ticket = ++generation
         val previous = state.value
@@ -212,11 +224,13 @@ internal class HistoryController(private val app: HearthFitApplication) {
             )
         }
         val http = transport.newBuilder().addInterceptor { chain ->
-            active(ticket) {
-                if (app.vaultCredentialsStore.loadOrNull() != credentials) {
+            synchronized(this) {
+                // OkHttp also executes the WebSocket handshake asynchronously.
+                if (generation != ticket || app.vaultCredentialsStore.loadOrNull() != credentials) {
                     throw IOException("History credentials changed")
                 }
-                if (chain.request().method == "POST" && !local.allowsUpload(key)) {
+                if ((chain.request().method == "POST" || chain.request().url.encodedPath.endsWith("/history-progress")) &&
+                    !local.allowsUpload(key)) {
                     throw IOException("Health upload disabled")
                 }
             }
@@ -265,10 +279,26 @@ internal class HistoryController(private val app: HearthFitApplication) {
             // before the merged page was saved.
             var interrupted = saved.cursors.values.any { !it.scanned }
             active(ticket) { mutableState.value = state.value.copy(receipts = saved.cursors.mapValues { it.value.counts }) }
-            var lastSent = -1
-            HealthHistorySync(
+            var checkpoint: HistoryProgress? = null
+            fun publish(progress: HistoryProgress) {
+                if (!foreground.value || !local.allowsUpload(key)) return
+                val stream = reporter ?: HistoryReporter(client::openHistoryStream).also { reporter = it }
+                try {
+                    stream.report(progress)
+                } catch (_: IOException) {
+                    // A hub failure cannot undo a locally persisted receipt.
+                }
+            }
+            val history = HealthHistorySync(
                 source = adapter.historySource(),
-                awaitScreen = ::awaitForeground,
+                awaitScreen = {
+                    awaitForeground()
+                    active(ticket) {
+                        // The scan may resume within the same day. Reclaim
+                        // ownership even if the counter has not advanced.
+                        if (reporter == null) checkpoint?.let(::publish)
+                    }
+                },
                 allowed = { local.allowsUpload(key) },
                 persist = { checkpoint ->
                     active(ticket) {
@@ -305,19 +335,27 @@ internal class HistoryController(private val app: HearthFitApplication) {
                     }
                 },
                 progress = { progress ->
-                    active(ticket) { mutableState.value = state.value.copy(progress = progress) }
-                    val percent = progress.completed * 100 / progress.total
-                    if (percent > lastSent || progress.finished) {
-                        try {
-                            client.reportHistory(progress)
-                            lastSent = percent
-                        } catch (_: IOException) {
-                            // A hub outage must not roll back a Vault acknowledgement.
-                        }
+                    active(ticket) {
+                        mutableState.value = state.value.copy(progress = progress)
+                        checkpoint = progress
+                        publish(progress)
                     }
                 },
                 zone = zone,
-            ).run(saved, types, limited, now)
+            )
+            var outcome = HistoryEnd.INCOMPLETE
+            try {
+                history.run(saved, types, limited, now)
+            } catch (failure: Exception) {
+                outcome = HistoryEnd.failure(failure)
+                throw failure
+            } finally {
+                // A finished receipt already closed the stream. A bare
+                // return without that receipt must never claim completion.
+                synchronized(this) {
+                    if (ticket == generation) releaseReporter(outcome)
+                }
+            }
         }
         download(recentOnly = false)
     }

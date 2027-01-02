@@ -18,6 +18,24 @@ enum DuoTabBadge: Equatable {
     }
 }
 
+/// TabView can evaluate offscreen pages while collecting preferences for the
+/// first layout. Build a page on selection, then keep its SwiftUI identity
+/// across tab switches so navigation, filters and scroll positions survive.
+private struct TabPage<Content: View>: View {
+    let isSelected: Bool
+    @ViewBuilder let content: () -> Content
+    @State private var hasAppeared = false
+
+    var body: some View {
+        // An empty ViewBuilder removes the tab itself from the native bar.
+        ZStack {
+            if isSelected || hasAppeared {
+                content().onAppear { hasAppeared = true }
+            }
+        }
+    }
+}
+
 /// Keeps a single tab hierarchy so folding, unfolding, or rotating preserves
 /// selection and active workout state. On iPhone Duo wide (>= 720pt), replaces
 /// the native tab bar with a 100% opaque full-width 5-tab bar with a 0.7pt top
@@ -44,13 +62,15 @@ struct DuoAdaptiveTabShell<Destination: Hashable, Content: View>: View {
                 TabView(selection: $selection) {
                     ForEach(destinations, id: \.self) { destination in
                         let tabBadge = badge(destination)
-                        content(destination)
-                            .toolbar(docked ? .hidden : .visible, for: .tabBar)
-                            .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
-                            .toolbarBackground(.visible, for: .tabBar)
-                            .tabItem { Label(title(destination), systemImage: symbol(destination)) }
-                            .badge(tabBadge.text)
-                            .tag(destination)
+                        TabPage(isSelected: selection == destination) {
+                            content(destination)
+                        }
+                        .toolbar(docked ? .hidden : .visible, for: .tabBar)
+                        .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
+                        .toolbarBackground(.visible, for: .tabBar)
+                        .tabItem { Label(title(destination), systemImage: symbol(destination)) }
+                        .badge(tabBadge.text)
+                        .tag(destination)
                     }
                 }
                 .tint(HealthV5Colors.accent)
