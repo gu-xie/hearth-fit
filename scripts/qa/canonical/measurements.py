@@ -1,0 +1,59 @@
+"""Release budgets. Inputs are integer counters and monotonic nanoseconds only."""
+
+from math import ceil
+
+
+class GateError(Exception):
+    """Only static labels and aggregate counters may appear in diagnostics."""
+
+
+def require(condition, message):
+    if not condition:
+        raise GateError(message)
+
+
+def counters(row, keys):
+    require(type(row) is dict and set(row) == set(keys.split()), "missing or extra measurement")
+    require(all(type(n) is int and n >= 0 for n in row.values()), "invalid counter or clock")
+
+
+def duration(row, start, end):
+    elapsed = row[end] - row[start]
+    require(elapsed > 0, "missing or reversed clock interval")
+    return elapsed
+
+
+def performance(run):
+    full = run["full"]
+    counters(full, "start_ns durable_ns before after expected records bytes writes")
+    elapsed = duration(full, "start_ns", "durable_ns")
+    records = full["records"]
+    require(full["before"] == 0 and records == full["expected"] == full["after"] > 0,
+            "cold pull must match the entire pinned snapshot after reopen")
+    require(full["writes"] > 0 and full["bytes"] > 0, "missing concurrent ingestion or traffic")
+    require(records * 1_000_000_000 >= 5000 * elapsed, "cold durable pull below 5000 records/s")
+
+    samples = run["pages"]
+    require(type(samples) is list and len(samples) >= 20, "need at least 20 page samples for p95")
+    latencies = []
+    for page in samples:
+        counters(page, "start_ns durable_ns days records writes")
+        require(page["days"] == 90 and page["records"] and page["writes"],
+                "expected populated 90-day page during ingestion")
+        latencies.append(duration(page, "start_ns", "durable_ns"))
+    p95 = sorted(latencies)[ceil(0.95 * len(latencies)) - 1]
+    require(p95 < 500_000_000, "90-day p95 reached 500 ms")
+
+    offline = run["offline"]
+    counters(offline, "launch_ns rendered_ns records requests")
+    launch = duration(offline, "launch_ns", "rendered_ns")
+    require(offline["requests"] == 0 and offline["records"] == records, "offline history incomplete")
+    require(launch < 1_000_000_000, "offline launch reached 1 second")
+
+    delta = run["unchanged"]
+    counters(delta, "requests bytes changed records")
+    require(delta["requests"] > 0 and delta["bytes"] > 0, "unchanged relaunch did not sync")
+    require(delta["changed"] == 0 and delta["records"] == records, "unchanged pull changed data")
+    require(100 * delta["bytes"] <= full["bytes"], "unchanged traffic exceeds 1 percent")
+    return dict(records=records, pull_ns=elapsed, full_bytes=full["bytes"], pages=len(samples),
+                p95_ns=p95, offline_ns=launch, changed=delta["changed"], delta_bytes=delta["bytes"])
