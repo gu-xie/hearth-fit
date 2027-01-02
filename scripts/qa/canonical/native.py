@@ -30,7 +30,7 @@ def stage(work, *paths):
         dest.parent.mkdir(parents=True, exist_ok=True)
         if src.is_dir():
             shutil.copytree(src, dest, ignore=shutil.ignore_patterns(
-                "build", ".build", ".swiftpm", ".gradle", ".kotlin", ".idea", "local.properties",
+                "build", ".build", ".cxx", ".swiftpm", ".gradle", ".kotlin", ".idea", "local.properties",
                 "*.jks", "*.keystore", "*.properties.local", "keystore.properties", ".env*"))
         else:
             shutil.copyfile(src, dest)
@@ -42,7 +42,7 @@ def inputs(work, exports):
         shutil.copyfile(exports / name, work / "docs/sync/fixtures/canonical-v1" / name)
 
 
-def ios(work, device, exports=None, port=None):
+def ios(work, device, exports=None, port=None, full=False):
     require(re.fullmatch(r"[A-Fa-f0-9-]{36}", device), "expected simulator UDID")
     stage(work, "HearthFit", "Package.swift", "Package.resolved", "vault/bridges/ios/PulseBridgeKit",
           "docs/sync/fixtures")
@@ -56,6 +56,8 @@ def ios(work, device, exports=None, port=None):
         name = "CanonicalCapture.swift"
     else:
         (work / "qa-port").write_text(str(port))
+        if full:
+            (work / "qa-full").touch()
         name = "CanonicalPages.swift"
     shutil.copyfile(HERE / "native" / name, tests / name)
     run(work, ["xcodebuild", "test", "-scheme", "HearthFitCore-Package",
@@ -66,7 +68,7 @@ def ios(work, device, exports=None, port=None):
 
 def android(work, device, exports):
     require(re.fullmatch(r"emulator-[0-9]+", device), "expected Android emulator")
-    stage(work, "android", "vault/contracts", "docs/sync/fixtures", "HearthFit/CardioReport.bundle")
+    stage(work, "android", "vault/contracts", "vault/bridges/ios/PulseBridgeKit/Sources/CanonicalWire", "docs/sync/fixtures", "HearthFit/CardioReport.bundle")
     project = work / "android"
     inputs(work, exports)
     instrument(project)
@@ -122,12 +124,18 @@ def collect(platform, device, exports):
         return result
 
 
-def measure_pages(device, port):
+def measure_pages(device, port, full=False):
+    def results(read):
+        result = dict(durable_ns=load(read("durable.json")), phases=load(read("phases.json")))
+        if full:
+            result.update(full=load(read("pull.json")), unchanged=load(read("unchanged.json")))
+        return result
+
     if not device.startswith("emulator-"):
         with tempfile.TemporaryDirectory(dir=Path.home(), prefix="canonical-pages-") as directory:
             work = Path(directory)
-            ios(work, device, port=port)
-            return load((work / "durable.json").read_text())
+            ios(work, device, port=port, full=full)
+            return results(lambda file: (work / file).read_text())
     require(re.fullmatch(r"emulator-[0-9]+", device), "expected emulator serial")
     adb = ["adb", "-s", device]
     local = subprocess.check_output(adb + ["reverse", "tcp:0", f"tcp:{port}"]).decode().strip()
@@ -136,9 +144,10 @@ def measure_pages(device, port):
         result = subprocess.check_output(adb + [
             "shell", "am", "instrument", "-w", "-e", "class",
             "app.hearthfit.android.ui.health.CanonicalPages", "-e", "port", local,
+            "-e", "full", str(full).lower(),
             "app.hearthfit.android.replicatest.test/androidx.test.runner.AndroidJUnitRunner",
         ], stderr=subprocess.DEVNULL)
         require(b"OK (1 test)" in result, "Android 90-day transport or publication failed")
-        return load(read_android(device, "durable.json").decode())
+        return results(lambda file: read_android(device, file).decode())
     finally:
         subprocess.check_call(adb + ["reverse", "--remove", "tcp:" + local])

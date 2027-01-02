@@ -23,16 +23,30 @@ def duration(row, start, end):
     return elapsed
 
 
-def performance(run):
-    full = run["full"]
+def full_pull(full, expected):
     counters(full, "start_ns durable_ns before after expected records bytes writes")
     elapsed = duration(full, "start_ns", "durable_ns")
     records = full["records"]
-    require(full["before"] == 0 and records == full["expected"] == full["after"] > 0,
+    require(full["before"] == 0 and records == full["expected"] == full["after"] == expected > 0,
             "cold pull must match the entire pinned snapshot after reopen")
     require(full["writes"] > 0 and full["bytes"] > 0, "missing concurrent ingestion or traffic")
     require(records * 1_000_000_000 >= 5000 * elapsed, "cold durable pull below 5000 records/s")
 
+    return elapsed
+
+
+def unchanged(delta, full):
+    records = full["records"]
+    counters(delta, "requests bytes changed records")
+    require(delta["requests"] > 0 and delta["bytes"] > 0, "unchanged relaunch did not sync")
+    require(delta["changed"] == 0 and delta["records"] == records, "unchanged pull changed data")
+    require(100 * delta["bytes"] <= full["bytes"], "unchanged traffic exceeds 1 percent")
+
+
+def performance(run):
+    full = run["full"]
+    elapsed = full_pull(full, full["expected"])
+    records = full["records"]
     samples = run["pages"]
     require(type(samples) is list and len(samples) >= 20, "need at least 20 page samples for p95")
     latencies = []
@@ -51,9 +65,6 @@ def performance(run):
     require(launch < 1_000_000_000, "offline launch reached 1 second")
 
     delta = run["unchanged"]
-    counters(delta, "requests bytes changed records")
-    require(delta["requests"] > 0 and delta["bytes"] > 0, "unchanged relaunch did not sync")
-    require(delta["changed"] == 0 and delta["records"] == records, "unchanged pull changed data")
-    require(100 * delta["bytes"] <= full["bytes"], "unchanged traffic exceeds 1 percent")
+    unchanged(delta, full)
     return dict(records=records, pull_ns=elapsed, full_bytes=full["bytes"], pages=len(samples),
                 p95_ns=p95, offline_ns=launch, changed=delta["changed"], delta_bytes=delta["bytes"])

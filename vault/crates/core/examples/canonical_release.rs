@@ -96,12 +96,24 @@ fn main() -> Result<()> {
         }
         out.flush()?;
     }
+    let plan = db
+        .conn()
+        .prepare(
+            "EXPLAIN QUERY PLAN SELECT kind,id,revision,data_json FROM canonical_v1_records
+        WHERE reporting_date BETWEEN ?1 AND ?2 AND valid_to IS NULL AND data_json IS NOT NULL
+        ORDER BY reporting_date,kind,id",
+        )?
+        .query_map(params![today - Days::new(89), today], |row| {
+            row.get::<_, String>(3)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    eprintln!("90-day query plan: {plan:?}");
     let hash = snapshot_hash(&db)?;
     drop(db);
     let pages = concurrent_reads(&path, &key, today)?;
     println!(
         "{}",
-        json!({"pages_ns":pages,"records":records,"payload_bytes":bytes,"revision":REVISION,"reporting_time_zone":"UTC","reporting_date":today,"snapshot":hash})
+        json!({"concurrent_imports":if pages.is_empty() { 1 } else { pages.len() },"pages_ns":pages,"records":records,"payload_bytes":bytes,"revision":REVISION,"reporting_time_zone":"UTC","reporting_date":today,"snapshot":hash})
     );
     Ok(())
 }
@@ -111,9 +123,7 @@ fn main() -> Result<()> {
 // are all inside the interval. Never count this as a durable phone commit.
 fn concurrent_reads(path: &std::path::Path, key: &MasterKey, today: NaiveDate) -> Result<Vec<u64>> {
     use pulsebridge_core::{
-        canonical_triage::{
-            ingest_canonical_health_batch, CanonicalBodyIngestItem, CanonicalHealthIngestRequest,
-        },
+        canonical_triage::ingest_canonical_health_batch,
         e2ee::{open_authenticated_envelope, seal_authenticated_envelope, E2eeKeypair},
     };
     let mut writer = Database::open_file(path, key)?;
@@ -131,25 +141,21 @@ fn concurrent_reads(path: &std::path::Path, key: &MasterKey, today: NaiveDate) -
         socket.write_all(vault.public_hex().as_bytes())?;
         bridge = Some((socket, String::from_utf8(public.to_vec())?));
     }
+    if let Some((socket, recipient)) = bridge.as_mut() {
+        let mut op = [0];
+        socket.read_exact(&mut op)?;
+        if op[0] == 255 {
+            full_pull(path, key, &mut writer, socket, &vault, recipient)?;
+            return Ok(Vec::new());
+        }
+        ensure!(op[0] == 0);
+    }
     let mut samples = Vec::new();
     for n in 0..20 {
         let through = today - Days::new(1 + n * 1000);
         let from = through - Days::new(89);
-        let batch = CanonicalHealthIngestRequest {
-            body_samples: vec![CanonicalBodyIngestItem {
-                origin_record_id: format!("synthetic-{n}"),
-                metric_type: "blood_pressure".into(),
-                value_kind: Some("paired".into()),
-                value: 118.,
-                secondary_value: Some(76.),
-                recorded_date: "2026-12-30".into(),
-                recorded_at_ms: 1_798_619_000_000 + n as i64,
-                source_revision: Some(1),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        if let Some((socket, _)) = bridge.as_mut() {
+        let batch = batch(n);
+        if let Some((socket, _)) = bridge.as_mut().filter(|_| n != 0) {
             let mut index = [0];
             socket.read_exact(&mut index)?;
             ensure!(index[0] as u64 == n);
@@ -164,67 +170,47 @@ fn concurrent_reads(path: &std::path::Path, key: &MasterKey, today: NaiveDate) -
                 WHERE reporting_date BETWEEN ?1 AND ?2 AND valid_to IS NULL AND data_json IS NOT NULL
                 ORDER BY reporting_date,kind,id")?;
             let mut rows = q.query(params![from, through])?;
+            // Match the server's RawValue path. Do not materialize the JSON
+            // tree or clone it into a second tree just to size a frame.
             let mut records = Vec::new();
             while let Some(r) = rows.next()? {
-                records.push(json!({"kind":r.get::<_,String>(0)?,"id":r.get::<_,String>(1)?,"revision":r.get::<_,i64>(2)?,
-                    "data":serde_json::from_str::<serde_json::Value>(&r.get::<_,String>(3)?)?,"replaced_by":null}));
+                records.push((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                ));
             }
+            ensure!(records.len() == 90 * (PER_DAY + 1) as usize);
             if let Some((socket, recipient)) = bridge.as_mut() {
-                ensure!(records.len() == 90 * (PER_DAY + 1) as usize);
-                records.push(
-                    json!({"kind":"sources","id":"all","revision":REVISION,"replaced_by":null,
-                    "data":{"source_counts":{"health_connect":90*PER_DAY}}}),
-                );
-                records.push(
-                    json!({"kind":"today","id":"today","revision":REVISION,"replaced_by":null,
-                    "data":{"date":through,"steps":8200,"strain_milli":8200+400*PER_DAY,
-                    "sleep":null,"readiness":null,"message":"No sleep recorded last night"}}),
-                );
-                records.sort_unstable_by(|a, b| {
-                    (a["kind"].as_str(), a["id"].as_str())
-                        .cmp(&(b["kind"].as_str(), b["id"].as_str()))
-                });
-                // Pack the complete range at the production transfer granularity.
-                let mut page = Vec::new();
-                let mut bytes = 0;
-                let mut index = 0;
-                let mut send = |items: &[serde_json::Value], next: Option<usize>| -> Result<()> {
-                    let body = serde_json::to_vec(
-                        &json!({"version":1,"revision":REVISION,"reporting_time_zone":"UTC",
-                        "records":items,"next_cursor":next.map(|i|format!("sample-{i}")),
-                        "changes_cursor":next.is_none().then_some("synthetic")}),
-                    )?;
-                    let sealed = serde_json::to_vec(&seal_authenticated_envelope(
-                        &vault,
-                        recipient,
-                        "synthetic",
-                        "GET",
-                        route,
-                        &body,
-                    )?)?;
-                    socket.write_all(&u32::try_from(sealed.len())?.to_be_bytes())?;
-                    socket.write_all(&sealed)?;
-                    Ok(())
-                };
-                for record in records {
-                    let size = serde_json::to_vec(&record)?.len();
-                    if !page.is_empty() && bytes + size > 1024 * 1024 {
-                        index += 1;
-                        send(&page, Some(index))?;
-                        page.clear();
-                        bytes = 0;
-                    }
-                    bytes += size;
-                    page.push(record);
+                records.push((
+                    "sources".into(),
+                    "all".into(),
+                    REVISION,
+                    json!({"source_counts":{"health_connect":90*PER_DAY}}).to_string(),
+                ));
+                records.push((
+                    "today".into(),
+                    "today".into(),
+                    REVISION,
+                    json!({"date":through,"steps":8200,"strain_milli":8200+400*PER_DAY,
+                    "sleep":null,"readiness":null,"message":"No sleep recorded last night"})
+                    .to_string(),
+                ));
+                records.sort_unstable_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+                let mut stream = Snapshot::new(socket, &vault, recipient);
+                for (kind, id, revision, data) in records {
+                    stream.push(&kind, &id, revision, &data)?;
                 }
                 ensure!(worker.join().unwrap()?.accepted_body == 1);
-                send(&page, None)?;
+                stream.flush(true)?;
                 return Ok(());
             }
-            let payload = serde_json::to_vec(
-                &json!({"version":1,"revision":REVISION,"reporting_time_zone":"UTC",
-                "records":records,"next_cursor":null,"changes_cursor":"synthetic"}),
-            )?;
+            let mut payload = header();
+            for (kind, id, revision, data) in records {
+                append(&mut payload, &kind, &id, revision, &data)?;
+            }
+            finish(&mut payload, None);
             let wire = serde_json::to_vec(&seal_authenticated_envelope(
                 &vault,
                 &phone.public_hex(),
@@ -248,4 +234,195 @@ fn concurrent_reads(path: &std::path::Path, key: &MasterKey, today: NaiveDate) -
         samples.push(start.elapsed().as_nanos() as u64);
     }
     Ok(samples)
+}
+
+fn header() -> Vec<u8> {
+    br#"{"version":1,"revision":242,"reporting_time_zone":"UTC","records":["#.to_vec()
+}
+
+fn append(buf: &mut Vec<u8>, kind: &str, id: &str, revision: i64, data: &str) -> Result<()> {
+    if buf.last() != Some(&b'[') {
+        buf.push(b',');
+    }
+    write!(
+        buf,
+        r#"{{"revision":{revision},"kind":{},"id":{},"data":{data},"replaced_by":null}}"#,
+        serde_json::to_string(kind)?,
+        serde_json::to_string(id)?
+    )?;
+    Ok(())
+}
+
+fn finish(buf: &mut Vec<u8>, next: Option<usize>) {
+    match next {
+        Some(index) => write!(
+            buf,
+            r#"],"next_cursor":"sample-{index}","changes_cursor":null}}"#
+        )
+        .unwrap(),
+        None => buf.extend_from_slice(br#"],"next_cursor":null,"changes_cursor":"synthetic"}"#),
+    }
+}
+
+use pulsebridge_core::e2ee::E2eeKeypair;
+struct Snapshot<'a> {
+    socket: &'a mut std::net::TcpStream,
+    vault: &'a E2eeKeypair,
+    recipient: &'a str,
+    frame: Vec<u8>,
+    index: usize,
+}
+
+impl<'a> Snapshot<'a> {
+    fn new(
+        socket: &'a mut std::net::TcpStream,
+        vault: &'a E2eeKeypair,
+        recipient: &'a str,
+    ) -> Self {
+        Self {
+            socket,
+            vault,
+            recipient,
+            frame: header(),
+            index: 0,
+        }
+    }
+
+    fn push(&mut self, kind: &str, id: &str, revision: i64, data: &str) -> Result<()> {
+        let before = self.frame.len();
+        append(&mut self.frame, kind, id, revision, data)?;
+        if self.frame.len() > 1024 * 1024 && self.frame[before] == b',' {
+            let tail = self.frame.split_off(before);
+            self.flush(false)?;
+            self.frame.extend_from_slice(&tail[1..]);
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self, terminal: bool) -> Result<()> {
+        self.index += 1;
+        finish(&mut self.frame, (!terminal).then_some(self.index));
+        let sealed = serde_json::to_vec(&pulsebridge_core::e2ee::seal_authenticated_envelope(
+            self.vault,
+            self.recipient,
+            "synthetic",
+            "GET",
+            "/api/v1/sync/canonical/v1/snapshot",
+            &self.frame,
+        )?)?;
+        self.socket
+            .write_all(&u32::try_from(sealed.len())?.to_be_bytes())?;
+        self.socket.write_all(&sealed)?;
+        self.frame = header();
+        Ok(())
+    }
+}
+
+use pulsebridge_core::canonical_triage::{CanonicalBodyIngestItem, CanonicalHealthIngestRequest};
+
+fn batch(n: u64) -> CanonicalHealthIngestRequest {
+    CanonicalHealthIngestRequest {
+        body_samples: vec![CanonicalBodyIngestItem {
+            origin_record_id: format!("synthetic-{n}"),
+            metric_type: "blood_pressure".into(),
+            value_kind: Some("paired".into()),
+            value: 118.,
+            secondary_value: Some(76.),
+            recorded_date: "2026-12-30".into(),
+            recorded_at_ms: 1_798_619_000_000 + n as i64,
+            source_revision: Some(1),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+// Snapshot the original version intervals even when ingestion changes today's
+// projection. Commit a real body import before delivering the terminal frame.
+fn full_pull(
+    path: &std::path::Path,
+    key: &MasterKey,
+    writer: &mut Database,
+    socket: &mut std::net::TcpStream,
+    vault: &E2eeKeypair,
+    recipient: &str,
+) -> Result<()> {
+    use pulsebridge_core::canonical_triage::ingest_canonical_health_batch;
+    let db = Database::open_file_readonly(path, key)?;
+    let mut q = db.conn().prepare(
+        "SELECT kind,id,revision,data_json FROM canonical_v1_records
+        WHERE revision<=?1 AND (valid_to IS NULL OR valid_to>?1) AND data_json IS NOT NULL
+        ORDER BY kind,id",
+    )?;
+    let mut rows = q.query([REVISION])?;
+    std::thread::scope(|scope| -> Result<()> {
+        let worker = scope.spawn(|| -> Result<()> {
+            let before = writer.conn().total_changes();
+            let receipt =
+                ingest_canonical_health_batch(writer, "android", "synthetic", &batch(DAYS))?;
+            ensure!(receipt.accepted_body == 1 && writer.conn().total_changes() > before);
+            Ok(())
+        });
+        let mut stream = Snapshot::new(socket, vault, recipient);
+        let mut count = 0;
+        while let Some(r) = rows.next()? {
+            stream.push(
+                r.get_ref(0)?.as_str()?,
+                r.get_ref(1)?.as_str()?,
+                r.get(2)?,
+                r.get_ref(3)?.as_str()?,
+            )?;
+            count += 1;
+        }
+        ensure!(count == DAYS * (PER_DAY + 1) + 2);
+        worker.join().unwrap()?;
+        stream.flush(true)?;
+        Ok(())
+    })?;
+    // Drain changes caused by the concurrent import (including any rollover)
+    // before closing and reopening the phone for the unchanged request.
+    let mut checkpoint = REVISION;
+    for op in [253u8, 254] {
+        let mut request = [0u8; 9];
+        socket.read_exact(&mut request)?;
+        ensure!(request[0] == op && request[1..] == checkpoint.to_be_bytes());
+        let before = writer.conn().total_changes();
+        let head =
+            pulsebridge_core::canonical_v1::refresh(writer, chrono::Utc::now().timestamp_millis())?;
+        if op == 254 {
+            ensure!(head == checkpoint && writer.conn().total_changes() == before);
+        }
+        let mut query = writer.conn().prepare(
+            "SELECT revision,kind,id,data_json,replaced_by FROM canonical_v1_records
+            WHERE revision>?1 AND revision<=?2 ORDER BY revision,kind,id",
+        )?;
+        let mut changes = Vec::new();
+        let mut events = query.query(params![checkpoint, head])?;
+        while let Some(r) = events.next()? {
+            changes.push(json!({"revision":r.get::<_,i64>(0)?, "kind":r.get::<_,String>(1)?,
+                "id":r.get::<_,String>(2)?, "data":serde_json::from_str::<serde_json::Value>(r.get_ref(3)?.as_str_or_null()?.unwrap_or("null"))?,
+                "replaced_by":r.get::<_,Option<String>>(4)?}));
+        }
+        let body = serde_json::to_vec(
+            &json!({"version":1,"reporting_time_zone":"UTC","revision":head,
+            "records":changes,"next_cursor":null,"changes_cursor":format!("checkpoint-{head}")}),
+        )?;
+        let wire = serde_json::to_vec(&pulsebridge_core::e2ee::seal_authenticated_envelope(
+            vault,
+            recipient,
+            "synthetic",
+            "GET",
+            "/api/v1/sync/canonical/v1/changes",
+            &body,
+        )?)?;
+        socket.write_all(&u32::try_from(wire.len())?.to_be_bytes())?;
+        socket.write_all(&wire)?;
+        eprintln!(
+            "change probe {op}: {head}, {} mutations, {} envelope bytes",
+            changes.len(),
+            wire.len()
+        );
+        checkpoint = head;
+    }
+    Ok(())
 }

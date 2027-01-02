@@ -102,3 +102,45 @@ The small capture, volume reference and native window tests are runnable
 here. The large phone and browser stream exporters and candidate-wide
 performance recording are still outstanding. A successful hosted run or a
 video of the small fixtures cannot clear the full release gate.
+
+### Offline iOS launch series
+
+Follow the Release build, signing and linkage instructions in
+[the replica guide](../ios-replica/README.md). Build once before the timing
+runs. On one simulator at a time install the same isolated binary, seed both
+the snapshot and changes from the loopback server, then stop that server.
+Use its synthetic fixture UUID and the bound device driver for that simulator.
+Keep the other simulator and Android shut down and finish every build first.
+
+```sh
+phone=pro # repeat with duo after shutting down the Pro
+python3 scripts/qa/canonical/cold.py "$driver" "$bundle" "$uuid" "$evidence/cold/$phone"
+```
+
+The collector starts a continuous video before forcing ten separate process
+starts. Each console must show only Journal constructed before revision 12
+appears with one workout. The timer includes dyld, app initialization,
+Keychain and SQLCipher restore. Nearest-rank p95 of ten is the maximum.
+Keep the load triples (one, five and fifteen minutes), raw console files and
+video together. A small launch fixture cannot replace a volume pull.
+
+### Durable full pull
+
+With the integrated Android instrumentation APK installed, or an isolated
+simulator test package, run one client per invocation.
+
+```sh
+python3 scripts/qa/canonical/release.py pull --android "$ANDROID_SERIAL"
+python3 scripts/qa/canonical/release.py pull --pro "$PRO_UDID"
+python3 scripts/qa/canonical/release.py pull --duo "$DUO_UDID"
+```
+
+The full transfer reads version intervals at revision 242 while a body import
+commits. The phone measures through terminal SQLCipher publication, checks
+the size and 24,000 distinct days after reopen, drains concurrent changes and
+reopens before requesting an unchanged checkpoint. The checker requires zero
+database changes on that request. Byte counts use framed encrypted responses
+and include the probe request for the unchanged measurement. For window runs
+the phase arrays contain receive (including server wait), envelope open, and
+apply through commit. Swift breaks out page decoding before apply. Android
+also reports ART bytes allocated after the three timing columns.

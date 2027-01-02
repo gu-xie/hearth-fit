@@ -28,26 +28,79 @@ class CanonicalPages {
                 vaultPublicKeyHex = public)
             val samples = mutableListOf<Long>()
             try {
-                repeat(20) { i ->
+                val full = InstrumentationRegistry.getArguments().getString("full") == "true"
+                val profiles = mutableListOf<List<Long>>()
+                for (i in if (full) 255..255 else 0..19) {
                     files.unlink()
                     val replica = CanonicalReplica(files.connect(credentials))
                     check(replica.position().cursor == null)
+                    replica.db.query("SELECT count(*) FROM records").use { check(it.moveToFirst() && it.getLong(0) == 0L) }
+                    var traffic = 0L
                     val start = SystemClock.elapsedRealtimeNanos()
+                    val costs = LongArray(3)
+                    var mark = start
+                    fun split(index: Int) {
+                        val now = SystemClock.elapsedRealtimeNanos()
+                        costs[index] += now - mark
+                        mark = now
+                    }
+                    val alloc = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")!!.toLong()
                     output.write(i)
                     do {
                         val length = input.readInt()
+                        traffic += length + 4L
                         val sealed = ByteArray(length).also(input::readFully)
+                        split(0)
                         val body = codec.open("GET", "/api/v1/sync/canonical/v1/snapshot", sealed)
+                        split(1)
                         val position = replica.applyPage(replica.position(), body.decodeToString())
+                        split(2)
                     } while (position.next != null)
-                    samples.add(SystemClock.elapsedRealtimeNanos() - start)
+                    val durable = SystemClock.elapsedRealtimeNanos()
+                    samples.add(durable - start)
+                    val bytes = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")!!.toLong() - alloc
+                    println("COST $i ${Thread.currentThread().name} ${costs.toList()} $bytes")
+                    profiles.add(costs.toList() + bytes)
                     files.close()
                     val restored = CanonicalReplica(files.connect(credentials))
                     check(restored.position().revision == 242L)
+                    val expected = if (full) 4_800_002 else 18_002
                     restored.db.query("SELECT count(*),count(DISTINCT day) FROM records").use {
-                        check(it.moveToFirst() && it.getInt(0) == 18002 && it.getInt(1) == 90)
+                        check(it.moveToFirst() && it.getInt(0) == expected && it.getInt(1) == (if (full) 24_000 else 90))
+                    }
+                    if (i == 0 || full) {
+                        restored.db.query("""EXPLAIN QUERY PLAN SELECT id FROM records INDEXED BY by_day
+                            WHERE kind='workout' AND day BETWEEN '2026-10-04' AND '2027-01-01'""").use {
+                            check(it.moveToFirst() && it.getString(3).contains("by_day"))
+                            println("Date plan ${it.getString(3)}")
+                        }
+                    }
+                    if (full) {
+                        File(context.cacheDir, "pull.json").writeText(
+                            """{"start_ns":$start,"durable_ns":$durable,"before":0,"after":$expected,"expected":$expected,"records":$expected,"bytes":$traffic}""")
+                        fun changes(db: CanonicalReplica, op: Int): Long {
+                            val request = db.position()
+                            check(request.operation == "changes")
+                            output.write(java.nio.ByteBuffer.allocate(9).put(op.toByte()).putLong(request.revision).array())
+                            val packet = ByteArray(input.readInt()).also(input::readFully)
+                            val body = codec.open("GET", "/api/v1/sync/canonical/v1/changes", packet)
+                            check(db.applyPage(request, body.decodeToString()).next == null)
+                            return packet.size + 13L
+                        }
+                        changes(restored, 253)
+                        files.close()
+                        val resumed = CanonicalReplica(files.connect(credentials))
+                        val original = resumed.position()
+                        val delta = changes(resumed, 254)
+                        check(original == resumed.position())
+                        resumed.db.query("SELECT total_changes(),count(*) FROM records").use {
+                            check(it.moveToFirst() && it.getLong(0) == 0L && it.getInt(1) == expected)
+                        }
+                        File(context.cacheDir, "unchanged.json").writeText(
+                            """{"requests":1,"bytes":$delta,"changed":0,"records":$expected}""")
                     }
                 }
+                File(context.cacheDir, "phases.json").writeText(profiles.toString())
                 File(context.cacheDir, "durable.json").writeText(samples.toString())
             } finally {
                 files.unlink()

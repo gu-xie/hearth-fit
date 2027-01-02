@@ -92,9 +92,9 @@ def verify_cases(cases):
     return {op: compare(value, expected.get(op)) for op, value in cases.items()}
 
 
-def volume(evidence=None, device=None):
+def volume(evidence=None, device=None, full=False):
     env = os.environ.copy()
-    if evidence:
+    if evidence and not device:
         evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
         path = evidence / "vault.jsonl"
         env["CANONICAL_VOLUME_ROWS"] = str(path.resolve())
@@ -107,20 +107,29 @@ def volume(evidence=None, device=None):
                           stdin=subprocess.DEVNULL) as host:
         try:
             if device:
-                samples = measure_pages(device, int(host.stdout.readline()))
+                samples = measure_pages(device, int(host.stdout.readline()), full)
             data = host.stdout.read()
             require(host.wait() == 0, "Vault volume probe failed")
         finally:
             if host.poll() is None:
                 host.terminate()
-    if evidence:
+    if evidence and not device:
         with path.open("rb") as rows, gzip.open(str(path) + ".gz", "xb", compresslevel=1) as out:
             shutil.copyfileobj(rows, out)
         path.unlink()
     result = load(data.decode())
     require(result["records"] == SCALE, "wrong pinned row count")
     if device:
-        result["durable_ns"] = samples
+        result.update(samples)
+    if full:
+        pull = result["full"]
+        pull["writes"] = result["concurrent_imports"]
+        delta = result["unchanged"]
+        print(json.dumps(result, sort_keys=True), flush=True)
+        from measurements import full_pull, unchanged
+        full_pull(pull, SCALE)
+        unchanged(delta, pull)
+        return result
     times = result["durable_ns" if device else "pages_ns"]
     require(len(times) == 20 and all(type(n) is int and n > 0 for n in times), "missing 90-day reads")
     result["p95_ns"] = sorted(times)[18]
@@ -139,9 +148,12 @@ def verify(candidate, evidence):
     report = read(evidence / "captures.json")
     require(set(report) == {"pro", "duo"} and verify_cases(report["pro"]) == verify_cases(report["duo"]),
             "incomplete device matrix or simulator disagreement")
+    from cold import verify_series
+    cold = {name: verify_series(evidence / "cold" / name) for name in ("pro", "duo")}
+    require(cold["pro"]["video_sha256"] != cold["duo"]["video_sha256"], "reused simulator video")
     reference = volume()
     check_volume(evidence, reference)
-    result = {}
+    result = {"ios_launches": cold}
     for phone in DEVICES:
         run_data = read(evidence / (phone + ".json"))
         require(run_data["full"]["records"] == SCALE, "fixture-sized performance run")
@@ -156,18 +168,20 @@ def verify(candidate, evidence):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["fast", "capture", "volume", "verify"])
+    parser.add_argument("command", choices=["fast", "capture", "volume", "pull", "verify"])
     parser.add_argument("--vault", type=Path)
     parser.add_argument("--evidence", type=Path, default=os.getenv("HEARTH_CANONICAL_EVIDENCE"))
     for device in DEVICES:
         parser.add_argument("--" + device)
     args = parser.parse_args()
     os.environ["PULSEBRIDGE_NO_KEYCHAIN"] = "1"
-    if args.command == "volume":
+    if args.command in ("volume", "pull"):
         devices = [getattr(args, k) for k in DEVICES if getattr(args, k)]
         if len(devices) > 1:
             parser.error("measure one phone at a time")
-        volume(args.evidence, devices[0] if devices else None)
+        if args.command == "pull" and not devices:
+            parser.error("pull needs one device")
+        volume(args.evidence, devices[0] if devices else None, args.command == "pull")
         return
     if args.command == "verify":
         if not args.vault or not args.evidence:
