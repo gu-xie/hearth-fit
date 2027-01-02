@@ -20,6 +20,13 @@ class CanonicalPages {
     @Test fun measure() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         check(context.packageName == "app.hearthfit.android.replicatest")
+        // A full database and the two gzip streams can trigger Android
+        // cache eviction before instrumentation returns to the collector.
+        // Remove previous outputs first so only this run can satisfy it.
+        for (name in listOf("pull.json", "phases.json", "durable.json", "unchanged.json", "volume.json")) {
+            val output = File(context.filesDir, name)
+            check(!output.exists() || output.delete())
+        }
         val port = InstrumentationRegistry.getArguments().getString("port")!!.toInt()
         val seed = InstrumentationRegistry.getArguments().getString("seedJournal") == "true"
         val app = context.applicationContext as HearthFitApplication
@@ -97,7 +104,7 @@ class CanonicalPages {
                         }
                     }
                     if (full) {
-                        File(context.cacheDir, "pull.json").writeText(
+                        File(context.filesDir, "pull.json").writeText(
                             """{"start_ns":$start,"durable_ns":$durable,"before":0,"after":$expected,"expected":$expected,"records":$expected,"bytes":$traffic}""")
                         if (InstrumentationRegistry.getArguments().getString("export") == "true") {
                             restored.exportVolume(context.filesDir)
@@ -120,12 +127,12 @@ class CanonicalPages {
                         resumed.db.query("SELECT total_changes(),count(*) FROM records").use {
                             check(it.moveToFirst() && it.getLong(0) == 0L && it.getInt(1) == expected)
                         }
-                        File(context.cacheDir, "unchanged.json").writeText(
+                        File(context.filesDir, "unchanged.json").writeText(
                             """{"requests":1,"bytes":$delta,"changed":0,"records":$expected}""")
                     }
                 }
-                File(context.cacheDir, "phases.json").writeText(profiles.toString())
-                File(context.cacheDir, "durable.json").writeText(samples.toString())
+                File(context.filesDir, "phases.json").writeText(profiles.toString())
+                File(context.filesDir, "durable.json").writeText(samples.toString())
             } finally {
                 files.close()
                 if (!seed) files.unlink()

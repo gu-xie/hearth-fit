@@ -103,9 +103,9 @@ def android(work, device, exports):
     require(b"OK (1 test)" in result, "Android did not converge")
 
 
-def read_android(device, file):
+def read_android(device, file, directory="cache"):
     return subprocess.check_output(["adb", "-s", device, "exec-out", "run-as",
-        "app.hearthfit.android.replicatest", "cat", "cache/" + file], stderr=subprocess.DEVNULL)
+        "app.hearthfit.android.replicatest", "cat", directory + "/" + file], stderr=subprocess.DEVNULL)
 
 
 def collect(platform, device, exports):
@@ -164,7 +164,7 @@ def measure_pages(device, port, full=False, extra=(), evidence=None):
             "app.hearthfit.android.replicatest.test/androidx.test.runner.AndroidJUnitRunner",
         ], stderr=subprocess.DEVNULL)
         require(b"OK (1 test)" in result, "Android 90-day transport or publication failed")
-        return results(lambda file: read_android(device, file).decode())
+        return results(lambda file: read_android(device, file, "files").decode())
     finally:
         subprocess.check_call(adb + ["reverse", "--remove", "tcp:" + local])
 
@@ -181,5 +181,7 @@ def android_volume(device, port, evidence):
             with path.open("xb") as out:
                 subprocess.run(adb + ["cat", "files/" + path.name], stdout=out, check=True)
             join_volume(evidence, role, path, header)
+            # Verify the complete transfer before removing the device copy.
+            subprocess.run(["gzip", "-t", evidence / (role + ".jsonl.gz")], check=True)
             subprocess.run(adb + ["rm", "files/" + path.name], check=True)
     return result
