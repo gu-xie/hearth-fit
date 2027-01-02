@@ -40,7 +40,16 @@ struct Sample {
     paired: bool,
 }
 
-fn read(db: &Database, start: i64, end: i64, mut accept: impl FnMut(Sample)) -> Result<()> {
+fn read(
+    db: &Database,
+    windows: &[(i64, i64, NaiveDate)],
+    mut accept: impl FnMut(Sample, usize),
+) -> Result<()> {
+    let (Some(first), Some(last)) = (windows.first(), windows.last()) else {
+        return Ok(());
+    };
+    let (start, end) = (first.0, last.1);
+    let candidate = |time| windows.partition_point(|w| w.1 <= time);
     // Widen the indexed text comparison for non-UTC RFC3339 offsets. The
     // exact half-open check below always uses absolute milliseconds.
     let date = |t| DateTime::from_timestamp_millis(t).map(|x| x.date_naive().to_string());
@@ -50,23 +59,39 @@ fn read(db: &Database, start: i64, end: i64, mut accept: impl FnMut(Sample)) -> 
     )?;
     let mut rows = stmt.query([date(start - DAY), date(end + 2 * DAY)])?;
     while let Some(row) = rows.next()? {
-        if let Ok(t) = DateTime::parse_from_rfc3339(&row.get::<_, String>(3)?) {
-            accept(Sample {
-                device: Device {
-                    platform: row.get(0)?,
-                    id: row.get(1)?,
+        if let Ok(t) = DateTime::parse_from_rfc3339(row.get_ref(3)?.as_str()?) {
+            // Skip daytime points before decoding or allocating source strings.
+            let time = t.timestamp_millis();
+            let i = candidate(time);
+            if !windows.get(i).is_some_and(|w| w.0 <= time) {
+                continue;
+            }
+            accept(
+                Sample {
+                    device: Device {
+                        platform: row.get(0)?,
+                        id: row.get(1)?,
+                    },
+                    kind: row.get(2)?,
+                    metric: "heart_rate".into(),
+                    start: time,
+                    end: None,
+                    value: row.get(4)?,
+                    paired: false,
                 },
-                kind: row.get(2)?,
-                metric: "heart_rate".into(),
-                start: t.timestamp_millis(),
-                end: None,
-                value: row.get(4)?,
-                paired: false,
-            });
+                i,
+            );
         }
     }
     let mut stmt=db.conn().prepare(
-        "SELECT ecosystem,device_id,device_kind,lower(method),recorded_at_ms,NULL,value_ms,0
+        "WITH candidates AS (
+           SELECT * FROM raw_vital_samples WHERE is_deleted=0
+             AND recorded_at_ms>=?1 AND recorded_at_ms<?2
+           UNION ALL
+           SELECT * FROM raw_vital_samples WHERE is_deleted=0
+             AND metric_type='skin_temperature' AND recorded_at_ms<?1 AND end_at_ms>=?1
+         )
+         SELECT ecosystem,device_id,device_kind,lower(method),recorded_at_ms,NULL,value_ms,0
          FROM raw_hrv_samples WHERE is_deleted=0 AND recorded_at_ms>=?1 AND recorded_at_ms<?2
          UNION ALL
          SELECT v.ecosystem,v.device_id,v.device_kind,v.metric_type,v.recorded_at_ms,v.end_at_ms,v.value,
@@ -76,25 +101,28 @@ fn read(db: &Database, start: i64, end: i64, mut accept: impl FnMut(Sample)) -> 
               AND b.origin_record_id=substr(v.origin_record_id,1,instr(v.origin_record_id,':delta:')-1)||':baseline'
               AND instr(v.origin_record_id,':delta:')>1
               AND b.recorded_at_ms<=v.recorded_at_ms AND v.recorded_at_ms<=b.end_at_ms)
-         FROM raw_vital_samples v WHERE v.is_deleted=0 AND v.recorded_at_ms<?2
-         AND ((v.metric_type IN ('oxygen_saturation','respiratory_rate') AND v.recorded_at_ms>=?1)
-          OR (v.metric_type='skin_temperature' AND (v.recorded_at_ms>=?1 OR v.end_at_ms>=?1)
+         FROM candidates v WHERE v.metric_type IN ('oxygen_saturation','respiratory_rate')
+          OR (v.metric_type='skin_temperature'
               AND ((v.ecosystem='ios' AND v.value_kind='nightly_value')
-                OR (v.ecosystem='android' AND v.value_kind='delta'))))")?;
+                OR (v.ecosystem='android' AND v.value_kind='delta')))")?;
     let mut rows = stmt.query([start, end])?;
     while let Some(row) = rows.next()? {
-        accept(Sample {
-            device: Device {
-                platform: row.get(0)?,
-                id: row.get(1)?,
+        let time = row.get(4)?;
+        accept(
+            Sample {
+                device: Device {
+                    platform: row.get(0)?,
+                    id: row.get(1)?,
+                },
+                kind: row.get(2)?,
+                metric: row.get(3)?,
+                start: time,
+                end: row.get(5)?,
+                value: row.get(6)?,
+                paired: row.get(7)?,
             },
-            kind: row.get(2)?,
-            metric: row.get(3)?,
-            start: row.get(4)?,
-            end: row.get(5)?,
-            value: row.get(6)?,
-            paired: row.get(7)?,
-        });
+            candidate(time),
+        );
     }
     Ok(())
 }
@@ -131,12 +159,8 @@ pub(super) fn attach(
         .filter_map(|d| d.main_sleep.as_ref())
         .map(|s| (s.start_ms, s.end_ms, s.date))
         .collect();
-    let (Some(first), Some(last)) = (windows.first(), windows.last()) else {
-        return Ok(());
-    };
     let mut nights = BTreeMap::<NaiveDate, Groups>::new();
-    read(db, first.0, last.1, |s| {
-        let i = windows.partition_point(|w| w.1 <= s.start);
+    read(db, &windows, |s, i| {
         let night = if let Some(end) = s
             .end
             .filter(|&e| e > s.start && s.metric == "skin_temperature")

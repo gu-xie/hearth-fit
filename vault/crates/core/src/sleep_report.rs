@@ -1,7 +1,7 @@
 //! Display-only sleep calculations. The existing summary owns classification,
 //! canonical duration, readiness and the 28-day baseline.
 use crate::{
-    canonical_triage::{map_sleep_stage_kind, reconciled_nights},
+    canonical_triage::map_sleep_stage_kind,
     db::Database,
     health_read_set_store::{
         CanonicalSleepDayDetail as Day, CanonicalSleepSessionDetail as Session,
@@ -13,7 +13,7 @@ use crate::{
 };
 use anyhow::Result;
 use chrono::{Duration, NaiveDate};
-use hearth_dedupe::{DedupeEngine, Ecosystem, RecordKey};
+use hearth_dedupe::{CanonicalSleepEntry, Ecosystem, RecordKey, SleepSession};
 use rusqlite::{OptionalExtension, Statement};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -436,14 +436,15 @@ pub use dashboard::dashboard_sleep;
 
 pub(crate) fn enrich(
     db: &Database,
-    engine: &DedupeEngine<hearth_dedupe::MemoryStore>,
+    sessions: &BTreeMap<RecordKey, SleepSession>,
+    winners: &[CanonicalSleepEntry],
     days: &mut [Day],
     goal: f64,
     fallback: i32,
     include_vitals: bool,
 ) -> Result<()> {
-    let winners: BTreeMap<_, _> = reconciled_nights(engine)
-        .into_iter()
+    let winners: BTreeMap<_, _> = winners
+        .iter()
         .map(|w| ((w.start_ms, w.end_ms), w))
         .collect();
     let mut query = metadata_query(db)?;
@@ -483,7 +484,7 @@ pub(crate) fn enrich(
             s.efficiency = report.efficiency_percent.map(|p| p / 100.);
             s.sources = vec![report.source.clone()];
             for key in &w.suppressed_source_keys {
-                if let Some(other) = engine.state_snapshot().sleep_sessions.get(key) {
+                if let Some(other) = sessions.get(key) {
                     let kind =
                         crate::dedupe_bridge::device_kind_as_str(other.attribution.device_kind);
                     // Describe the already selected winner. No new ranking or source override.

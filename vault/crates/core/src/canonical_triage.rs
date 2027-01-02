@@ -1784,19 +1784,17 @@ pub fn ingest_canonical_health_batch(
 }
 
 pub(crate) fn reconciled_nights(
-    engine: &DedupeEngine<MemoryStore>,
+    sessions: &BTreeMap<RecordKey, SleepSession>,
+    policy: &hearth_dedupe::DevicePriorityPolicy,
 ) -> Vec<hearth_dedupe::CanonicalSleepEntry> {
-    // Reconcile only sessions with recorded asleep time (> 0) for health summaries so
-    // in-bed-only records (`asleep_duration_ms == 0`, `in_bed_duration_ms > 0`) never have
-    // `end_ms - start_ms` substituted as asleep time or outrank real asleep sessions.
-    let asleep_sessions: Vec<SleepSession> = engine
-        .state_snapshot()
-        .sleep_sessions
+    // Keep complete transitive overlap clusters until the winner is known.
+    // In-bed-only sessions must never be promoted to recorded sleep.
+    let asleep_sessions: Vec<_> = sessions
         .values()
         .filter(|s| s.asleep_duration_ms > 0)
         .cloned()
         .collect();
-    reconcile_sleep_sessions(&asleep_sessions, &engine.state_snapshot().policy)
+    reconcile_sleep_sessions(&asleep_sessions, policy)
 }
 
 pub(crate) fn map_sleep_stage_kind(kind: DedupeSleepStageKind) -> SummarySleepStageKind {
@@ -1817,51 +1815,9 @@ pub(crate) fn format_sample_source_label(originating_app: Option<&str>, device_i
     }
 }
 
-fn load_active_duration_ms_map(db: &Database) -> Result<BTreeMap<(String, String), i64>> {
-    let mut map = BTreeMap::new();
-    let mut stmt = db.conn().prepare(
-        "SELECT ecosystem, origin_record_id, active_duration_sec
-         FROM raw_workouts
-         WHERE is_deleted = 0 AND active_duration_sec > 0",
-    )?;
-    let rows = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, i64>(2)?,
-        ))
-    })?;
-    for row in rows {
-        let (eco, origin_id, active_sec) = row?;
-        if active_sec > 0 {
-            map.insert((eco, origin_id), active_sec.saturating_mul(1_000));
-        }
-    }
-    Ok(map)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn build_health_summary_input(
-    db: &Database,
-    engine: &DedupeEngine<MemoryStore>,
-    canonical_workouts: &[CanonicalWorkout],
-    triage_items: &[TriageItem],
-    sample_window_start: NaiveDate,
-    sample_window_end: NaiveDate,
-    tz_offset_minutes: i32,
-    sleep_goal_hours: f64,
-) -> Result<HealthSummaryInput> {
-    let reconciled_sleep = reconciled_nights(engine);
-    let reconciled_passive = crate::dedupe_bridge::passive_intervals(
-        db,
-        engine.state_snapshot(),
-        Some((sample_window_start, sample_window_end)),
-    )?;
-
-    let policy = WatchPriorityPolicy {
-        versions: engine
-            .state_snapshot()
-            .policy
+pub(crate) fn summary_policy(policy: &hearth_dedupe::DevicePriorityPolicy) -> WatchPriorityPolicy {
+    WatchPriorityPolicy {
+        versions: policy
             .versions
             .iter()
             .map(|v| WatchPriorityPolicyVersion {
@@ -1870,10 +1826,20 @@ pub(crate) fn build_health_summary_input(
                 primary_watch_device_id: v.primary_watch_device_id.clone(),
             })
             .collect(),
-    };
+    }
+}
 
-    let sleep_entries: Vec<SleepEntryInput> = reconciled_sleep
+pub(crate) fn sleep_inputs(
+    reconciled_sleep: &[hearth_dedupe::CanonicalSleepEntry],
+    tz_offset_minutes: i32,
+    start: NaiveDate,
+    end: NaiveDate,
+) -> Vec<SleepEntryInput> {
+    reconciled_sleep
         .iter()
+        .filter(|entry| {
+            (start..=end).contains(&date_from_timestamp_ms(entry.end_ms, tz_offset_minutes))
+        })
         .map(|entry| SleepEntryInput {
             sleep_date: date_from_timestamp_ms(entry.end_ms, tz_offset_minutes),
             start_ms: entry.start_ms,
@@ -1891,11 +1857,14 @@ pub(crate) fn build_health_summary_input(
                 .collect(),
             source_label: entry.winner_source_label.clone(),
         })
-        .collect();
+        .collect()
+}
 
-    let window_start = sample_window_start.format("%Y-%m-%d").to_string();
-    let window_end = sample_window_end.format("%Y-%m-%d").to_string();
-
+pub(crate) fn hrv_inputs(
+    db: &Database,
+    window_start: NaiveDate,
+    window_end: NaiveDate,
+) -> Result<Vec<HrvSampleInput>> {
     let mut hrv_samples = Vec::new();
     {
         let mut stmt = db.conn().prepare(
@@ -1933,6 +1902,14 @@ pub(crate) fn build_health_summary_input(
         }
     }
 
+    Ok(hrv_samples)
+}
+
+pub(crate) fn rhr_inputs(
+    db: &Database,
+    window_start: NaiveDate,
+    window_end: NaiveDate,
+) -> Result<Vec<RestingHrSampleInput>> {
     let mut resting_hr_samples = Vec::new();
     {
         let mut stmt = db.conn().prepare(
@@ -1968,9 +1945,43 @@ pub(crate) fn build_health_summary_input(
         }
     }
 
-    let active_duration_ms_map = load_active_duration_ms_map(db)?;
+    Ok(resting_hr_samples)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_health_summary_input<'a>(
+    db: &Database,
+    engine: &DedupeEngine<impl hearth_dedupe::DedupeStore>,
+    canonical_workouts: impl IntoIterator<Item = &'a CanonicalWorkout>,
+    triage_items: &[TriageItem],
+    sample_window_start: NaiveDate,
+    sample_window_end: NaiveDate,
+    tz_offset_minutes: i32,
+    sleep_goal_hours: f64,
+) -> Result<HealthSummaryInput> {
+    let snapshot = engine.state_snapshot();
+    let reconciled_sleep = reconciled_nights(&snapshot.sleep_sessions, &snapshot.policy);
+    let sleep_entries = sleep_inputs(
+        &reconciled_sleep,
+        tz_offset_minutes,
+        sample_window_start,
+        sample_window_end,
+    );
+    let policy = summary_policy(&snapshot.policy);
+    let hrv_samples = hrv_inputs(db, sample_window_start, sample_window_end)?;
+    let resting_hr_samples = rhr_inputs(db, sample_window_start, sample_window_end)?;
+    let reconciled_passive = crate::dedupe_bridge::passive_intervals(
+        db,
+        snapshot,
+        Some((sample_window_start, sample_window_end)),
+    )?;
+
+    let mut active_duration = db.conn().prepare(
+        "SELECT active_duration_sec FROM raw_workouts
+         WHERE ecosystem = ?1 AND origin_record_id = ?2 AND is_deleted = 0 AND active_duration_sec > 0",
+    )?;
     let workout_inputs: Vec<CanonicalWorkoutSummaryInput> = canonical_workouts
-        .iter()
+        .into_iter()
         .map(|cw| {
             let review_effort = cw
                 .attached_reviews
@@ -1985,15 +1996,18 @@ pub(crate) fn build_health_summary_input(
                 DedupeEcosystem::HealthConnect => Some("android"),
                 DedupeEcosystem::HearthFit => None,
             };
-            let duration_ms = primary_eco
-                .and_then(|eco| {
-                    active_duration_ms_map
-                        .get(&(eco.to_string(), cw.primary_key.origin_record_id.clone()))
-                        .copied()
-                })
-                .filter(|&ms| ms > 0)
+            let active_sec = match primary_eco {
+                Some(eco) => active_duration
+                    .query_row(params![eco, cw.primary_key.origin_record_id], |row| {
+                        row.get::<_, i64>(0)
+                    })
+                    .optional()?,
+                None => None,
+            };
+            let duration_ms = active_sec
+                .map(|sec| sec.saturating_mul(1_000))
                 .unwrap_or(cw.duration_ms);
-            CanonicalWorkoutSummaryInput {
+            Ok(CanonicalWorkoutSummaryInput {
                 canonical_id: cw.id.0.clone(),
                 date: date_from_timestamp_ms(cw.start_ms, tz_offset_minutes),
                 title: cw.title.clone(),
@@ -2001,9 +2015,9 @@ pub(crate) fn build_health_summary_input(
                 duration_ms,
                 review_effort,
                 source_label: cw.primary_source_label.clone(),
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_>>()?;
 
     let daily_activity = daily_activity_inputs(
         db, &reconciled_passive, sample_window_start, sample_window_end, tz_offset_minutes,
@@ -2127,14 +2141,16 @@ fn daily_activity_inputs(
     // `hearth-dedupe` drops zero-only segments so an unworn watch cannot override an active phone;
     // filling only still-`None` day slots preserves measured zeros without affecting non-zero days.
     {
+        let (lo, hi) =
+            crate::dedupe_bridge::activity_bounds((sample_window_start, sample_window_end));
         let mut stmt = db.conn().prepare(
             "SELECT metric_type, start_time, end_time, device_id, int_value, real_value
              FROM raw_activity_samples
-             WHERE is_deleted = 0
-               AND ((int_value IS NOT NULL AND int_value = 0)
-                    OR (real_value IS NOT NULL AND real_value = 0.0))",
+             WHERE is_deleted = 0 AND (int_value = 0 OR real_value = 0.0)
+               AND start_time >= ?1 AND start_time < ?2
+             ORDER BY rowid",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map([lo, hi], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -2352,14 +2368,16 @@ pub fn build_canonical_trends(
         bail!("invalid_sleep_goal: sleep_goal_hours must be finite and positive");
     }
 
-    let engine = load_dedupe_engine(db)?;
+    // Read the committed snapshot once, without copying it through MemoryStore.
+    let engine = DedupeEngine::new(crate::dedupe_bridge::SqlCipherDedupeStore::new(db.conn()))?;
     let vault_revision = get_canonical_revision(db)?;
-    let canonical_workouts = engine.canonical_workouts();
-    let triage_items = engine.triage_items();
-
     let baseline_from = through - Duration::days(BASELINE_WINDOW_DAYS);
     let baseline_through = through - Duration::days(1);
     let compute_start = from.min(baseline_from);
+
+    let workouts = engine.canonical_workouts().iter().filter(|w| {
+        (compute_start..=through).contains(&date_from_timestamp_ms(w.start_ms, tz_offset_minutes))
+    });
 
     // Load 28 extra preceding days prior to `compute_start` so every day in both
     // `[from, through]` and `[through - 28, through - 1]` has its full §11 28-day baseline
@@ -2367,14 +2385,15 @@ pub fn build_canonical_trends(
     let summary_input = build_health_summary_input(
         db,
         &engine,
-        canonical_workouts,
-        triage_items,
+        workouts,
+        &[],
         compute_start - Duration::days(BASELINE_WINDOW_DAYS),
         through,
         tz_offset_minutes,
         sleep_goal_hours,
     )?;
 
+    let inputs = crate::health_summary::TrendInputs::new(&summary_input);
     let total_days = (through - compute_start).num_days() + 1;
     let mut days = Vec::with_capacity(span as usize);
     let mut baseline_readiness_vals: Vec<f64> = Vec::new();
@@ -2385,7 +2404,7 @@ pub fn build_canonical_trends(
 
     for offset in 0..total_days {
         let date = compute_start + Duration::days(offset);
-        let summary = compute_health_summary(date, &summary_input);
+        let summary = inputs.reading(date);
 
         if date >= baseline_from && date <= baseline_through {
             if summary.readiness.status == ReadinessStatus::Ready {
@@ -2393,19 +2412,10 @@ pub fn build_canonical_trends(
                     baseline_readiness_vals.push(score.clamp(0.0, 100.0));
                 }
             }
-            if let Some(night) = summary
-                .sleep
-                .last_night
-                .as_ref()
-                .filter(|n| n.asleep_duration_ms > 0)
-            {
+            if let Some(night) = summary.last_night.filter(|n| n.asleep_duration_ms > 0) {
                 baseline_sleep_minutes_vals.push(night.asleep_duration_ms as f64 / 60_000.0);
             }
-            if let Some(load) = summary
-                .strain
-                .daily_load
-                .filter(|v| v.is_finite() && *v >= 0.0)
-            {
+            if let Some(load) = summary.daily_load.filter(|v| v.is_finite() && *v >= 0.0) {
                 baseline_strain_vals.push(load);
             }
         }
@@ -2413,7 +2423,7 @@ pub fn build_canonical_trends(
         if date == through {
             debug_assert_eq!(
                 baseline_sleep_minutes_vals.len(),
-                summary.sleep.sleep_baseline_days
+                summary.readiness.inputs.sleep_baseline_days
             );
             through_rhr_baseline = Some(CanonicalTrendMetricBaseline::from_raw(
                 summary.resting_hr.baseline_median_bpm,
@@ -2464,17 +2474,12 @@ pub fn build_canonical_trends(
         };
 
         let sleep_minutes = summary
-            .sleep
             .last_night
-            .as_ref()
             .filter(|n| n.asleep_duration_ms > 0)
             .map(|n| (n.asleep_duration_ms as f64 / 60_000.0).round() as i32)
             .filter(|&m| m > 0);
 
-        let strain = summary
-            .strain
-            .daily_load
-            .filter(|v| v.is_finite() && *v >= 0.0);
+        let strain = summary.daily_load.filter(|v| v.is_finite() && *v >= 0.0);
 
         let mut hrv: Vec<CanonicalTrendHrvReading> = summary
             .hrv
@@ -2503,15 +2508,15 @@ pub fn build_canonical_trends(
             .latest_bpm
             .filter(|v| v.is_finite() && *v > 0.0);
 
-        let steps = summary.daily_activity.steps.filter(|&s| s >= 0);
+        let steps = summary.activity.and_then(|a| a.steps).filter(|&s| s >= 0);
         let distance_km = summary
-            .daily_activity
-            .distance_meters
+            .activity
+            .and_then(|a| a.distance_meters)
             .filter(|v| v.is_finite() && *v >= 0.0)
             .map(|m| m / 1000.0);
         let active_kcal = summary
-            .daily_activity
-            .active_energy_kcal
+            .activity
+            .and_then(|a| a.active_energy_kcal)
             .filter(|v| v.is_finite() && *v >= 0.0);
 
         days.push(CanonicalTrendDay {
