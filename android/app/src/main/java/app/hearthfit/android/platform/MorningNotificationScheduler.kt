@@ -1,14 +1,11 @@
 package app.hearthfit.android.platform
 
-import android.Manifest
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
 import app.hearthfit.android.ui.health.ReminderPromptState
 import java.time.Clock
 import java.time.LocalDate
@@ -113,12 +110,8 @@ internal class AndroidAlarmMorningNotificationClient(context: Context) : Morning
     }
 
     override fun deliverNow(payload: MorningNotificationPayload) {
-        if (!canPostNotifications(appContext)) return
-        val notification = MorningReminderNotification.buildMorningNotification(appContext, payload)
-        try {
-            NotificationManagerCompat.from(appContext).notify(MORNING_REMINDER_NOTIFICATION_ID, notification)
-        } catch (_: SecurityException) {
-            // Permission may be revoked concurrently; ignore cleanly.
+        postNotificationIfPermitted(appContext, MORNING_REMINDER_NOTIFICATION_ID) {
+            MorningReminderNotification.buildMorningNotification(appContext, payload)
         }
     }
 
@@ -130,18 +123,6 @@ internal class AndroidAlarmMorningNotificationClient(context: Context) : Morning
 
     internal companion object {
         private const val REQUEST_CODE = 4103
-
-        fun canPostNotifications(context: Context): Boolean {
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val granted = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.POST_NOTIFICATIONS,
-                ) == PackageManager.PERMISSION_GRANTED
-                if (!granted) return false
-            }
-            return true
-        }
 
         fun receiverPendingIntent(
             context: Context,
