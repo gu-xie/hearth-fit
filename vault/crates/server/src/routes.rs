@@ -1101,12 +1101,16 @@ impl ReportingDayQuery {
     }
 }
 
-fn day_utc_window(date_str: &str) -> Option<(String, String)> {
+const REPORT_OFFSET_MINUTES: i32 = -360;
+
+fn day_utc_window(date_str: &str) -> Option<(NaiveDate, String, String)> {
     // Local CST (UTC-6) day window for the requested YYYY-MM-DD date.
     let day = NaiveDate::parse_from_str(date_str, "%Y-%m-%d").ok()?;
-    let start = day.and_hms_opt(6, 0, 0)?;
+    let start = day.and_hms_opt(0, 0, 0)?
+        .checked_sub_signed(Duration::minutes(REPORT_OFFSET_MINUTES.into()))?;
     let end = start.checked_add_signed(Duration::hours(24))?;
     Some((
+        day,
         format!("{}Z", start.format("%Y-%m-%dT%H:%M:%S")),
         format!("{}Z", end.format("%Y-%m-%dT%H:%M:%S")),
     ))
@@ -1123,43 +1127,29 @@ async fn get_overview(
 }
 
 fn get_overview_report(db: &Database, req_date: String) -> Result<serde_json::Value, ReportError> {
-    let (day_start, day_end) = day_utc_window(&req_date).unwrap_or_else(|| {
-        (
-            "2026-12-30T06:00:00Z".to_string(),
-            "2026-12-31T06:00:00Z".to_string(),
-        )
-    });
+    let (date, day_start, day_end) = day_utc_window(&req_date)
+        .unwrap_or_else(|| day_utc_window("2026-12-30").expect("valid demo day"));
 
-    let total_steps: i64 = db
-        .conn()
-        .query_row(
-            "SELECT COALESCE(SUM(int_value), 0) FROM canonical_intervals
-             WHERE metric_type = 'steps'
+    // Canonical phone imports update raw samples without materializing the
+    // older interval table. Prefer the Trends projection per metric, including
+    // measured zeros. Older interval-only stores still need a fallback.
+    let activity = pulsebridge_core::canonical_triage::overview_activity(db, date, REPORT_OFFSET_MINUTES)
+        .map_err(|_| ReportError(
+            StatusCode::INTERNAL_SERVER_ERROR, "report_failed", "Activity unavailable".into(),
+        ))?;
+    let (total_steps, apple_steps, fitbit_steps) = if let Some(steps) = activity.steps {
+        (steps, activity.apple_steps, activity.android_steps)
+    } else {
+        db.conn().query_row(
+            "SELECT COALESCE(SUM(int_value), 0),
+                    COALESCE(SUM(int_value) FILTER (WHERE winning_ecosystem = 'ios'), 0),
+                    COALESCE(SUM(int_value) FILTER (WHERE winning_ecosystem = 'android'), 0)
+             FROM canonical_intervals WHERE metric_type = 'steps'
                AND julianday(start_time) >= julianday(?1) AND julianday(start_time) < julianday(?2)",
             params![&day_start, &day_end],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    let apple_steps: i64 = db
-        .conn()
-        .query_row(
-            "SELECT COALESCE(SUM(int_value), 0) FROM canonical_intervals
-             WHERE metric_type = 'steps' AND winning_ecosystem = 'ios'
-               AND julianday(start_time) >= julianday(?1) AND julianday(start_time) < julianday(?2)",
-            params![&day_start, &day_end],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    let fitbit_steps: i64 = db
-        .conn()
-        .query_row(
-            "SELECT COALESCE(SUM(int_value), 0) FROM canonical_intervals
-             WHERE metric_type = 'steps' AND winning_ecosystem = 'android'
-               AND julianday(start_time) >= julianday(?1) AND julianday(start_time) < julianday(?2)",
-            params![&day_start, &day_end],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).unwrap_or_default()
+    };
 
     // Query exact canonical distance metric names using parsed temporal comparison (julianday) so
     // equivalent RFC3339 timestamps (`Z`, `+00:00`, `-06:00`) always compare accurately!
@@ -1187,7 +1177,10 @@ fn get_overview_report(db: &Database, req_date: String) -> Result<serde_json::Va
             |r| r.get(0),
         )
         .unwrap_or(0.0);
-    let distance_km = ((if interval_dist_m > 0.0 { interval_dist_m } else { workout_dist_m }) / 1000.0 * 100.0).round() / 100.0;
+    let distance_km = activity.distance_meters.map(|m| m / 1000.0).unwrap_or_else(|| {
+        let meters = if interval_dist_m > 0.0 { interval_dist_m } else { workout_dist_m };
+        (meters / 10.0).round() / 100.0
+    });
 
     let active_kcal_workouts: f64 = db
         .conn()
@@ -1333,7 +1326,7 @@ fn get_overview_report(db: &Database, req_date: String) -> Result<serde_json::Va
             "apple_steps": apple_steps,
             "fitbit_steps": fitbit_steps,
             "distance_km": distance_km,
-            "active_kcal": (active_kcal_workouts + active_kcal_passive).round() as i64,
+            "active_kcal": activity.active_energy_kcal.unwrap_or(active_kcal_workouts + active_kcal_passive).round() as i64,
             "active_kcal_partial_coverage": android_missing_active_kcal,
             "active_kcal_note": if android_missing_active_kcal {
                 "Active energy reflects Apple Watch intervals only · Fitbit active energy unavailable from Google Health"
@@ -1807,7 +1800,7 @@ async fn get_audit(
     Query(q): Query<ReportingDayQuery>,
 ) -> impl IntoResponse {
     let date = q.reporting_date();
-    let Some((day_start, day_end)) = day_utc_window(&date) else {
+    let Some((_, day_start, day_end)) = day_utc_window(&date) else {
         return json_err(
             StatusCode::BAD_REQUEST,
             "invalid_date",

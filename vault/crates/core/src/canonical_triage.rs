@@ -2005,6 +2005,84 @@ pub(crate) fn build_health_summary_input(
         })
         .collect();
 
+    let daily_activity = daily_activity_inputs(
+        db, &reconciled_passive, sample_window_start, sample_window_end, tz_offset_minutes,
+    )?;
+
+    let unresolved_triage_ids: Vec<String> = triage_items
+        .iter()
+        .filter(|t| t.status == TriageStatus::Unresolved)
+        .map(|t| t.id.0.clone())
+        .collect();
+
+    Ok(HealthSummaryInput {
+        config: HealthSummaryConfig { sleep_goal_hours },
+        policy,
+        tz_offset_minutes,
+        sleep_entries,
+        hrv_samples,
+        resting_hr_samples,
+        canonical_workouts: workout_inputs,
+        daily_activity,
+        unresolved_triage_ids,
+    })
+}
+
+/// The local dashboard needs the same winners as Trends, plus a per-platform
+/// breakdown. Limit the read to the reporting day instead of loading HR history.
+#[derive(Default)]
+pub struct OverviewActivity {
+    pub steps: Option<i64>,
+    pub apple_steps: i64,
+    pub android_steps: i64,
+    pub distance_meters: Option<f64>,
+    pub active_energy_kcal: Option<f64>,
+}
+
+pub fn overview_activity(
+    db: &Database,
+    day: NaiveDate,
+    tz_offset_minutes: i32,
+) -> Result<OverviewActivity> {
+    // passive_intervals includes neighboring dates to cover zone offsets.
+    if day.checked_sub_signed(Duration::days(2)).is_none()
+        || day.checked_add_signed(Duration::days(3)).is_none()
+    {
+        bail!("report date outside supported range");
+    }
+    let snapshot = crate::dedupe_bridge::load_dedupe_snapshot(db)?;
+    let intervals = crate::dedupe_bridge::passive_intervals(db, &snapshot, Some((day, day)))?;
+    let mut totals = OverviewActivity::default();
+    for iv in &intervals {
+        if iv.metric != PassiveMetricKind::Steps
+            || date_from_timestamp_ms(iv.start_ms, tz_offset_minutes) != day
+        {
+            continue;
+        }
+        let count = iv.int_value.unwrap_or_default();
+        match iv.source_attribution.ecosystem {
+            DedupeEcosystem::AppleHealth => totals.apple_steps = totals.apple_steps.saturating_add(count),
+            DedupeEcosystem::HealthConnect => totals.android_steps = totals.android_steps.saturating_add(count),
+            DedupeEcosystem::HearthFit => {}
+        }
+    }
+    if let Some(row) = daily_activity_inputs(db, &intervals, day, day, tz_offset_minutes)?
+        .into_iter().find(|row| row.date == day)
+    {
+        totals.steps = row.steps;
+        totals.distance_meters = row.distance_meters;
+        totals.active_energy_kcal = row.active_energy_kcal;
+    }
+    Ok(totals)
+}
+
+fn daily_activity_inputs(
+    db: &Database,
+    reconciled_passive: &[hearth_dedupe::ReconciledPassiveInterval],
+    sample_window_start: NaiveDate,
+    sample_window_end: NaiveDate,
+    tz_offset_minutes: i32,
+) -> Result<Vec<DailyActivityInput>> {
     // Aggregate watch-first reconciled passive intervals by local calendar date (missing stays None!).
     struct ActivityAccum {
         steps: Option<i64>,
@@ -2013,7 +2091,7 @@ pub(crate) fn build_health_summary_input(
         sources: BTreeSet<String>,
     }
     let mut activity_by_date: BTreeMap<NaiveDate, ActivityAccum> = BTreeMap::new();
-    for iv in &reconciled_passive {
+    for iv in reconciled_passive {
         let d = date_from_timestamp_ms(iv.start_ms, tz_offset_minutes);
         let entry = activity_by_date.entry(d).or_insert_with(|| ActivityAccum {
             steps: None,
@@ -2164,23 +2242,7 @@ pub(crate) fn build_health_summary_input(
         })
         .collect();
 
-    let unresolved_triage_ids: Vec<String> = triage_items
-        .iter()
-        .filter(|t| t.status == TriageStatus::Unresolved)
-        .map(|t| t.id.0.clone())
-        .collect();
-
-    Ok(HealthSummaryInput {
-        config: HealthSummaryConfig { sleep_goal_hours },
-        policy,
-        tz_offset_minutes,
-        sleep_entries,
-        hrv_samples,
-        resting_hr_samples,
-        canonical_workouts: workout_inputs,
-        daily_activity,
-        unresolved_triage_ids,
-    })
+    Ok(daily_activity)
 }
 
 /// The summary's sample window is only a baseline lookback. Query live source minima

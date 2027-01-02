@@ -5135,3 +5135,73 @@ async fn encrypted_ingest_page_comparison() {
         );
     }
 }
+
+#[tokio::test]
+async fn overview_matches_encrypted_trends_for_canonical_phone_activity() {
+    for (ecosystem, source) in [("ios", "apple_steps"), ("android", "fitbit_steps")] {
+        let key = MasterKey::from_bytes([0x45; 32]);
+        let db = Database::open_in_memory(&key).unwrap();
+        let state = AppState::new(db, &key, None, None, false).unwrap();
+        let owner = state.owner_token.clone();
+        let app = build_router(state);
+        let (phone, vault) = enroll_phone(&app, &owner, "phone", ecosystem, "Phone", "Watch").await;
+        let mut batch = serde_json::json!({
+            "batch_id":"canonical-activity",
+            "activity_samples":[
+                {"origin_record_id":"steps","metric_type":"steps","device_tier":"watch",
+                 "start_time":"2027-01-02T00:03:00Z","end_time":"2027-01-02T00:06:00Z","int_value":279},
+                {"origin_record_id":"duplicate","metric_type":"steps","device_tier":"phone","device_id":"secondary",
+                 "start_time":"2027-01-01T18:03:00-06:00","end_time":"2027-01-01T18:06:00-06:00","int_value":100},
+                {"origin_record_id":"distance","metric_type":"distance",
+                 "start_time":"2027-01-02T00:03:00Z","end_time":"2027-01-02T00:06:00Z","real_value":231.0},
+                {"origin_record_id":"energy","metric_type":"active_energy_burned",
+                 "start_time":"2027-01-02T00:03:00Z","end_time":"2027-01-02T00:06:00Z","real_value":18.0},
+                {"origin_record_id":"tomorrow","metric_type":"steps",
+                 "start_time":"2027-01-02T06:00:00Z","end_time":"2027-01-02T06:01:00Z","int_value":900}
+            ]
+        });
+        if ecosystem == "ios" {
+            let watch = &mut batch["activity_samples"][0];
+            watch.as_object_mut().unwrap().remove("int_value");
+            watch["real_value"] = serde_json::json!(279.0);
+        }
+        let (status, receipt): (_, CanonicalHealthIngestResponse) = e2ee_post(
+            &app,
+            &phone,
+            &vault,
+            "/api/v1/sync/canonical/health",
+            &batch,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(receipt.accepted_activity, 5);
+        let (_, trends) = e2ee_get_canonical_trends(
+            &app,
+            &phone,
+            &vault,
+            "through=2027-01-01&days=1&tz_offset_minutes=-360",
+        )
+        .await;
+        let day = &trends.days[0];
+        assert_eq!(day.steps, Some(279));
+        assert_eq!(day.distance_km, Some(0.231));
+        assert_eq!(day.active_kcal, Some(18.0));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/overview?date=2027-01-01")
+                    .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let overview = read_json_value(response).await;
+        let totals = &overview["unified"];
+        assert_eq!(totals["steps"], day.steps.unwrap(), "{ecosystem}");
+        assert_eq!(totals[source], day.steps.unwrap());
+        assert_eq!(totals["distance_km"], day.distance_km.unwrap());
+        assert_eq!(totals["active_kcal"], day.active_kcal.unwrap() as i64);
+    }
+}
