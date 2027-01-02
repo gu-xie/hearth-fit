@@ -15,6 +15,7 @@ struct HearthFitApp: App {
 
     init() {
         #if DEBUG && targetEnvironment(simulator)
+        ReplicaProbe.prepare()
         if ProcessInfo.processInfo.arguments.contains("-workout-start-fixture"),
            ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"] == nil {
             setenv("HEARTH_UI_TEST_STORE", UUID().uuidString, 1)
@@ -113,10 +114,7 @@ struct HearthFitApp: App {
             pathMonitor: SystemReplicaPathMonitor(),
             deviceDisplayNameProvider: { deviceName }
         )
-        let healthImport = AppleHealthImport(trends: trainingSync, healthV5: healthV5)
-        store.health.onWorkoutImportChange = { [weak healthImport] importing in
-            healthImport?.workoutImportChanged(importing)
-        }
+        let healthImport = AppleHealthImport(trends: trainingSync, healthV5: healthV5, workouts: store)
         #if DEBUG && targetEnvironment(simulator)
         if let fixture = SyncFixture.current {
             healthImport.configureFixture(fixture.state, health: healthV5)
@@ -366,6 +364,7 @@ struct HearthFitApp: App {
             }
             .environment(trainingSync)
             .environment(healthImport)
+            .environment(\.calendar, healthV5.effectiveCalendar)
             .environment(accountVault)
             .environment(appearanceStore)
             .preferredColorScheme(activeAppearance.preferredColorScheme)
@@ -699,7 +698,7 @@ struct RootView: View {
     }
 
     private func refreshHealth() {
-        guard !store.loadFailed, store.log.health?.importWorkouts == true else { return }
+        guard !store.loadFailed, store.pairedHistory != nil || store.log.health?.importWorkouts == true else { return }
         Task { await store.health.refresh(in: store) }
     }
 }

@@ -82,6 +82,14 @@ struct HealthWorkout: Codable, Equatable, Identifiable, Sendable {
     var caloriesLabel: String? = nil
     var indoor: Bool? = nil
     var fromHearthFit = false
+    var pendingSource: String? = nil
+    var canonicalID: String? = nil
+    var linkedSessionID: UUID? = nil
+    var canonicalEffort: Int? = nil
+    var canonicalSets: [ReplicaWorkout.Lift]? = nil
+    var canonicalTrainingID: String? = nil
+    var heartRateSources: String? = nil
+    var canonicalStrain: Double? { canonicalEffort.map { duration / 60 * Double($0) / 5 } }
 
     var averageHeartRate: Double?
     var maximumHeartRate: Double?
@@ -135,7 +143,8 @@ struct HealthWorkout: Codable, Equatable, Identifiable, Sendable {
     static func visible(_ workouts: [Self], at date: Date) -> [Self] {
         var seen: Set<UUID> = []
         return workouts.filter {
-            !$0.fromHearthFit && $0.startedAt <= $0.endedAt && $0.endedAt <= date
+            if $0.canonicalID != nil { return seen.insert($0.id).inserted }
+            return !$0.fromHearthFit && $0.startedAt <= $0.endedAt && $0.endedAt <= date
                 && $0.duration.isFinite && $0.duration > 0 && seen.insert($0.id).inserted
         }.sorted { $0.startedAt > $1.startedAt }
     }
@@ -182,7 +191,6 @@ final class HealthSync {
     private(set) var metricsIssue: String?
     private(set) var reviewIssue: String?
     private(set) var busy = false
-    @ObservationIgnored var onWorkoutImportChange: ((Bool) -> Void)?
     private var refreshRequested = false
     private var generation = 0
 
@@ -356,6 +364,7 @@ final class HealthSync {
     }
 
     func reportSamples(_ workout: HealthWorkout, metrics: Bool) async throws -> CardioWorkoutSamples {
+        if workout.canonicalID != nil || workout.pendingSource != nil { return CardioWorkoutSamples() }
         guard let client, workouts.contains(where: { $0.id == workout.id }) else { throw TrainingError.incompatibleFile }
         var data = try await client.cardioDetailSamples(for: workout, includeMetrics: metrics)
         if metrics, workout.indoor != true {
@@ -365,6 +374,7 @@ final class HealthSync {
     }
 
     func reportPair(_ w: HealthWorkout, store: WorkoutStore) -> (HealthWorkout?, ImportDecision.Choice?) {
+        if w.canonicalID != nil || w.pendingSource != nil { return (nil, nil) }
         let (edits, file) = loadUserEdits(in: store)
         let candidates = (workouts + suppressed).filter(w.overlaps)
         if let file {
@@ -449,15 +459,15 @@ final class HealthSync {
     /// A foreground event, pull to refresh and just-finished session can
     /// overlap. Coalesce refreshes and discard results for an old log or scope.
     func refresh(in store: WorkoutStore) async {
+        if let history = store.pairedHistory {
+            await history.refreshCurrent()
+            return
+        }
         guard !store.loadFailed, store.log.health?.importWorkouts == true,
               let client, client.available else { return }
         guard !busy else { refreshRequested = true; return }
         busy = true
-        onWorkoutImportChange?(true)
-        defer {
-            busy = false
-            onWorkoutImportChange?(false)
-        }
+        defer { busy = false }
         repeat {
             let run = generation
             refreshRequested = false

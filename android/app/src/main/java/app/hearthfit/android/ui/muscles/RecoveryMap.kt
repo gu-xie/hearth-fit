@@ -44,7 +44,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -236,9 +235,10 @@ private fun rememberAtlasLayers(atlas: RecoveryAtlas): LoadedAtlasLayers {
     val initial = remember(atlas) {
         RecoveryAssetCache.cachedLayers(atlas) ?: LoadedAtlasLayers(null, emptyMap())
     }
-    val state by produceState(initialValue = initial, key1 = atlas) {
-        if (value.base == null || value.muscles.size < atlas.side.groups.size) {
-            value = withContext(Dispatchers.IO) {
+    var state by remember { mutableStateOf(initial) }
+    LaunchedEffect(atlas) {
+        if (state.base == null || state.muscles.size < atlas.side.groups.size) {
+            state = withContext(Dispatchers.IO) {
                 RecoveryAssetCache.loadLayers(context, atlas)
             }
         }

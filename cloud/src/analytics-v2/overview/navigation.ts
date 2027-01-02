@@ -143,7 +143,7 @@ function scope() {
   const buttons=box("ov-segment");
   for (const [name,n] of Object.entries(presets)) {
     buttons.append(btn(name,()=>preset(name),"",state.from===last(n) && d===today &&
-      (n===Infinity || n<span(first,today))));
+      (n===Infinity || calendarStart(today,n)>first)));
   }
   const controls=box("ov-row ov-controls",buttons,btn("Brush "+(showBrush?"▴":"▾"),()=>{
     showBrush=!showBrush; render();

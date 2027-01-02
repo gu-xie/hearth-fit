@@ -65,7 +65,7 @@ export const ACCOUNT_JS = `
           button("Retry sign-out",leave))));
       }
     }
-    async function update(response,report) {
+    async function update(response,report,unchanged=false) {
       if(stopped) return;
       const token=++generation;
       const current=()=>!stopped && token===generation;
@@ -88,6 +88,20 @@ export const ACCOUNT_JS = `
         if(!(expires>Date.now())) {await end();return;}
         check();
       }
+      // An online launch can reuse the existing complete snapshot only
+      // after the authenticated overview confirms its scope and revision.
+      if(!last && !report && scope && response?.scope===scope && response.ok &&
+          data?.state==="online" && data.report?.canonical?.version===1) {
+        const saved=await snapshot(scope,undefined,current);
+        if(!current()) return;
+        if(saved?.report?.canonical?.version===1 && saved.report.vault_revision===data.report.vault_revision &&
+           saved.report.snapshot_at===saved.synced && Number.isFinite(saved.synced)) {
+          last=saved;
+          return publish(false);
+        }
+      }
+      if(unchanged && last && response?.ok && data?.state==="online" && response.scope===scope)
+        return publish(false);
       if(response?.ok && data?.state==="online" && report && Number.isFinite(report.snapshot_at)) {
         const candidate={synced:report.snapshot_at,report};
         last=candidate;

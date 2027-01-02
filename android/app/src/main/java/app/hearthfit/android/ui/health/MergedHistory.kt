@@ -64,6 +64,7 @@ internal suspend fun VaultHealthUploadClient.readMergedHistory(
     goal: Int,
     zone: ZoneId,
     awaitScreen: suspend () -> Unit = {},
+    recentOnly: Boolean = false,
     save: (MergedHistory) -> Unit,
 ) {
     val feed = historyFeed(today)
@@ -73,7 +74,7 @@ internal suspend fun VaultHealthUploadClient.readMergedHistory(
     val first = listOfNotNull(feed.earliest?.let(LocalDate::parse), workouts.keys.minOrNull(), today).min()
     val same = cached.syncedAtMs != null && cached.revision == feed.revision && cached.through == today.toString() &&
         cached.goal == goal && cached.zone == zone.id
-    if (same && cached.nextThrough == null) return
+    if (same && (recentOnly || cached.nextThrough == null)) return
     var through = if (same) LocalDate.parse(cached.nextThrough) else today
     val days = cached.days.associateBy { LocalDate.parse(it.date) }.toMutableMap()
     days.keys.retainAll { it in first..today }
@@ -106,6 +107,7 @@ internal suspend fun VaultHealthUploadClient.readMergedHistory(
             nextThrough = through.takeIf { it >= first }?.toString(),
             days = days.values.sortedByDescending { it.date },
         ))
+        if (recentOnly) return
     }
 }
 

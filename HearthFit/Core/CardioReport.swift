@@ -30,6 +30,7 @@ struct ImportDecision: Codable, Equatable, Sendable {
 
 extension HealthWorkout {
     var reportSource: String {
+        if canonicalID != nil { return source }
         let name = WorkoutSourceName.resolve(identifier: rawSource ?? source, hkSourceName: source)
         return name.contains(".") || name.isEmpty ? "Apple Health" : name
     }
@@ -124,7 +125,7 @@ struct CardioReport: Encodable {
         avg = heart?.averageBpm.map { Int($0.rounded()) }
         peak = heart?.hasChart == true || w.maximumHeartRate != nil ? heart.map { Int($0.peakBpm.rounded()) } : nil
         zones = (heart?.zones.isEmpty == false ? heart?.zones : w.heartRateZones)?.map { [$0.durationSeconds, $0.fraction] } ?? []
-        defaultRpe = w.review?.effort
+        defaultRpe = w.canonicalEffort ?? w.review?.effort
         beforeStrain = Int(timeline.pastItems.filter { $0.time < w.startedAt && $0.importedWorkoutId != w.id }
             .reduce(0.0) { $0 + $1.strainContribution }.rounded())
         targetStrain = Int(timeline.scorecard.strainTarget.rounded())

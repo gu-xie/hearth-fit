@@ -55,12 +55,16 @@ export async function createTestD1(workerScript?: string, bindings: Record<strin
   });
   const db = (await mf.getD1Database("DB")) as unknown as D1Database;
 
-  // Apply the migration statement-by-statement for SQLite compatibility.
+  // Keep SQLite statements in migration order, but cross the Miniflare
+  // boundary just once per fresh database.
   const statements = MIGRATION_SQL.split(/;\s*(?:\r?\n|$)/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0 && !s.split("\n").every((l) => l.trim() === "" || l.trim().startsWith("--")));
-  for (const stmt of statements) {
-    await db.prepare(stmt).run();
+  try {
+    await db.batch(statements.map(stmt => db.prepare(stmt)));
+  } catch (error) {
+    await mf.dispose();
+    throw error;
   }
 
   return {

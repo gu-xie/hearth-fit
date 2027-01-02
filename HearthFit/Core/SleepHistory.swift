@@ -29,7 +29,7 @@ struct SleepHistory: Sendable {
          syncedAt: Date? = nil, offline: Bool = false) {
         self.syncedAt = syncedAt
         self.offline = offline
-        let byDate = Dictionary(feed.days.map { ($0.date, $0) }, uniquingKeysWith: { _, new in new })
+        let byDate = Dictionary(grouping: feed.days, by: \.date)
         let today = calendar.startOfDay(for: now)
         func completed(_ session: CanonicalSleepSessionDetail) -> SleepNight? {
             guard session.endMs <= now.healthMilliseconds, session.endMs > session.startMs,
@@ -40,13 +40,13 @@ struct SleepHistory: Sendable {
         for offset in -119...0 {
             guard let date = calendar.date(byAdding: .day, value: offset, to: today) else { continue }
             let key = VaultTrendsDateFormat.formatDay(date, calendar: calendar)
-            let source = byDate[key]
-            var night = source?.mainSleep.flatMap(completed)
+            let sources = byDate[key] ?? []
+            var night = sources.compactMap(\.mainSleep).compactMap(completed).min(by: TodaySleep.preferred)
             if let item = night, item.session.report == nil {
                 legacy = true
                 night?.comparisons = Self.compare(days.suffix(30).compactMap(\.night))
             }
-            let naps = (source?.naps ?? []).compactMap(completed)
+            let naps = sources.flatMap { $0.naps ?? [] }.compactMap(completed)
             if naps.contains(where: { $0.session.report == nil }) { legacy = true }
             days.append(Day(id: key, night: night, naps: naps))
         }

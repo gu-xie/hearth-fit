@@ -204,7 +204,7 @@ const ACCOUNT_UI_JS = `
   async function api(path, opts) {
     const res = await fetch(path, Object.assign({ credentials: "same-origin" }, opts || {}));
     const data = await res.json().catch(() => ({}));
-    return { status: res.status, ok: res.ok, data, scope: res.headers.get("X-Dashboard-Scope"), expires: res.headers.get("X-Dashboard-Expires") };
+    return { status: res.status, ok: res.ok, data, events: res.headers.get("X-Dashboard-Events")==="1", scope: res.headers.get("X-Dashboard-Scope"), expires: res.headers.get("X-Dashboard-Expires") };
   }
 
   ${SNAPSHOT_JS}

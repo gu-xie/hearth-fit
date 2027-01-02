@@ -1,5 +1,6 @@
 //! Browser-only projections. The caller pins a read transaction and keeps one
 //! cache per authenticated socket. No canonical object is serialized directly.
+mod canonical;
 mod cardio;
 mod effort;
 mod strength;
@@ -77,21 +78,14 @@ impl Selector {
     }
 }
 
-fn web_key(scope: &str, workout: &CanonicalWorkout) -> String {
+fn web_key(scope: &str, id: &str) -> String {
     let digest = Sha256::new()
         .chain_update(b"web-workout-v2\0")
         .chain_update(scope)
         .chain_update(b"\0")
-        .chain_update(&workout.id.0)
+        .chain_update(id)
         .finalize();
     format!("wk_{}", hex::encode(&digest[..16]))
-}
-
-fn preference(db: &Database, name: &str) -> Result<Option<i64>> {
-    let value: Option<String> = db.conn().query_row(
-        "SELECT (SELECT value_json FROM training_preferences WHERE pref_key=?1 ORDER BY revision DESC, updated_at DESC LIMIT 1)",
-        [name], |row| row.get(0))?;
-    Ok(value.and_then(|s| s.parse().ok()))
 }
 
 // Resolve the selected gym inside the Vault. IDs, gym names and the rest of
@@ -124,27 +118,9 @@ fn display_units(db: &Database) -> Result<Value> {
     Ok(json!({"weight":weight,"distance":distance}))
 }
 
-// Mirror ResolvedMaxHeartRate. Only the resulting zone ceiling is public.
-fn max_heart_rate(db: &Database) -> Result<u16> {
-    let custom = preference(db, "max_heart_rate_bpm")?;
-    let age = preference(db, "age_years")?.filter(|age| (10..=110).contains(age));
-    let profile: Option<String> = db.conn().query_row(
-        "SELECT (SELECT value_json FROM training_preferences WHERE scope='strength_profile' AND pref_key='default')",
-        [],|r|r.get(0))?;
-    let band = profile
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|p| match p["age"].as_str()? {
-            "Under 18" => Some(16),
-            "18–39" => Some(29),
-            "40–59" => Some(50),
-            "60+" => Some(65),
-            _ => None,
-        });
-    Ok(effort::max_hr(custom, age.or(band)))
-}
-
 struct Entry {
-    workout: CanonicalWorkout,
+    workout: Option<CanonicalWorkout>,
+    start: i64,
     date: NaiveDate,
     row: Value,
     session: strength::Session,
@@ -165,7 +141,8 @@ struct Projection {
     planned: BTreeSet<NaiveDate>,
     series: BTreeMap<(String, String), usize>,
     days: BTreeMap<NaiveDate, Daily>,
-    expires: i64,
+    canonical: Option<canonical::History>,
+    next_sleep: Option<i64>,
 }
 
 struct Daily {
@@ -179,6 +156,7 @@ struct Daily {
 pub struct Cache {
     scope: String,
     include_units: bool,
+    canonical: bool,
     projection: Option<Projection>,
 }
 
@@ -188,12 +166,18 @@ impl Cache {
             scope,
             projection: None,
             include_units: false,
+            canonical: false,
         }
     }
 
     // Older relays reject additional overview fields. Opt in per socket.
     pub fn with_display_units(mut self, enabled: bool) -> Self {
         self.include_units = enabled;
+        self
+    }
+
+    pub fn with_canonical(mut self, enabled: bool) -> Self {
+        self.canonical = enabled;
         self
     }
 
@@ -209,28 +193,38 @@ impl Cache {
         if let Some(s) = selector {
             ensure!(night.is_none() && s.valid());
         }
-        let today = date_from_timestamp_ms(now, offset);
-        let revision = get_canonical_revision(db)?;
-        // A preference, route consent change or warmup edit can leave the
-        // canonical dedupe snapshot unchanged. Use this connection's counter too.
-        let version = db
-            .conn()
-            .query_row("PRAGMA data_version", [], |r| r.get(0))?;
-        if !self.projection.as_ref().is_some_and(|p| {
-            p.revision == revision
-                && p.today == today
-                && p.data_version == version
-                && p.input.tz_offset_minutes == offset
-                && now < p.expires
-        }) {
-            self.projection = Some(Projection::build(
-                db,
-                &self.scope,
-                now,
-                offset,
-                revision,
-                version,
-            )?);
+        if self.canonical {
+            let revision = canonical::revision(db)?;
+            if self
+                .projection
+                .as_ref()
+                .is_none_or(|p| p.revision != revision)
+            {
+                self.projection = Some(canonical::project(db, &self.scope, revision)?);
+            }
+        } else {
+            // Compatibility with relays predating canonical v1.
+            let today = date_from_timestamp_ms(now, offset);
+            let revision = get_canonical_revision(db)?;
+            let version = db
+                .conn()
+                .query_row("PRAGMA data_version", [], |r| r.get(0))?;
+            if !self.projection.as_ref().is_some_and(|p| {
+                p.revision == revision
+                    && p.today == today
+                    && p.data_version == version
+                    && p.input.tz_offset_minutes == offset
+                    && p.next_sleep.is_none_or(|end| now < end)
+            }) {
+                self.projection = Some(Projection::build(
+                    db,
+                    &self.scope,
+                    now,
+                    offset,
+                    revision,
+                    version,
+                )?);
+            }
         }
         let p = self.projection.as_mut().context("projection unavailable")?;
         let Some(selector) = selector else {
@@ -240,7 +234,10 @@ impl Cache {
         if self.include_units && matches!(selector, Selector::Overview {}) {
             report["display_units"] = display_units(db)?;
         }
-        report["vault_revision"] = json!(revision);
+        if let (Some(history), Selector::Overview {}) = (&p.canonical, selector) {
+            report["canonical"] = history.overview.clone();
+        }
+        report["vault_revision"] = json!(p.revision);
         report["snapshot_at"] = json!(now);
         ensure!(serde_json::to_vec(&report)?.len() <= 1_999_800);
         Ok(report)
@@ -257,8 +254,8 @@ impl Projection {
         data_version: i64,
     ) -> Result<Self> {
         let today = date_from_timestamp_ms(now, offset);
-        let max_hr = max_heart_rate(db)?;
-        let goal = preference(db, "sleep_goal_minutes")?
+        let max_hr = crate::workout_effort::max_heart_rate(db.conn())?;
+        let goal = crate::workout_effort::preference(db.conn(), "sleep_goal_minutes")?
             .filter(|n| (360..=600).contains(n))
             .unwrap_or(480);
         let engine = load_dedupe_engine(db)?;
@@ -314,7 +311,7 @@ impl Projection {
             } else {
                 effort::kind(w.subtype)
             };
-            let streams = cardio::load(db.conn(), w, max_hr, false)?;
+            let streams = cardio::load(db.conn(), w, max_hr, false, false)?;
             let duration = local.duration_ms.max(0);
             let (rating, method) = effort::rate(
                 w,
@@ -343,7 +340,7 @@ impl Projection {
             let names: Vec<_> = session.exercises.iter().map(|e| &e["exercise"]).collect();
             let logged = !session.sets.is_empty();
             let row = json!({
-                "key":web_key(scope,w),"date":date,"activity":w.subtype,"kind":kind,"start":w.start_ms,
+                "key":web_key(scope,&w.id.0),"date":date,"activity":w.subtype,"kind":kind,"start":w.start_ms,
                 "duration":duration,"sources":sources,"possible_duplicate":w.possible_duplicate,
                 "distance":distance,"energy":w.active_energy_kcal.as_ref().map(|m|m.value),
                 "avg":streams.avg,"peak":streams.peak,
@@ -353,14 +350,15 @@ impl Projection {
                 "volume":logged.then_some(session.volume),"exercises":names,"pace":pace,"speed":pace.map(|s|3600./s)
             });
             entries.push(Entry {
-                workout: w.clone(),
+                workout: Some(w.clone()),
+                start: w.start_ms,
                 date,
                 row,
                 session,
                 streams,
             });
         }
-        entries.sort_by_key(|e| std::cmp::Reverse(e.workout.start_ms));
+        entries.sort_by_key(|e| std::cmp::Reverse(e.start));
         let planned = db
             .conn()
             .prepare(
@@ -379,11 +377,10 @@ impl Projection {
                 ))
                 .or_insert(number);
         }
-        // Bound cache lifetime for expiring previews and unfinished nights.
-        let mut expires = now + 300_000;
+        let mut next_sleep = None;
         input.sleep_entries.retain(|s| {
             if s.end_ms > now {
-                expires = expires.min(s.end_ms);
+                next_sleep = Some(s.end_ms.min(next_sleep.unwrap_or(i64::MAX)));
                 false
             } else {
                 true
@@ -405,13 +402,19 @@ impl Projection {
             planned,
             series,
             days: BTreeMap::new(),
-            expires,
+            next_sleep,
+            canonical: None,
         })
     }
 
     // Reuse the phone's readiness and missing-value rules. Restrict each
     // calculation to its exact lookback, independent of total history length.
     fn daily(&mut self, date: NaiveDate) -> &Daily {
+        if let Some(history) = &self.canonical {
+            return self.days.entry(date).or_insert_with(|| {
+                history.daily(date, self.loads.get(&date), self.planned.contains(&date))
+            });
+        }
         let source = &self.input;
         self.days.entry(date).or_insert_with(|| {
             let input = HealthSummaryInput {
@@ -507,10 +510,22 @@ impl Projection {
                 let before: f64 = self
                     .entries
                     .iter()
-                    .filter(|e| e.date == date && e.workout.start_ms < entry.workout.start_ms)
+                    .filter(|e| e.date == date && e.start < entry.start)
                     .filter_map(|e| e.row["strain"].as_f64())
                     .sum();
-                let mut detail = cardio::load(db.conn(), &entry.workout, self.max_hr, true)?.detail;
+                let mut detail = match &entry.workout {
+                    Some(workout) => {
+                        cardio::load(
+                            db.conn(),
+                            workout,
+                            self.max_hr,
+                            true,
+                            self.canonical.is_some(),
+                        )?
+                        .detail
+                    }
+                    None => entry.streams.detail.clone(),
+                };
                 if entry.row["kind"] == "strength" {
                     detail["route_status"] = json!("indoor");
                     detail["route"] = json!([]);
@@ -644,7 +659,11 @@ impl Projection {
                             | "gain"
                     )
                 });
-                row["duration"] = json!(e.workout.duration_ms);
+                if self.canonical.is_none() {
+                    if let Some(w) = &e.workout {
+                        row["duration"] = json!(w.duration_ms);
+                    }
+                }
                 row
             })
             .collect();
@@ -671,15 +690,29 @@ impl Projection {
                 _ => raw.parse()?,
             };
             ensure!((self.today - Duration::days(89)..=self.today).contains(&date));
-            let (revision, sleep) = crate::sleep_report::dashboard_sleep(
-                db,
-                date,
-                self.input.tz_offset_minutes,
-                self.goal as f64 / 60.,
-                now,
-                raw == "trends",
-            )?;
-            ensure!(revision == self.revision);
+            let goal = self.goal as f64 / 60.;
+            let sleep = if let Some(history) = &self.canonical {
+                crate::sleep_report::canonical_sleep(
+                    db,
+                    &history.days,
+                    history.zone,
+                    date,
+                    goal,
+                    now,
+                    raw == "trends",
+                )?
+            } else {
+                let (revision, sleep) = crate::sleep_report::dashboard_sleep(
+                    db,
+                    date,
+                    self.input.tz_offset_minutes,
+                    goal,
+                    now,
+                    raw == "trends",
+                )?;
+                ensure!(revision == self.revision);
+                sleep
+            };
             for (key, value) in sleep {
                 report[key] = value;
             }

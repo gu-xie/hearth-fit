@@ -17,6 +17,8 @@ enum BatchEncoding {
     }
 }
 
+struct ReplicaCursorExpired: Error {}
+
 enum BatchTransportError: Error { case tooLarge, busy }
 
 struct AppleVaultTransport: Sendable {
@@ -36,7 +38,15 @@ struct AppleVaultTransport: Sendable {
         guard VaultEndpointPolicy.isAllowedBaseURL(credentials.baseURL),
               !credentials.deviceToken.isEmpty else { throw AppleImportError.rejected }
         let base = credentials.baseURL.appending(path: path)
-        var request = URLRequest(url: query.isEmpty ? base : base.appending(queryItems: query), cachePolicy: .reloadIgnoringLocalCacheData)
+        var url = query.isEmpty ? base : base.appending(queryItems: query)
+        if query.contains(where: { $0.name == "cursor" }) {
+            // Form decoders treat a literal plus as a space. Cursors are opaque.
+            guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw AppleImportError.rejected }
+            parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            guard let encoded = parts.url else { throw AppleImportError.rejected }
+            url = encoded
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue("Bearer " + credentials.transportBearer, forHTTPHeaderField: "Authorization")
         return request
     }
@@ -94,6 +104,7 @@ struct AppleVaultTransport: Sendable {
             await onRelayStatus?(true)
             throw BatchTransportError.busy
         }
+        if status == 410 && path.hasPrefix("/api/v1/sync/canonical/v1/") { throw ReplicaCursorExpired() }
         if status == 413 { throw BatchTransportError.tooLarge }
         if status == 400 && compressed {
             // Older vaults reject non-JSON plaintext before applying the batch.

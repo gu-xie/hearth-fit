@@ -480,6 +480,8 @@ enum TodayTimelinePresentationBuilder {
         cards: [TodayPastFeedCardModel],
         hasStepsSignal: Bool,
         historicalStrain: (value: Double, label: String)? = nil,
+        useReplica: Bool = false,
+        strainMilli: Int? = nil,
         wakeTime: String? = nil,
         recoveryState: TodayRingState,
         sleepState: TodayRingState,
@@ -488,6 +490,7 @@ enum TodayTimelinePresentationBuilder {
         recoveryUsualMedian: Int? = nil,
         historicalRecovery: (score: Int, dateLabel: String)? = nil,
         historicalSleep: (asleepMinutes: Int, dateLabel: String, source: String)? = nil,
+        missingLastNight: Bool = false,
         baselineNights: Int? = nil,
         needsHealthPermission: Bool = false,
         isOffline: Bool = false,
@@ -500,8 +503,15 @@ enum TodayTimelinePresentationBuilder {
         // 1. Exact strain sum invariant: strainRingTotal is strictly the sum of displayed past-feed cards.
         let hasStrainActivity = cards.contains(where: { $0.strainPoints > 0 }) || hasStepsSignal
         let rawCardSum = cards.reduce(0.0) { $0 + TodayStrainFormatter.roundTenth($1.strainPoints) }
-        let strainRingTotal: Double? = hasStrainActivity ? TodayStrainFormatter.roundTenth(rawCardSum) : nil
+        let strainRingTotal: Double? = useReplica ? strainMilli.map { Double($0) / 1000 }
+            : (hasStrainActivity ? TodayStrainFormatter.roundTenth(rawCardSum) : nil)
 
+        func emptyNightRing(_ kind: TodayRingKind) -> TodayRingDisplayModel {
+            TodayRingDisplayModel(kind: kind, title: kind.title, centerValue: "–", subtitle: TodaySleep.missing,
+                progress: 0, isDashed: true, tone: .unavailable, latestReadingLabel: TodaySleep.missing,
+                accessibilityLabel: "\(kind.title) ring: \(TodaySleep.missing).",
+                accessibilityHint: "Double tap for details.")
+        }
         let overnight = (wakeTime.map { "Last night · \($0)" } ?? "Last night") + (isOffline ? " · Cached" : "")
         let previousLoad = strainRingTotal == nil ? historicalStrain : nil
         let resolvedRecoveryScore: Int?
@@ -513,7 +523,7 @@ enum TodayTimelinePresentationBuilder {
             recoveryReadingLabel = overnight
             recoveryIsHistorical = isOffline
         case .missing:
-            if let historical = historicalRecovery, !needsHealthPermission {
+            if let historical = historicalRecovery, !missingLastNight, !needsHealthPermission {
                 resolvedRecoveryScore = historical.score
                 recoveryReadingLabel = historical.dateLabel
                 recoveryIsHistorical = true
@@ -548,6 +558,10 @@ enum TodayTimelinePresentationBuilder {
                 accessibilityLabel: "Recovery ring: \(score) out of 100, \(bandTitle), \(recoveryReadingLabel).",
                 accessibilityHint: "Double tap for breakdown and usual range."
             )
+        } else if missingLastNight {
+            recoveryBandGlyph = nil
+            recoveryBandTitle = nil
+            recoveryRing = emptyNightRing(.recovery)
         } else if needsHealthPermission {
             recoveryBandGlyph = "○"
             recoveryBandTitle = "No access"
@@ -643,7 +657,7 @@ enum TodayTimelinePresentationBuilder {
             sleepSourceNote = cards.first(where: { $0.kind == .sleep })?.sourceLabel ?? "Overnight sleep"
             sleepIsHistorical = isOffline
         case .missing:
-            if let hist = historicalSleep, !needsHealthPermission {
+            if let hist = historicalSleep, !missingLastNight, !needsHealthPermission {
                 resolvedSleepMinutes = hist.asleepMinutes
                 sleepReadingLabel = hist.dateLabel
                 sleepSourceNote = hist.source
@@ -674,6 +688,8 @@ enum TodayTimelinePresentationBuilder {
                 accessibilityLabel: "Sleep ring: \(full) of \(goalShort) goal, \(sleepReadingLabel).",
                 accessibilityHint: "Double tap for sleep stages."
             )
+        } else if missingLastNight {
+            sleepRing = emptyNightRing(.sleep)
         } else if needsHealthPermission {
             sleepRing = TodayRingDisplayModel(
                 kind: .sleep,
@@ -715,6 +731,7 @@ enum TodayTimelinePresentationBuilder {
                     }
                     return "Training estimate from overnight HRV, resting heart rate, and sleep."
                 }
+                if missingLastNight { return TodaySleep.missing }
                 if needsHealthPermission {
                     return "Allow read access to HRV, Resting HR, and Sleep to calculate Recovery."
                 }
@@ -800,12 +817,12 @@ enum TodayTimelinePresentationBuilder {
         }
         let sleepDetail = TodayLatestReadingDetail(
             kind: .sleep,
-            title: "Sleep · \(resolvedSleepMinutes.map(formatSleepSpaced) ?? "—")",
+            title: "Sleep · \(resolvedSleepMinutes.map(formatSleepSpaced) ?? sleepRing.centerValue)",
             readingTimestampLabel: sleepRing.latestReadingLabel,
             summary: resolvedSleepMinutes.map { mins in
                 let pct = Int((Double(mins) / Double(max(sleepGoalMinutes, 1)) * 100.0).rounded())
                 return "\(formatSleepSpaced(mins)) recorded (\(pct)% of your \(goalShort) sleep goal)."
-            } ?? (needsHealthPermission
+            } ?? (missingLastNight ? TodaySleep.missing : needsHealthPermission
                 ? "Grant Sleep read access to see nightly sleep stages and bedtime targets."
                 : "No overnight sleep recorded yet."),
             isCachedOrHistorical: sleepIsHistorical,
@@ -818,7 +835,7 @@ enum TodayTimelinePresentationBuilder {
             rows: sleepRows,
             strainTotalFormatted: nil,
             sleepStageSegments: sleepStages,
-            footerNote: sleepSourceNote
+            footerNote: missingLastNight ? "" : sleepSourceNote
         )
 
         // 6. Completed count & Latest Past Peek.

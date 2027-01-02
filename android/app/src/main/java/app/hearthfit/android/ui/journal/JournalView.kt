@@ -91,6 +91,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.hearthfit.android.ui.LocalAppActions
 import app.hearthfit.android.ui.LocalWorkoutStore
+import app.hearthfit.android.ui.StartWorkoutClearance
 import app.hearthfit.android.ui.components.SessionTrace
 import app.hearthfit.android.ui.components.SetDiagram
 import app.hearthfit.android.ui.components.SteelBar
@@ -155,6 +156,7 @@ private sealed class JournalEditorState {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun JournalView(
+    startButton: @Composable () -> Unit = {},
     onOpenToday: () -> Unit,
 ) {
     val store = LocalWorkoutStore.current
@@ -244,6 +246,7 @@ fun JournalView(
         ) {
             if (isWide) {
                 DuoSplitPane(
+                    bottomPadding = StartWorkoutClearance,
                     spacing = 10.dp,
                     leadingFraction = 0.44f,
                     header = { _ ->
@@ -334,7 +337,7 @@ fun JournalView(
                     },
                 )
             } else {
-                TrainingPage(usesColumns = false) { _ ->
+                TrainingPage(usesColumns = false, bottomPadding = StartWorkoutClearance) { _ ->
                     JournalHeaderRow(
                         hasHistory = hasHistory,
                         searching = searching,
@@ -405,6 +408,7 @@ fun JournalView(
     }
 
     val openTarget = if (narrowSheetOpen) selectedEntry else null
+    if (openTarget == null && editorState == null) startButton()
     if (openTarget != null) {
         JournalDetailSheet(
             target = openTarget,

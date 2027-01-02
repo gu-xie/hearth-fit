@@ -352,6 +352,9 @@ data class WorkoutPlan(
     val isReplay: Boolean? = null,
     val isCustom: Boolean? = null
 ) {
+    // Only the first stage of a manually built workout may have no lifts.
+    val isEmptyCustom: Boolean get() = lifts.isEmpty() && isCustom == true && isReplay != true
+
     val totalSets: Int get() = lifts.sumOf { it.sets.size }
 
     val timing: WorkoutTiming get() = WorkoutTiming(lifts = lifts, minutes = minutes)
@@ -546,7 +549,9 @@ data class TrainingSession(
         const val maximumRestDurationSeconds: Long = 15L * 60L
 
         fun create(plan: WorkoutPlan, startedAt: Instant): TrainingSession {
-            if (plan.lifts.isEmpty() || plan.lifts.any { it.sets.isEmpty() } || !plan.hasValidSupersets) {
+            if ((plan.lifts.isEmpty() && !plan.isEmptyCustom) ||
+                plan.lifts.any { it.sets.isEmpty() } || !plan.hasValidSupersets
+            ) {
                 throw TrainingException(TrainingError.emptyPlan)
             }
             return TrainingSession(

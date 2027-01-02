@@ -127,6 +127,20 @@ internal object HealthV5DebugProvider {
         val today = LocalDate.now()
         var uiState = HealthV5DebugFixtures.uiState(scenario = scenario, date = today)
 
+        if (config.scenarioName in setOf("last_night", "missing_night")) {
+            fun day(date: LocalDate): CanonicalSleepDayDetail {
+                val end = date.atTime(7, 10).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                val start = end - 440 * SLEEP_MINUTE
+                return CanonicalSleepDayDetail(date.toString(), CanonicalSleepSessionDetail(
+                    date.toString(), start, end, end - start, sources = listOf("Fitness Band"),
+                    stages = listOf(CanonicalSleepStageSegment(start, end, "core")),
+                ))
+            }
+            val days = listOfNotNull(day(today.minusDays(1)), day(today).takeIf { config.scenarioName == "last_night" })
+            uiState = uiState.copy(dayPhase = DayPhase.Evening, sleepNights = sleepNights(days, today, System.currentTimeMillis(), 480,
+                readiness = mapOf(today to 82)))
+        }
+
         val trendRepository = if (scenario == HealthV5DebugScenario.Empty || scenario == HealthV5DebugScenario.FirstWeekDay1) {
             null
         } else {

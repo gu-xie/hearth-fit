@@ -1,8 +1,10 @@
+import { TODAY_SLEEP_JS } from "./todaySleep";
 import { SLEEP_JS } from "./sleep";
 
 // Part of the same-origin external account script. All vault text goes through
 // textContent. Navigation and selections stay in this document, never the URL.
 export const HEALTH_JS = `
+${TODAY_SLEEP_JS}
 function showHealth(data, view, selectSleep, host = root) {
   const root = host;
   const { days, baselines, sources, selected } = data.report;
@@ -84,15 +86,19 @@ function showHealth(data, view, selectSleep, host = root) {
 
   function overview(content) {
     const grid = box("tiles");
+    const overnight = overnightDay(data.report);
     for (const [key,label] of Object.entries(labels)) {
       const readings = points(key);
-      const current = ["strain","steps"].includes(key) ? readings.at(-1) : latest(readings);
+      const needsNight = key === "readiness" || key === "sleep";
+      const current = needsNight ? overnight && {date:overnight.date,value:overnight[key]}
+        : ["strain","steps"].includes(key) ? readings.at(-1) : latest(readings);
+      const missing = needsNight && !overnight;
       const tile = button("plate tile " + key, "", () => key === "sleep" ? selectSleep("latest") : navigate("Trends", key));
       const head = box("between");
       head.append(text(label,"label"), text("↗","arrow"));
       const value = box("between");
-      value.append(text(format(key,current?.value), "big"));
-      if (key === "readiness" && current) {
+      value.append(text(missing ? "–" : format(key,current?.value), "big"));
+      if (key === "readiness" && Number.isFinite(current?.value)) {
         const ring = svg("svg", {viewBox:"0 0 48 48", width:48, height:48, "aria-hidden":"true"});
         for (const track of [true,false]) ring.append(svg("circle", {cx:24, cy:24, r:20, fill:"none",
           "stroke-width":5, stroke:track ? "var(--raised)" : "currentColor", pathLength:100,
@@ -101,7 +107,7 @@ function showHealth(data, view, selectSleep, host = root) {
       }
       const detail = Number.isFinite(current?.value)
         ? shortDate(current.date) + (key === "hrv" ? " · " + preferred.method.toUpperCase() : key === "strain" ? " · Raw load" : "")
-        : reason[key];
+        : missing ? noLastNight : reason[key];
       tile.append(head, value, text(detail), chart(readings.slice(-7),null,true));
       grid.append(tile);
     }

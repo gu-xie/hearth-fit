@@ -120,6 +120,7 @@ async fn uploads_during_dashboard_refresh_and_phone_unlock() {
     });
     for reader in [
         &state.phone_reports.db,
+        &state.trends_reports.db,
         &state.owner_reports.db,
         &state.dashboard_db,
         &state.auth_db,
@@ -144,7 +145,7 @@ async fn uploads_during_dashboard_refresh_and_phone_unlock() {
     let (release, wait) = std::sync::mpsc::channel();
     let mut started = Some(started);
     state
-        .phone_reports
+        .trends_reports
         .db
         .lock()
         .unwrap()
@@ -170,7 +171,7 @@ async fn uploads_during_dashboard_refresh_and_phone_unlock() {
     timeout(LIMIT, ready).await.unwrap().unwrap();
     timeout(LIMIT, async {
         while !state
-            .phone_reports
+            .trends_reports
             .pending
             .lock()
             .unwrap()
@@ -182,6 +183,15 @@ async fn uploads_during_dashboard_refresh_and_phone_unlock() {
     })
     .await
     .expect("duplicate refreshes did not join one query");
+
+    // While Trends holds its WAL snapshot, the same phone can read Sleep.
+    let sleep = timeout(
+        LIMIT,
+        phone.request("/api/v1/sync/canonical/health/sleep", None),
+    )
+    .await
+    .expect("Sleep queued behind Trends");
+    assert_eq!(sleep["days"].as_array().unwrap().len(), 90);
 
     let owner = build_router(state.clone());
     let cache = Arc::new(std::sync::Mutex::new(

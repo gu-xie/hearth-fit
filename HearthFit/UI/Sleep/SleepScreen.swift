@@ -319,10 +319,11 @@ private struct SleepScreen: View {
             SleepVitalsCard(night: night, cursor: position, showHeart: { sheet = .heart })
             otherSleep(day?.naps ?? [])
             if night.date == history.latest?.date {
+                let today = health.todayHealth(at: health.currentDate)
                 SleepCard {
                     Text("Tonight").font(.headline)
-                    Text(SleepText.clock(night.endMinute - goal.minutes)).font(.title2.bold()).foregroundStyle(SleepColor.bedtimeTokenFg)
-                    Text("Based on \(SleepText.clock(night.endMinute)) wake and \(goal.formattedHours) sleep goal").font(.caption)
+                    Text(today.snapshot.bedtime.targetTimeText ?? "–").font(.title2.bold()).foregroundStyle(SleepColor.bedtimeTokenFg)
+                    Text(today.snapshot.wakeTimeText.map { "Based on \($0) wake and \(goal.formattedHours) sleep goal" } ?? TodaySleep.missing).font(.caption)
                     Button("Edit sleep goal") { sheet = .goal }.buttonStyle(.bordered)
                 }
             }

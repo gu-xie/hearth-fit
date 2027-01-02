@@ -2,19 +2,25 @@ package app.hearthfit.android
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Insets
 import android.text.format.DateFormat
+import android.view.WindowInsets
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasParent
 import androidx.compose.ui.test.hasTestTag
@@ -29,25 +35,24 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import app.hearthfit.android.live.LiveAccess
 import app.hearthfit.android.platform.DisabledRestActivityClient
 import app.hearthfit.android.ui.AppTab
 import app.hearthfit.android.ui.RootView
 import app.hearthfit.android.ui.theme.HearthFitTheme
+import app.hearthfit.core.Exercise
 import app.hearthfit.core.Gym
 import app.hearthfit.core.LocalLog
+import app.hearthfit.core.Split
 import app.hearthfit.core.TrainingGoal
 import app.hearthfit.core.TrainingSetup
 import app.hearthfit.core.WorkoutStore
-import org.junit.After
-import org.junit.Assert.assertTrue
-import org.junit.Rule
-import org.junit.Test
-import org.junit.runner.RunWith
 import java.io.File
 import java.time.Clock
 import java.time.Instant
@@ -57,6 +62,11 @@ import java.time.ZoneId
 import java.util.Date
 import java.util.TimeZone
 import java.util.UUID
+import org.junit.After
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
 
 /**
  * Isolated end-to-end Compose UI tests for Hearth Fit Android.
@@ -74,6 +84,149 @@ class HearthFitInstrumentedTests {
     @After
     fun restoreClockAutoAdvance() {
         composeRule.mainClock.autoAdvance = true
+    }
+
+    @Test
+    fun floatingStartConfirmsPlanAndNeverOffersASecondSession() {
+        launchApp(seedGym = true, healthScenario = "normal", fontScale = 2f).use {
+            val store = ApplicationProvider.getApplicationContext<HearthFitApplication>().store
+            val planned = store.exercises
+            val tabs = listOf("today", "week", "muscles", "journal", "health")
+            for (tab in tabs) {
+                tapTag("tab.$tab")
+                waitForTag("startWorkout.fab").assertIsDisplayed()
+                    .assertWidthIsEqualTo(56.dp).assertHeightIsEqualTo(56.dp)
+                    .assertContentDescriptionEquals("Start workout")
+                    .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            }
+            tapTag("startWorkout.fab")
+            waitUntilTagGone("startWorkout.fab")
+            waitForTag("startWorkout.confirm").assertIsDisplayed()
+            assertTrue(store.log.active == null)
+            composeRule.mainClock.autoAdvance = false
+            tapTag("startWorkout.confirm")
+            waitForTag("active.logSet")
+            val active = requireNotNull(store.log.active)
+            assertTrue(active.plan.lifts.map { it.exercise } == planned)
+            for (tab in tabs) {
+                tapTag("tab.$tab")
+                composeRule.onAllNodesWithTag("startWorkout.fab").assertCountEquals(0)
+                assertTrue(store.log.active?.id == active.id)
+            }
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 30)
+    fun floatingStartHidesForKeyboardAndSettings() {
+        launchApp(seedGym = true, tab = "today", healthScenario = "normal").use { scenario ->
+            waitForTag("startWorkout.fab")
+            // The emulator may have a hardware keyboard. Drive the platform inset signal directly.
+            scenario.onActivity { activity ->
+                val decor = activity.window.decorView
+                decor.dispatchApplyWindowInsets(
+                    WindowInsets.Builder(decor.rootWindowInsets)
+                        .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, 600))
+                        .setVisible(WindowInsets.Type.ime(), true)
+                        .build(),
+                )
+            }
+            waitUntilTagGone("startWorkout.fab")
+            scenario.onActivity { it.window.decorView.requestApplyInsets() }
+            waitForTag("startWorkout.fab")
+            tapTag("today.settings")
+            waitForTag("settings.done")
+            waitUntilTagGone("startWorkout.fab")
+        }
+    }
+
+    @Test
+    fun floatingStartHidesForModalAndBuildsEmptyWorkoutOnRestDay() {
+        launchApp(seedGym = true, tab = "week", healthScenario = "rest").use {
+            val store = ApplicationProvider.getApplicationContext<HearthFitApplication>().store
+            waitForTag("startWorkout.fab")
+            tapTag("week.editGoals")
+            waitForTag("week.goalsCancel")
+            waitUntilTagGone("startWorkout.fab")
+            tapTag("week.goalsCancel")
+            tapTag("startWorkout.fab")
+            waitForText("Recommended").assertIsDisplayed()
+            assertTrue(store.log.active == null)
+            waitForText("Empty workout").performClick()
+            waitForTag("active.elapsed")
+            val empty = requireNotNull(store.log.active)
+            assertTrue(empty.plan.lifts.isEmpty())
+            tapTag("active.addFirst")
+            tapTag("pickActiveLift.benchPress")
+            composeRule.mainClock.autoAdvance = false
+            tapTag("confirmAddActiveLift")
+            waitForTag("active.logSet")
+            assertTrue(store.log.active?.id == empty.id)
+            assertTrue(store.log.active?.plan?.lifts?.single()?.exercise == Exercise.benchPress)
+        }
+    }
+
+    @Test
+    fun floatingStartCanChooseRecommendationFromThePlan() {
+        launchApp(seedGym = true, healthScenario = "normal").use {
+            val store = ApplicationProvider.getApplicationContext<HearthFitApplication>().store
+            val next = store.nextDay
+            tapTag("startWorkout.fab")
+            waitForText("Choose something else").performClick()
+            waitForText("Recommended")
+            assertTrue(store.log.active == null)
+            composeRule.mainClock.autoAdvance = false
+            waitForText("Recommended").performClick()
+            waitForTag("active.logSet")
+            assertTrue(store.log.active?.plan?.split == next)
+        }
+    }
+
+    @Test
+    fun floatingStartListsOnlyLastThreeWorkoutsAndReplaysTheTappedRow() {
+        val app = ApplicationProvider.getApplicationContext<HearthFitApplication>()
+        val key = UUID.randomUUID().toString()
+        val today = LocalDate.now()
+        var now = Instant.now()
+        val seed = WorkoutStore(LocalLog(File(app.filesDir, "UITests/$key.json")), now = { now })
+        check(seed.finishSetup(TrainingSetup(TrainingGoal.balanced, 3, 45, Gym.starters.first())))
+        listOf(Split.full, Split.push, Split.legs, Split.pull).forEachIndexed { index, split ->
+            now = today.minusDays(9L - index * 2).atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant()
+            seed.switchTo(split)
+            seed.start()
+            do {
+                now = now.plusSeconds(60)
+                check(seed.quickLogSet())
+            } while (requireNotNull(seed.log.active).workingSets.isEmpty())
+            seed.end()
+        }
+        launchApp(storeKey = key, seedGym = true, healthScenario = "rest").use {
+            tapTag("startWorkout.fab")
+            waitForText("Repeat")
+            assertNoText("9 days ago")
+            waitForText("7 days ago", substring = true).assertIsDisplayed()
+            waitForText("5 days ago", substring = true).assertIsDisplayed()
+            assertTrue(app.store.log.active == null)
+            composeRule.mainClock.autoAdvance = false
+            waitForText("↙ Pull · 3 days ago").performClick()
+            waitForTag("active.logSet")
+            val replay = requireNotNull(app.store.log.active)
+            assertTrue(replay.plan.isReplay == true && replay.plan.split == Split.pull)
+            composeRule.runOnUiThread { app.store.end() }
+        }
+    }
+
+    @Test
+    fun floatingStartRequiresWeightsBeforeLogging() {
+        launchApp(seedGym = true, healthScenario = "normal").use { scenario ->
+            val store = ApplicationProvider.getApplicationContext<HearthFitApplication>().store
+            scenario.onActivity { check(store.save { it.copy(startWithSuggestions = false) }) }
+            tapTag("startWorkout.fab")
+            waitForTagWithText("startWorkout.confirm", "Review weights")
+            tapTag("startWorkout.confirm")
+            waitForTag("weights.apply")
+            assertTrue(store.log.active == null)
+        }
     }
 
     @Test

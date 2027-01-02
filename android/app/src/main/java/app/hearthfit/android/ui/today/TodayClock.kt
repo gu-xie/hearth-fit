@@ -8,7 +8,7 @@ import android.text.format.DateFormat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalConfiguration
@@ -62,11 +62,12 @@ internal fun rememberTodayTime(clock: Clock): TodayTime {
     val configuration = LocalConfiguration.current
     fun readTime() = TodayTime(clock, context)
 
-    val time by produceState(remember(clock) { readTime() }, clock, lifecycle, configuration) {
+    var time by remember(clock) { mutableStateOf(readTime()) }
+    LaunchedEffect(clock, lifecycle, configuration) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
-                value = readTime()
-                delay(60_000L - Math.floorMod(value.instant.toEpochMilli(), 60_000L))
+                time = readTime()
+                delay(60_000L - Math.floorMod(time.instant.toEpochMilli(), 60_000L))
             }
         }
     }

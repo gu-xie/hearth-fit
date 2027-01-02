@@ -1,6 +1,5 @@
 package app.hearthfit.android.platform
 
-import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,7 +8,6 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
@@ -35,7 +33,6 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.time.Duration
 import java.time.Instant
-import java.util.UUID
 
 /**
  * Connects Lock Screen / status bar notification action buttons to the live
@@ -116,7 +113,7 @@ class RestTimerService : Service() {
                         startForeground(NOTIFICATION_ID_LIVE, notification)
                     }
                 } catch (_: Throwable) {
-                    postDirectNotificationIfPermitted(this, notification)
+                    postNotificationIfPermitted(this, NOTIFICATION_ID_LIVE) { notification }
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -365,25 +362,6 @@ class RestTimerService : Service() {
             )
         }
 
-        internal fun hasNotificationPermission(context: Context): Boolean {
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-                    != PackageManager.PERMISSION_GRANTED
-                ) {
-                    return false
-                }
-            }
-            return true
-        }
-
-        internal fun postDirectNotificationIfPermitted(context: Context, notification: Notification) {
-            if (!hasNotificationPermission(context)) return
-            runCatching {
-                NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_LIVE, notification)
-            }
-        }
-
         internal fun startOrUpdate(context: Context, recordId: String, snapshot: RestActivitySnapshot) {
             val appContext = context.applicationContext
             ensureLiveChannel(appContext)
@@ -392,8 +370,6 @@ class RestTimerService : Service() {
                 sessionID = snapshot.sessionID,
                 snapshot = snapshot,
             )
-            val isStale = !snapshot.restEndsAt.isAfter(Instant.now())
-            val notification = buildLiveNotification(appContext, snapshot, isStale = isStale)
             val intent = Intent(appContext, RestTimerService::class.java).apply {
                 action = ACTION_START_OR_UPDATE
             }
@@ -405,7 +381,9 @@ class RestTimerService : Service() {
                 }
             } catch (_: Throwable) {
                 // Background FGS start restriction on Android 12+: update via NotificationManager if permitted.
-                postDirectNotificationIfPermitted(appContext, notification)
+                postNotificationIfPermitted(appContext, NOTIFICATION_ID_LIVE) {
+                    buildLiveNotification(appContext, snapshot, isStale = !snapshot.restEndsAt.isAfter(Instant.now()))
+                }
             }
         }
 
@@ -551,7 +529,7 @@ class RestTimerActionReceiver : BroadcastReceiver() {
             RestAlertAndroidClient.consumeScheduledAlarmIfMatches(context, sessionID, fireAtMillis)
             return
         }
-        if (!RestTimerService.hasNotificationPermission(context)) return
+        if (!canPostNotifications(context)) return
 
         // 2) Verify against live WorkoutStore or persisted LocalLog that the session still
         //    has an active rest matching this exact alarm's deadline (within 5 seconds).
@@ -618,17 +596,20 @@ class RestTimerActionReceiver : BroadcastReceiver() {
         sessionID: String,
         fireAtMillis: Long,
     ) {
-        // 3) Atomically clear the persisted alarm record once posted (idempotent delivery).
-        if (!RestAlertAndroidClient.consumeScheduledAlarmIfMatches(context, sessionID, fireAtMillis)) {
-            return
+        postNotificationIfPermitted(context, RestTimerService.NOTIFICATION_ID_ALERT) {
+            // Claim the alarm exactly once, after rechecking permission.
+            if (!RestAlertAndroidClient.consumeScheduledAlarmIfMatches(context, sessionID, fireAtMillis)) return
+            buildRestCompleteNotification(context, intent)
         }
+    }
 
+    private fun buildRestCompleteNotification(context: Context, intent: Intent): Notification {
         val title = intent.getStringExtra(RestTimerService.EXTRA_ALERT_TITLE)?.takeIf { it.isNotBlank() }
             ?: "Rest complete"
         val body = intent.getStringExtra(RestTimerService.EXTRA_ALERT_BODY).orEmpty()
 
         RestTimerService.ensureAlertChannel(context)
-        val notification = NotificationCompat.Builder(context, RestTimerService.CHANNEL_ID_ALERT)
+        return NotificationCompat.Builder(context, RestTimerService.CHANNEL_ID_ALERT)
             .setSmallIcon(R.drawable.ic_hearth_mark)
             .setColor(0xFF0A7156.toInt())
             .setContentTitle(title)
@@ -640,10 +621,6 @@ class RestTimerActionReceiver : BroadcastReceiver() {
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setContentIntent(RestTimerService.activeWorkoutPendingIntent(context, requestCode = REQ_ALERT_OPEN))
             .build()
-
-        runCatching {
-            NotificationManagerCompat.from(context).notify(RestTimerService.NOTIFICATION_ID_ALERT, notification)
-        }
     }
 
     companion object {

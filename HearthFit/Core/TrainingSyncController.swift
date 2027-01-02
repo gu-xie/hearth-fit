@@ -397,6 +397,14 @@ final class TrainingSyncController {
     private(set) var outage: SyncOutage?
     private(set) var syncStarted: Date?
     private(set) var keptLatestEdit = false
+    var pendingSessionIDs: Set<UUID> {
+        guard let coordinator else { return [] }
+        let mutations = coordinator.pendingMutations + (coordinator.inFlightBatch?.mutations ?? [])
+        return Set(mutations.compactMap {
+            if case .upsertWorkout(let payload) = $0.op { return UUID(uuidString: payload.id) }
+            return nil
+        })
+    }
     var queuedReview: Bool {
         guard outage != nil, let coordinator else { return false }
         let edits = coordinator.pendingMutations + (coordinator.inFlightBatch?.mutations ?? [])
@@ -891,7 +899,10 @@ final class TrainingSyncController {
         await reports.wait(for: .trends)
     }
 
+    var canonicalRefresh: (() -> Task<Bool, Never>?)?
+
     private func trendsRefresh() -> Task<Bool, Never>? {
+        if let canonicalRefresh { return isConfigured ? canonicalRefresh() : nil }
         guard isConfigured, let client = activeTrendsClient, let healthV5, healthV5.shouldUseVaultTrends else {
             return nil
         }
@@ -922,7 +933,6 @@ final class TrainingSyncController {
                     throw CancellationError()
                 }
                 if Self.transient(error) {
-                    // Report reads back off in VaultReportRefresh, independently of upload retries.
                     self.noteFailure(error)
                     if healthV5.trendsLoadState == .loading { healthV5.trendsLoadState = .idle }
                 } else {

@@ -19,6 +19,10 @@ final class TodayDayRailUITests: XCTestCase {
         app.launchArguments += ["-healthv5-skip-setup", "-healthv5-tab", "today"]
         if let state {
             app.launchArguments += ["-healthv5-state", state]
+            if !["empty", "permission", "day1"].contains(state) {
+                app.launchArguments += ["-sleep-fixture", "normal"]
+                if clock == nil { app.launchArguments += ["-healthv5-clock", "2026-12-30T16:00"] }
+            }
         }
         if let route {
             app.launchArguments += ["-healthv5-route", route]
@@ -242,7 +246,7 @@ final class TodayDayRailUITests: XCTestCase {
         XCTAssertTrue(whyDay1.exists)
         XCTAssertTrue(whyDay1.label.contains("Why no score yet?"))
         XCTAssertFalse(whyDay1.label.contains("Why —?"))
-        XCTAssertTrue(day1.staticTexts["today.wake.reason"].label.contains("Baseline in 7 nights"))
+        XCTAssertTrue(day1.staticTexts["today.wake.reason"].label.contains("No sleep recorded last night"))
         XCTAssertTrue(day1.buttons["today.workout.start"].exists)
         day1.terminate()
 
@@ -250,7 +254,7 @@ final class TodayDayRailUITests: XCTestCase {
         let day4 = launchV5(state: "day4")
         XCTAssertTrue(day4.staticTexts["today.wake.reason"].waitForExistence(timeout: 8))
         XCTAssertTrue(day4.staticTexts["today.wake.reason"].label.contains("Baseline in 4 nights"))
-        XCTAssertTrue(day4.staticTexts["today.wake.reason"].label.contains("7h 35m"))
+        XCTAssertTrue(day4.staticTexts["today.wake.reason"].label.contains("7h 20m"))
         day4.terminate()
 
         // The timeline has no simulation control. Use the same store before and after night seven.
@@ -342,12 +346,12 @@ final class TodayDayRailUITests: XCTestCase {
         XCTAssertTrue(tomorrowCard.exists)
         XCTAssertLessThan(tomorrowCard.frame.maxY, app.workoutTabFrame.minY)
 
-        // Tap bedtime token -> adjust goal +30 min -> bedtime updates live from 11:02 pm to 10:32 pm.
+        // Tap bedtime token -> adjust goal +30 min -> bedtime updates live from 11:10 pm to 10:40 pm.
         bedtimeToken.tap()
-        XCTAssertEqual(app.staticTexts["today.bedtimeSheet.time"].label, "11:02 pm")
+        XCTAssertEqual(app.staticTexts["today.bedtimeSheet.time"].label, "11:10 pm")
         app.buttons["today.bedtimeSheet.plus30"].tap()
         XCTAssertEqual(app.staticTexts["today.bedtimeSheet.goalValue"].label, "8.5h")
-        XCTAssertEqual(app.staticTexts["today.bedtimeSheet.time"].label, "10:32 pm")
+        XCTAssertEqual(app.staticTexts["today.bedtimeSheet.time"].label, "10:40 pm")
         app.buttons["today.bedtimeSheet.done"].tap()
         XCTAssertTrue(app.staticTexts["today.bedtime.goal"].label.contains("8.5h"))
     }
@@ -576,7 +580,7 @@ final class TodayDayRailUITests: XCTestCase {
         buildingApp.buttons["today.controls.split.Rest"].tap()
         XCTAssertEqual(buildingApp.staticTexts["today.wake.headline"].label, "Time to recover")
         XCTAssertEqual(buildingApp.buttons["today.wake.why"].label, "Why no score yet?")
-        XCTAssertTrue(buildingApp.buttons["today.ring.recovery"].label.contains("Recovery ring: unavailable"))
+        XCTAssertTrue(buildingApp.buttons["today.ring.recovery"].label.contains("No sleep recorded last night"))
     }
 
     func testCardioHidesLighterPlanOfferAndBlocksLogWorkoutAndFullViewStart() {

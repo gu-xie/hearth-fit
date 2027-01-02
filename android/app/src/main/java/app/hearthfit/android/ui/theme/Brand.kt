@@ -908,6 +908,7 @@ fun TrainingPage(
     modifier: Modifier = Modifier,
     spacing: Dp = 14.dp,
     usesColumns: Boolean = true,
+    bottomPadding: Dp = 14.dp,
     content: @Composable ColumnScope.(isWide: Boolean) -> Unit,
 ) {
     val fontScale = LocalDensity.current.fontScale
@@ -929,7 +930,7 @@ fun TrainingPage(
                     .widthIn(max = if (wide) 1180.dp else 640.dp)
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp)
-                    .padding(top = 4.dp, bottom = 14.dp),
+                    .padding(top = 4.dp, bottom = bottomPadding),
                 verticalArrangement = Arrangement.spacedBy(spacing),
             ) {
                 content(wide)
@@ -995,6 +996,7 @@ fun DuoSplitPane(
     modifier: Modifier = Modifier,
     spacing: Dp = 14.dp,
     leadingFraction: Float = 0.45f,
+    bottomPadding: Dp = 14.dp,
     header: @Composable (isWide: Boolean) -> Unit,
     leading: @Composable (isWide: Boolean) -> Unit,
     trailing: @Composable (isWide: Boolean) -> Unit,
@@ -1038,7 +1040,7 @@ fun DuoSplitPane(
                             .weight(clampedFraction)
                             .fillMaxHeight()
                             .verticalScroll(leadingScroll)
-                            .padding(bottom = 18.dp),
+                            .padding(bottom = maxOf(18.dp, bottomPadding)),
                         contentAlignment = Alignment.TopStart,
                     ) {
                         leading(true)
@@ -1055,7 +1057,7 @@ fun DuoSplitPane(
                             .weight(1f - clampedFraction)
                             .fillMaxHeight()
                             .verticalScroll(trailingScroll)
-                            .padding(bottom = 18.dp),
+                            .padding(bottom = maxOf(18.dp, bottomPadding)),
                         contentAlignment = Alignment.TopStart,
                     ) {
                         trailing(true)
@@ -1075,7 +1077,7 @@ fun DuoSplitPane(
                         .widthIn(max = 640.dp)
                         .fillMaxWidth()
                         .padding(horizontal = 18.dp)
-                        .padding(top = 4.dp, bottom = 14.dp),
+                        .padding(top = 4.dp, bottom = bottomPadding),
                     verticalArrangement = Arrangement.spacedBy(spacing),
                 ) {
                     header(false)

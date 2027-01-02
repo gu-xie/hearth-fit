@@ -1,14 +1,19 @@
 package app.hearthfit.android.ui.health
 
 import app.hearthfit.android.HearthFitApplication
+import app.hearthfit.android.platform.HealthConnectIncrementalSyncResult
 import app.hearthfit.android.platform.HealthConnectReadSet
 import app.hearthfit.android.platform.HealthHistorySync
 import app.hearthfit.android.platform.HistoryProgress
+import app.hearthfit.android.platform.IngestCounts
 import app.hearthfit.android.platform.historyTypes
+import app.hearthfit.android.platform.verifiedFor
+import app.hearthfit.core.HealthConnectTypeStatus
 import java.io.File
 import java.io.IOException
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -32,6 +37,12 @@ internal data class HistoryState(
     val result: RefreshResult? = null,
     val background: Boolean = false,
     val queuedTypes: Set<String> = emptySet(),
+    val failedTypes: Set<String> = emptySet(),
+    val readErrors: Set<String> = emptySet(),
+    val localInvalid: Int = 0,
+    val pendingInvalid: Int = 0,
+    val outsideGrant: Int = 0,
+    val receipts: Map<String, IngestCounts> = emptyMap(),
     val syncedAtMs: Long? = null,
     val successAtMs: Long? = null,
     val days: List<MergedDay> = emptyList(),
@@ -49,6 +60,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
     private var generation = 0L
     private var retry: Job? = null
     private var attempts = 0
+    private val refreshChanges = AtomicBoolean()
     private val foreground = MutableStateFlow(true)
 
     @Synchronized
@@ -63,18 +75,31 @@ internal class HistoryController(private val app: HearthFitApplication) {
     }
 
     @Synchronized
-    fun pending(key: String, types: Set<String>, error: Throwable? = null) {
+    fun importFailed() {
+        mutableState.value = state.value.copy(readErrors = setOf("health_connect"))
+    }
+
+    @Synchronized
+    fun recordImport(result: HealthConnectIncrementalSyncResult) {
+        mutableState.value = state.value.copy(
+            readErrors = result.summaries.filter { it.status == HealthConnectTypeStatus.ReadError }
+                .map { it.typeKey }.toSet(),
+            localInvalid = result.invalid.values.sum(),
+        )
+    }
+
+    @Synchronized
+    fun pending(
+        key: String, types: Set<String>, error: Throwable? = null, outsideGrant: Int = 0, invalid: Int = 0,
+    ) {
         if (current?.vaultPublicKeyHex != key || error is CancellationException) return
         val previous = state.value
-        // A foreground import can fail independently of the history pass. Record the
-        // outage alongside the pending types so it never flashes a waiting chip.
-        val transient = error?.takeIf { it.isTransientSyncFailure() }
         mutableState.value = previous.copy(
-            queuedTypes = types,
-            failure = if (transient == null) previous.failure
-                else previous.failure.failed(transient, System.currentTimeMillis()),
+            queuedTypes = if (error == null) types else previous.queuedTypes + types,
+            pendingInvalid = invalid,
+            outsideGrant = outsideGrant,
+            paused = error != null || previous.failedTypes.isNotEmpty(),
         )
-        if (transient != null && job?.isActive != true) scheduleRetry(generation)
     }
 
     private fun scheduleRetry(ticket: Long) {
@@ -110,7 +135,11 @@ internal class HistoryController(private val app: HearthFitApplication) {
     @Synchronized
     fun refresh(force: Boolean = false, manual: Boolean = false) {
         val credentials = current ?: return
-        if (!force && job?.isActive == true) return
+        if (!force && job?.isActive == true) {
+            refreshChanges.set(true)
+            return
+        }
+        refreshChanges.set(false)
         retry?.cancel()
         job?.cancel()
         val ticket = ++generation
@@ -131,10 +160,10 @@ internal class HistoryController(private val app: HearthFitApplication) {
                 }
                 active(ticket) {
                     attempts = 0
-                    if (state.value.queuedTypes.isNotEmpty()) scheduleRetry(ticket)
+                    check(state.value.queuedTypes.isEmpty())
                     val now = System.currentTimeMillis()
                     mutableState.value = state.value.copy(
-                        run = null, failure = null, paused = false, successAtMs = now,
+                        run = null, failure = null, failedTypes = emptySet(), paused = false, successAtMs = now,
                         result = if (requested) RefreshResult(now, run.records) else state.value.result,
                     )
                 }
@@ -147,11 +176,11 @@ internal class HistoryController(private val app: HearthFitApplication) {
                     val now = System.currentTimeMillis()
                     val failure = state.value.failure.failed(error, now)
                     mutableState.value = state.value.copy(
-                        failure = failure, paused = failure.visible(now),
+                        failure = failure, paused = state.value.paused || failure.visible(now),
                         result = if (requested) RefreshResult(now, null) else state.value.result,
-                        run = state.value.run?.copy(indexingSince = null),
+                        run = if (requested) null else state.value.run?.copy(indexingSince = null),
                     )
-                    scheduleRetry(ticket)
+                    if (error.isTransientSyncFailure()) scheduleRetry(ticket)
                 }
             }
         }
@@ -173,12 +202,13 @@ internal class HistoryController(private val app: HearthFitApplication) {
         val key = credentials.vaultPublicKeyHex
         val local = app.localHealthStore
         val consented = local.resolvePendingConsentForPairing(key)
-        val cached = cache.timeline(identity)
+        var cached = cache.timeline(identity)
         active(ticket) {
             mutableState.value = state.value.copy(
                 paired = true, consented = consented, days = cached.days,
                 syncedAtMs = state.value.syncedAtMs ?: cached.syncedAtMs, background = !foreground.value,
                 queuedTypes = if (consented) state.value.queuedTypes else emptySet(),
+                receipts = if (consented) state.value.receipts else emptyMap(),
             )
         }
         val http = transport.newBuilder().addInterceptor { chain ->
@@ -198,76 +228,98 @@ internal class HistoryController(private val app: HearthFitApplication) {
         val zone = ZoneId.systemDefault()
         val now = Instant.now()
         val adapter = app.healthConnectAdapter
-        var readError: Exception? = null
-        if (consented && adapter.available) {
-            try {
-                val granted = adapter.getGrantedPermissions()
-                val limited = HealthConnectReadSet.READ_HEALTH_DATA_HISTORY !in granted
-                val types = historyTypes(granted, adapter.detectFeatureSupport())
+        suspend fun download(recentOnly: Boolean) {
+            currentCoroutineContext().ensureActive()
+            awaitForeground()
+            active(ticket) { check(state.value.queuedTypes.isEmpty()) }
+            client.readMergedHistory(
+                cached, now.atZone(zone).toLocalDate(), app.healthSession.currentGoalMinutes, zone,
+                recentOnly = recentOnly,
+                awaitScreen = {
+                    awaitForeground()
+                    active(ticket) { check(state.value.queuedTypes.isEmpty()) }
+                    if (state.value.run?.indexingSince != null) updateRun { it.copy(indexingSince = null) }
+                },
+            ) {
                 active(ticket) {
-                    mutableState.value = state.value.copy(limited = limited, needsReadAccess = types.isEmpty())
+                    cache.save(identity, it)
+                    cached = it
+                    mutableState.value = state.value.copy(days = it.days, syncedAtMs = it.syncedAtMs)
                 }
-                if (types.isNotEmpty()) updateRun { it.copy(indexingSince = null) }
-                else if (state.value.run?.manual == true) throw SecurityException()
-                if (state.value.queuedTypes.isNotEmpty()) app.syncPendingLocalHealthToVault()?.getOrThrow()
-                var lastSent = -1
-                HealthHistorySync(
-                    source = adapter.historySource(),
-                    awaitScreen = ::awaitForeground,
-                    allowed = { local.allowsUpload(key) },
-                    persist = { checkpoint -> active(ticket) { cache.save(identity, checkpoint) } },
-                    upload = { batch ->
-                        val ack = client.uploadHealthBatch(batch).getOrThrow()
-                        val count = batch.rawWorkouts.size + ack.acceptedSleep + ack.acceptedHrv +
-                            ack.acceptedRhr + ack.acceptedHeartRate + ack.acceptedVitals +
-                            ack.acceptedBody + ack.acceptedActivity
-                        active(ticket) {
-                            attempts = 0
-                            mutableState.value = state.value.copy(failure = null, paused = false)
-                        }
-                        updateRun { it.acknowledged(count, System.currentTimeMillis()) }
-                    },
-                    onWindow = { done, total, type ->
-                        updateRun {
-                            it.copy(completed = done, total = total, activeType = type,
-                                indexingSince = if (type == null) System.currentTimeMillis() else null)
-                        }
-                    },
-                    progress = { progress ->
-                        active(ticket) { mutableState.value = state.value.copy(progress = progress) }
-                        val percent = progress.completed * 100 / progress.total
-                        if (percent > lastSent || progress.finished) {
-                            try {
-                                client.reportHistory(progress)
-                                lastSent = percent
-                            } catch (_: IOException) {
-                                // A hub outage must not roll back a Vault acknowledgement.
-                            }
-                        }
-                    },
-                    zone = zone,
-                ).run(cache.checkpoint(identity), types, limited, now)
-            } catch (error: Exception) {
-                if (error is CancellationException || error is VaultSyncRevokedException) throw error
-                readError = error
             }
         }
-        currentCoroutineContext().ensureActive()
-        awaitForeground()
-        client.readMergedHistory(
-            cached, now.atZone(zone).toLocalDate(), app.healthSession.currentGoalMinutes, zone,
-            awaitScreen = {
-                awaitForeground()
-                // Once the feed answers, the following downloads aren't final indexing.
-                if (state.value.run?.indexingSince != null) updateRun { it.copy(indexingSince = null) }
-            },
-        ) {
+
+        if (consented && adapter.available) {
+            val granted = adapter.getGrantedPermissions()
+            val limited = HealthConnectReadSet.READ_HEALTH_DATA_HISTORY !in granted
+            val types = historyTypes(granted, adapter.detectFeatureSupport())
             active(ticket) {
-                cache.save(identity, it)
-                mutableState.value = state.value.copy(days = it.days, syncedAtMs = it.syncedAtMs)
+                mutableState.value = state.value.copy(limited = limited, needsReadAccess = types.isEmpty())
             }
+            if (types.isNotEmpty()) updateRun { it.copy(indexingSince = null) }
+            else if (state.value.run?.manual == true) throw SecurityException()
+            var uploaded = false
+            var needsFlush = state.value.queuedTypes.isNotEmpty()
+            val saved = cache.checkpoint(identity)
+            // A process may have stopped after the final recent receipt but
+            // before the merged page was saved.
+            var interrupted = saved.cursors.values.any { !it.scanned }
+            active(ticket) { mutableState.value = state.value.copy(receipts = saved.cursors.mapValues { it.value.counts }) }
+            var lastSent = -1
+            HealthHistorySync(
+                source = adapter.historySource(),
+                awaitScreen = ::awaitForeground,
+                allowed = { local.allowsUpload(key) },
+                persist = { checkpoint ->
+                    active(ticket) {
+                        cache.save(identity, checkpoint)
+                        mutableState.value = state.value.copy(receipts = checkpoint.cursors.mapValues { it.value.counts })
+                    }
+                },
+                upload = { batch ->
+                    val ack = client.uploadHealthBatch(batch).getOrThrow()
+                    val count = ack.verifiedFor(batch).accepted.toInt()
+                    uploaded = true
+                    updateRun { it.acknowledged(count, System.currentTimeMillis()) }
+                    ack
+                },
+                onFailure = { type, _ ->
+                    active(ticket) {
+                        mutableState.value = state.value.copy(failedTypes = state.value.failedTypes + type, paused = true)
+                    }
+                },
+                refreshRequested = { refreshChanges.getAndSet(false) },
+                recentReady = {
+                    if (needsFlush) {
+                        needsFlush = false
+                        app.syncPendingLocalHealthToVault()?.getOrThrow()
+                    }
+                    if ((uploaded || interrupted) && state.value.queuedTypes.isEmpty()) download(recentOnly = true)
+                    interrupted = false
+                    uploaded = false
+                },
+                onWindow = { done, total, type ->
+                    updateRun {
+                        it.copy(completed = done, total = total, activeType = type,
+                            indexingSince = if (type == null) System.currentTimeMillis() else null)
+                    }
+                },
+                progress = { progress ->
+                    active(ticket) { mutableState.value = state.value.copy(progress = progress) }
+                    val percent = progress.completed * 100 / progress.total
+                    if (percent > lastSent || progress.finished) {
+                        try {
+                            client.reportHistory(progress)
+                            lastSent = percent
+                        } catch (_: IOException) {
+                            // A hub outage must not roll back a Vault acknowledgement.
+                        }
+                    }
+                },
+                zone = zone,
+            ).run(saved, types, limited, now)
         }
-        readError?.let { throw it }
+        download(recentOnly = false)
     }
 
     private val VaultSyncCredentials.identity: String get() = "$deviceId/$vaultPublicKeyHex"

@@ -70,8 +70,7 @@ import app.hearthfit.android.ui.theme.tint
 import app.hearthfit.core.DistanceUnit
 import app.hearthfit.core.TodayHeaderCollapseState
 import app.hearthfit.core.TodayHeroLayoutMode
-import app.hearthfit.core.TodayHistoricalRecovery
-import app.hearthfit.core.TodayHistoricalSleep
+import app.hearthfit.android.ui.health.forToday
 import app.hearthfit.core.TodayLatestReadingDetail
 import app.hearthfit.core.TodayMergeStatus
 import app.hearthfit.core.TodayPastFeedCardModel
@@ -134,6 +133,7 @@ internal object AndroidTodayTimelineAdapter {
         healthUi: HealthV5UiState,
         store: WorkoutStore,
         time: TodayTime,
+        todayUi: HealthV5UiState = healthUi.forToday(time.instant, time.zone),
     ): TodayTimelinePresentation {
         val now = time.instant
         val zone = time.zone
@@ -143,26 +143,23 @@ internal object AndroidTodayTimelineAdapter {
         val cards = mutableListOf<TodayPastFeedCardModel>()
 
         // 1. Last night's primary sleep (always item #1 when available).
-        val night = healthUi.sleepNights?.latest
-        val sleepStages = buildSleepSegments(healthUi, night?.date ?: healthUi.scoreDate)
-        val mainSleep = if (healthUi.scoreDate != now.atZone(zone).toLocalDate()) null
-            else if (healthUi.sleepNights != null) night?.takeIf { it.date == healthUi.scoreDate }?.minutes
-            else if (!needsPerm) healthUi.core.day?.mainSleep?.asleepMinutes else null
-        val cardMinutes = night?.minutes ?: mainSleep
-        if (cardMinutes != null && cardMinutes > 0) {
-            val pct = (cardMinutes * 100.0 / goalMinutes.coerceAtLeast(1)).roundToInt().coerceAtMost(100)
+        val night = todayUi.overnight?.night
+        val sleepStages = if (night != null) buildSleepSegments(healthUi, night.date) else emptyList()
+        val mainSleep = night?.minutes
+        if (mainSleep != null && mainSleep > 0) {
+            val pct = (mainSleep * 100.0 / goalMinutes.coerceAtLeast(1)).roundToInt().coerceAtMost(100)
             val goalShort = TodayTimelinePresentationBuilder.formatGoalShort(goalMinutes)
-            val sleepDur = TodayTimelinePresentationBuilder.formatSleepSpaced(cardMinutes)
+            val sleepDur = TodayTimelinePresentationBuilder.formatSleepSpaced(mainSleep)
             cards.add(
                 TodayPastFeedCardModel(
                     id = "sleep:main",
                     kind = TodayPastFeedCardModel.Kind.Sleep,
-                    timestampLabel = night?.let { HealthV5Copy.readingDateLabel(it.date, healthUi.scoreDate) } ?: if (isOffline) "Yesterday · Cached" else (healthUi.wakeTimeLabel ?: "Last night"),
-                    sourceLabel = night?.source ?: if (isOffline) "Cached" else "Last night",
+                    timestampLabel = "Last night",
+                    sourceLabel = night.source,
                     title = "Sleep · $sleepDur",
                     metricSummary = "$pct% of $goalShort",
                     strainPoints = 0.0,
-                    takeaway = night?.report?.headline ?: healthUi.sleepPrimarySelectionNote,
+                    takeaway = night.report.headline,
                     segments = sleepStages,
                     detailTarget = TodayRingKind.Sleep,
                 ),
@@ -299,30 +296,17 @@ internal object AndroidTodayTimelineAdapter {
             )
         }
 
-        // 4. Recovery & Sleep ring states + historical fallback (tapping any ring ALWAYS opens latest completed reading).
-        val todayReadiness = healthUi.readinessScore
+        val todayReadiness = todayUi.readinessScore
         val recoveryState: TodayRingState = if (todayReadiness != null) {
             TodayRingState.Available(
                 value = todayReadiness.toDouble(),
                 target = 100.0,
                 progress = (todayReadiness / 100.0).coerceIn(0.0, 1.0),
                 displayValue = todayReadiness.toString(),
-                subtitle = healthUi.readinessBand.badgeText,
+                subtitle = todayUi.readinessBand.badgeText,
             )
         } else {
             TodayRingState.Missing(cause = healthUi.emptyReadinessReason())
-        }
-
-        val historicalRecovery = if (todayReadiness == null && !needsPerm) {
-            healthUi.latestReadinessReading()?.let { reading ->
-                val dateLbl = HealthV5Copy.readinessDateLabel(reading.date, healthUi.scoreDate)
-                TodayHistoricalRecovery(
-                    score = reading.value,
-                    dateLabel = if (isOffline) "$dateLbl · Cached" else "$dateLbl · Latest reading",
-                )
-            }
-        } else {
-            null
         }
 
         val sleepState: TodayRingState = if (mainSleep != null && mainSleep > 0) {
@@ -337,22 +321,8 @@ internal object AndroidTodayTimelineAdapter {
             TodayRingState.Missing(cause = healthUi.emptySleepReason())
         }
 
-        val historicalSleep = if (mainSleep == null && (!needsPerm || night != null)) {
-            healthUi.latestSleepReading()?.let { reading ->
-                val dateLbl = HealthV5Copy.readingDateLabel(reading.date, healthUi.scoreDate)
-                TodayHistoricalSleep(
-                    asleepMinutes = reading.value,
-                    dateLabel = if (isOffline) "$dateLbl · Cached" else "$dateLbl · Latest reading",
-                    source = night?.source ?: healthUi.sleepSourceLabel() ?: "Overnight sleep",
-                )
-            }
-        } else {
-            null
-        }
-
-        val effectiveRecoveryInt = todayReadiness ?: historicalRecovery?.score
         val strainTarget = TodayScorecardConfig.strainTarget(
-            recovery = effectiveRecoveryInt,
+            recovery = todayReadiness,
             baselineAverageLoad = healthUi.core.day?.averageLoad ?: healthUi.feedMeta?.strainSevenDayAverage,
         )
 
@@ -394,15 +364,14 @@ internal object AndroidTodayTimelineAdapter {
                 .maxByOrNull { it.date }?.let { point ->
                     point.day?.strain?.let { it to HealthV5Copy.readingDateLabel(point.date, today) }
                 },
-            wakeTime = healthUi.wakeTimeLabel,
+            wakeTime = todayUi.wakeTimeLabel,
             recoveryState = recoveryState,
             sleepState = sleepState,
             strainTarget = strainTarget,
             recoveryUsualLow = healthUi.feedMeta?.usualReadinessLow,
             recoveryUsualHigh = healthUi.feedMeta?.usualReadinessHigh,
             recoveryUsualMedian = healthUi.feedMeta?.usualReadinessMidpoint,
-            historicalRecovery = historicalRecovery,
-            historicalSleep = historicalSleep,
+            missingLastNight = night == null,
             baselineNights = healthUi.effectiveBaselineNights,
             needsHealthPermission = needsPerm,
             isOffline = isOffline,
@@ -835,7 +804,7 @@ private fun SideRingRowButton(
                 text = ring.subtitle,
                 style = HealthType.captionTabular.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.sp),
                 color = ring.tone.subtitleColor(colors),
-                maxLines = 1,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -874,7 +843,7 @@ private fun StackedRingButton(
             text = ring.subtitle,
             style = HealthType.captionTabular.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.sp),
             color = ring.tone.subtitleColor(colors),
-            maxLines = 1,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
     }

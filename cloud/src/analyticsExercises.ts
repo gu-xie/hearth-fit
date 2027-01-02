@@ -65,6 +65,7 @@ export const exercises = new Set([
   "Machine chest press",
   "Mountain climber",
   "Other",
+  "Row",
   "Overhead press",
   "Overhead triceps extension",
   "Pike push-up",

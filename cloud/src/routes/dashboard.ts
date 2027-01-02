@@ -4,13 +4,49 @@ import { HEALTH_JS } from "./health";
 // Served in the external account script to retain the Worker's strict CSP.
 export const DASHBOARD_JS = `
   ${HEALTH_JS}
+  // Close the gap between the initial read and subscription with one
+  // revalidation on open. Transport recovery is driven by browser events.
+  function watchDashboard(refresh) {
+    let socket, enabled = false;
+    function connect() {
+      if (!enabled || socket || !window.WebSocket) return;
+      const ws = socket = new WebSocket("wss://" + location.host + "/api/v1/vaults/dashboard/events");
+      ws.onopen = () => { if (socket === ws) refresh(); };
+      ws.onmessage = event => { if (socket === ws && event.data === "changed") refresh(); };
+      ws.onclose = () => { if (socket === ws) socket = undefined; };
+    }
+    function resume(event) {
+      if (event.type === "visibilitychange" && document.visibilityState === "hidden") return;
+      connect();
+      refresh();
+    }
+    window.addEventListener("online", resume);
+    document.addEventListener("visibilitychange", resume);
+    return {
+      enable(response) {
+        if (!enabled && response?.scope && response.events) {
+          enabled = true;
+          connect();
+        }
+      },
+      dispose() {
+        window.removeEventListener("online", resume);
+        document.removeEventListener("visibilitychange", resume);
+        socket?.close();
+        socket = undefined;
+        enabled = false;
+      }
+    };
+  }
   function startDashboard(initial) {
     let view = {page:"Health",metric:"readiness",range:30};
     let request;
-    let timer;
+    let watcher = watchDashboard(invalidate);
+    let pending = false;
     let loading = false;
     let previous;
     let viewingSummaries = false;
+    const calendar = new AbortController();
     const destinations = ${JSON.stringify(analyticsViews)};
     function destination() {
       const key = new URLSearchParams(location.hash.slice(1)).get("view");
@@ -45,8 +81,7 @@ export const DASHBOARD_JS = `
       } catch { /* A failed offer lookup must not block the read-only view. */ }
     }
     let current;
-    let synced, scope, failedAt, ageTimer, expiryTimer;
-    let failures = 0;
+    let synced, scope, ageTimer, expiryTimer;
     let stopped = false;
     const banner = el("div", {className:"snapshot"});
     const status = el("span", {role:"status"});
@@ -54,12 +89,12 @@ export const DASHBOARD_JS = `
     signOutButton.addEventListener("click", () => { clearView(); signOut(); });
     function clearView() {
       stopped = true;
-      clearTimeout(timer);
+      watcher.dispose();
+      pending = false;
       clearTimeout(expiryTimer);
       clearInterval(ageTimer);
       request?.abort();
-      request = previous = current = synced = scope = failedAt = undefined;
-      failures = 0;
+      request = previous = current = synced = scope = undefined;
       viewingSummaries = false;
       displayedOffer = undefined;
       view = {page:"Health",metric:"readiness",range:30};
@@ -86,11 +121,8 @@ export const DASHBOARD_JS = `
         const minutes = Math.floor(Math.max(0, Date.now() - synced) / 60000);
         const age = minutes < 1 ? "just now" : minutes < 60 ? minutes + " min ago" :
           Math.floor(minutes/60) + " h " + minutes%60 + " min ago";
-        // Allow three missed 25s pings and a reconnect before declaring an outage.
         const message = progress ? busy(progress) + " · Last synced " + age :
-          paused || Date.now() - failedAt >= 90000
-          ? "Mac vault offline · showing data from " + time + " (" + age + ")" + (paused ? " · Sync paused" : "")
-          : "Last synced " + age;
+          "Mac vault offline · showing data from " + time + " · Last synced " + age + (paused ? " · Sync paused" : "");
         if (status.textContent !== message) status.textContent = message;
       }
       root.classList.add("stale");
@@ -106,10 +138,8 @@ export const DASHBOARD_JS = `
       clearInterval(ageTimer);
       root.classList.remove("stale");
       banner.remove();
-      failedAt = undefined;
-      failures = 0;
     }
-    // Cancel an in-flight poll before changing selection. A late response
+    // Cancel an in-flight read before changing selection. A late response
     // must never replace a newer night or restore a disconnected session.
     function selectSleep(night, trends = false) {
       request?.abort();
@@ -155,7 +185,7 @@ export const DASHBOARD_JS = `
     }
 
     function render(data) {
-      // Keep keyboard focus on the retry or account link across unchanged polls.
+      // Keep keyboard focus on the retry or account link across unchanged reads.
       const key = JSON.stringify(data);
       if (previous === key) return;
       previous = key;
@@ -207,7 +237,7 @@ export const DASHBOARD_JS = `
         title.textContent = version ? "Update your Mac vault to see analytics" : "Analytics unavailable";
         root.append(el("p", null, version ? "Your Mac is running Hearth Fit Vault " + version.installed +
           ". Analytics requires version " + version.required + " or later." :
-          "Your Mac hasn’t returned analytics for this view. We’ll try again automatically."));
+          "Your Mac hasn’t returned analytics for this view."));
         if (version) root.append(el("div",{className:"vault-offer","aria-live":"polite"}));
         const summaries = el("button", {type:"button", className:"btn view-health"}, "View Health");
         summaries.onclick = () => {
@@ -226,7 +256,7 @@ export const DASHBOARD_JS = `
           ["On your Mac", "Open Hearth Fit Vault and choose Continue with Google. Already using it offline? Choose Link to Google account in the menu bar."],
           ["In your browser", "Choose Connect, then sign in on your phone with the same Google account."]
         ]));
-        root.append(el("p", null, "Data stored only on an offline phone isn’t visible on the web."));
+        root.append(el("p", null, "Data stored only on an offline phone isn’t visible on the web."), retry);
       } else if (data.state === "online") {
         title.textContent = "Vault dashboard";
         root.append(el("p", {className:"status-ok"}, "Vault connected · Read-only"));
@@ -243,7 +273,7 @@ export const DASHBOARD_JS = `
         title.className = "reconnecting";
         title.textContent = data.progress ? busy(data.progress) : paused ? "Vault sync is paused" : offline ? "Mac vault offline" : "Connecting to your Mac vault…";
         root.append(el("p", { role: "status" }, paused ? "Resume sync on your Mac." :
-          offline && !data.progress ? "Open Hearth Fit Vault on your Mac to reconnect." : "We’ll keep trying automatically."));
+          offline && !data.progress ? "Open Hearth Fit Vault on your Mac to reconnect." : "Check the connection and try again."));
         root.append(retry);
       }
       if (data.state !== "unavailable") {
@@ -253,9 +283,12 @@ export const DASHBOARD_JS = `
       }
     }
 
+    function invalidate() {
+      if (loading) pending = true;
+      else load();
+    }
     async function load() {
       if (loading || stopped) return;
-      clearTimeout(timer);
       loading = true;
       const controller = request = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 32000);
@@ -274,6 +307,7 @@ export const DASHBOARD_JS = `
           snapshot();
           clearView();
           stopped = false;
+          watcher = watchDashboard(invalidate);
           load();
           return;
         }
@@ -302,7 +336,10 @@ export const DASHBOARD_JS = `
         // Without an authenticated scope only the open view can be retained.
       } finally {
         clearTimeout(timeout);
-        if (controller === request) loading = false;
+        if (controller === request) {
+          loading = false;
+          if (pending) { pending = false; queueMicrotask(invalidate); }
+        }
       }
       if (request !== controller) return;
       if (data?.state === "signed-out" || data?.state === "unlinked") {
@@ -311,12 +348,13 @@ export const DASHBOARD_JS = `
         render(data);
         if (data.state === "unlinked") {
           stopped = false;
-          timer = setTimeout(load, 5000);
+          watcher = watchDashboard(invalidate);
         }
         return;
       }
+      if (data?.report?.kind === "overview") return upgrade(response);
+      watcher.enable(response);
       if (!data || data.state === "offline" || data.state === "paused") {
-        failedAt ??= Date.now();
         const paused = data?.state === "paused";
         if (!current && scope && data) {
           const saved = await snapshot(scope, undefined, () => request === controller);
@@ -324,7 +362,6 @@ export const DASHBOARD_JS = `
           if (saved?.report?.kind === "overview") return upgrade(response);
           if (saved) {
             synced = saved.synced;
-            failedAt = Math.min(failedAt, Date.now() - 90000);
             try { render({state:"online",name:data.name,report:saved.report}); }
             catch { snapshot(); render({state:"offline"}); }
           }
@@ -344,12 +381,10 @@ export const DASHBOARD_JS = `
           }
           showSnapshot(paused, data?.progress);
         } else {
-          render({progress:data?.progress, state:paused ? "paused" : Date.now()-failedAt >= 90000 ? "offline" : "connecting"});
+          render({progress:data?.progress, state:paused ? "paused" : "offline"});
         }
-        timer = setTimeout(load, Math.min(30000, 1000 * 2 ** failures++));
         return;
       }
-      if (data.report?.kind === "overview") return upgrade(response);
       clearBanner();
       if (data.report) {
         data.requestedNight = view.night;
@@ -378,23 +413,27 @@ export const DASHBOARD_JS = `
           root.before(banner);
         }
       }
-      catch { render({state:"connecting"}); }
-      timer = setTimeout(load, 30000);
+      catch { render({state:"offline"}); }
     }
-    function resume(event) { if (event.persisted) { stopped = false; load(); } }
+    function resume(event) { if (event.persisted) { stopped = false; watcher = watchDashboard(invalidate); load(); } }
     function upgrade(response) {
+      calendar.abort();
       clearView();
       if (authEvents) authEvents.onmessage = null;
       window.removeEventListener("pagehide", clearView);
       window.removeEventListener("pageshow", resume);
-      window.removeEventListener("online", load);
       window.removeEventListener("hashchange", followDestination);
       startAnalytics(response);
     }
     window.addEventListener("pagehide", clearView);
     window.addEventListener("pageshow", resume);
-    window.addEventListener("online", load);
     window.addEventListener("hashchange", followDestination);
+    watchWakeDate(() => {
+      if (current && !stopped) {
+        previous = undefined;
+        render(current);
+      }
+    },calendar.signal);
     load();
   }
 `;

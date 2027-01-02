@@ -128,11 +128,10 @@ internal fun SleepDetail(
                     OtherSleep(book.other[night.date].orEmpty() + laterNaps)
                     if (night == book.latest) {
                         ChamferedPlate {
-                            val bedtime = HealthV5Copy.computeBedtimeLabel(session?.clockMinute(true)?.toInt(), goal)
-                                ?: state.resolvedBedtimeLabel
+                            val bedtime = state.resolvedBedtimeLabel
                             Text("Tonight", style = HealthType.sectionHeading, color = Brand.text)
-                            Text("Bedtime  ${bedtime ?: "—"}", style = HealthType.metricLg, color = Brand.text)
-                            SleepNote("Based on your wake time and ${state.sleepGoalHoursLabel} goal")
+                            Text("Bedtime  ${bedtime ?: "–"}", style = HealthType.metricLg, color = Brand.text)
+                            SleepNote(state.bedtimeSurfaceSubtitle)
                             TextButton(onClick = { sheet = "goal" }) { Text("Edit sleep goal") }
                         }
                     }
@@ -141,8 +140,7 @@ internal fun SleepDetail(
         }
     }
     when (sheet) {
-        "goal" -> BedtimeGoalSheet(state.copy(wakeMinuteOfDay = book.latest?.session?.clockMinute(true)?.toInt()
-            ?: state.wakeMinuteOfDay), { sheet = null }, onGoal)
+        "goal" -> BedtimeGoalSheet(state, { sheet = null }, onGoal)
         "source" -> if (night != null) SleepSources(night) { sheet = null }
         "sdnn", "rmssd" -> ModalBottomSheet(onDismissRequest = { sheet = null }, containerColor = Brand.canvas,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {

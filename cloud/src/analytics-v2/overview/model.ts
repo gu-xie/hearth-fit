@@ -12,7 +12,7 @@ const kinds = {
   light: ["◇","Light","Light"], rest: ["■","Rest","Rest"], missing: ["?","No data","N/A"],
   planned: ["○","Not logged","N/L"], ahead: ["·","Ahead","—"]
 };
-const presets = { "7D": 7, "30D": 30, "90D": 90, "1Y": 365, All: Infinity };
+const presets = { "7D": 7, "30D": 30, "90D": 90, "1Y": "year", All: Infinity };
 const ms = 86400000;
 const at = date => Date.parse(date + "T00:00:00Z");
 const iso = time => new Date(time).toISOString().slice(0,10);
@@ -39,7 +39,7 @@ const dayMap = new Map(days.map(d => [d.date,d]));
 const byKey = new Map(workouts.map(w => [w.key,w]));
 const liftMap = new Map((report.strength || []).map(w => [w.key,w]));
 const muscles = w => liftMap.get(w.key)?.muscles || [];
-const last = n => n >= span(first,today) ? first : offset(today,1-n);
+const last = n => maxDate(first,calendarStart(today,n));
 const validDay = d => /^\d{4}-\d\d-\d\d$/.test(d) && Number.isFinite(at(d)) &&
   iso(at(d)) === d && d >= first && d <= today;
 function period(date, unit) {

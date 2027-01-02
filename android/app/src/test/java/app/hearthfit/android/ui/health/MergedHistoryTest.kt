@@ -5,6 +5,7 @@ import app.hearthfit.android.platform.HealthConnectVaultSyncBatch
 import app.hearthfit.android.platform.HistoryCheckpoint
 import app.hearthfit.android.platform.HistoryCursor
 import app.hearthfit.android.platform.HistoryProgress
+import app.hearthfit.android.platform.RawHrvSampleDto
 import app.hearthfit.android.platform.RawWorkoutDto
 import java.io.File
 import java.io.IOException
@@ -41,6 +42,7 @@ class MergedHistoryTest {
     private var plaintext = false
     private var pushed = ""
     private var reported = ""
+    private var healthAck = ""
 
     private fun client(prefix: String = "/phone"): VaultHealthUploadClient {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
@@ -59,7 +61,8 @@ class MergedHistoryTest {
                     assertFalse(body.decodeToString().contains("synthetic-run"))
                     pushed = peer.open("POST", path, body).decodeToString()
                     val id = Json.parseToJsonElement(pushed).jsonObject.getValue("batch_id")
-                    """{"batch_id":$id,"vault_revision":5,"read_only_health":true}"""
+                    if (path == VAULT_CANONICAL_HEALTH_PATH) healthAck
+                    else """{"batch_id":$id,"accepted_workouts":1,"processed_deletions":0}"""
                 }
                 VAULT_FEED_PATH -> {
                     val time = today.atStartOfDay(UTC).toInstant().toEpochMilli()
@@ -137,6 +140,28 @@ class MergedHistoryTest {
         assertFalse(dir.exists())
         assertNull(backend.key)
         assertTrue(store.timeline(id).days.isEmpty())
+    }
+
+    @Test
+    fun encryptedUploadChecksBalanceAndPublishesRecentPageBeforeOlderDownloads() = runBlocking {
+        val client = client()
+        val sample = RawHrvSampleDto(originRecordId = "synthetic", deviceId = "watch", deviceKind = "watch",
+            originatingApp = "fixture", recordedAtIso = "2026-12-31T07:00:00Z", value = 42.0)
+        val batch = HealthConnectVaultSyncBatch(capturedAtIso = sample.recordedAtIso, rawHrvSamples = listOf(sample))
+        healthAck = """{"vault_revision":5,"read_only_health":true,"accepted_hrv":0}"""
+        assertTrue(client.uploadHealthBatch(batch).isFailure)
+        healthAck = """{"vault_revision":5,"read_only_health":true,"accepted_hrv":1}"""
+        assertEquals(1, client.uploadHealthBatch(batch).getOrThrow().acceptedHrv)
+        val wire = Json.parseToJsonElement(pushed).jsonObject.getValue("hrv_samples").jsonArray.single()
+        assertEquals("rmssd", wire.jsonObject.getValue("method").jsonPrimitive.content)
+        var timeline = MergedHistory()
+        client.readMergedHistory(timeline, today, 480, UTC, recentOnly = true) { timeline = it }
+        assertEquals(1, queries.size)
+        assertEquals(90, timeline.days.size)
+        assertNotNull(timeline.nextThrough)
+        client.readMergedHistory(timeline, today, 480, UTC) { timeline = it }
+        assertEquals(365, timeline.days.size)
+        assertEquals(1, queries.count { it == today.toString() })
     }
 
     @Test

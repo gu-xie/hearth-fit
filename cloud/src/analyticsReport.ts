@@ -58,14 +58,19 @@ const week = record({ date, strength: amount, cardio: amount, rest: natural, wor
   volume: amount, distance: amount, duration: amount, zones: v => zones(v) });
 const exercise: Check = v => typeof v === "string" && exercises.has(v);
 const split = maybe(one("Push", "Pull", "Legs", "Upper body", "Lower body", "Full body", "Fresh muscles", "Light day", "Core"));
-const workout = record({
+const workoutFields: Record<string, Check> = {
   key, date, activity: isWorkoutActivity, kind: one("strength", "cardio", "other"), start: Number.isSafeInteger, duration: natural,
   sources: list(source, 6), possible_duplicate: bool, distance: metric, energy: metric, avg: metric, peak: metric,
   gain: metric, has_route: bool, has_hr: bool, effort: v => natural(v) && between(1, 10)(v),
   effort_method: one("review", "auto_hr", "auto_no_hr", "auto_sets", "default"),
   strain: amount, split, working_sets: maybe(natural), volume: metric, exercises: list(exercise, exercises.size),
   pace: metric, speed: metric,
+};
+const oldWorkout = record(workoutFields);
+const canonicalWorkout = record({ ...workoutFields,
+  hr_sources: list(one("Apple Health", "Health Connect", "Hearth Fit"), 3), hr_samples: natural,
 });
+const workout: Check = v => oldWorkout(v) || canonicalWorkout(v);
 const muscle = one("Chest", "Shoulders", "Triceps", "Back", "Biceps", "Core", "Quads", "Glutes", "Hamstrings", "Calves", "Other");
 const group = one("Push", "Pull", "Legs", "Core", "Other");
 const lift = { exercise, group, muscle, per_hand: bool };
@@ -93,11 +98,26 @@ const overview = { ...meta, kind: one("overview"), from: date, through: date, to
     days: list(day, 90), workouts: list(workout, 10), tomorrow, sleep_goal_minutes: between(360, 600),
     baselines: record({ readiness: metric, strain: metric, sleep: metric }) };
 const legacyOverview = record(overview);
-const unitsOverview = record({ ...overview, display_units: record({
+const displayUnits = record({
   weight: maybe(one("lb", "kg")), distance: maybe(one("mi", "km")),
-}) });
+});
+const unitsOverview = record({ ...overview, display_units: displayUnits });
+const counts: Check = value => !!value && typeof value === "object" && !Array.isArray(value)
+  && Object.entries(value).every(([k,v]) => ["apple_health","health_connect","hearth_fit"].includes(k) && natural(v));
+const zone: Check = value => {
+  if (typeof value !== "string" || !/^[A-Za-z][A-Za-z0-9_+/\-]*$/.test(value)) return false;
+  try { new Intl.DateTimeFormat("en-US", {timeZone:value}); return true; }
+  catch { return false; }
+};
+const canonicalOverview = record({ ...overview, display_units: displayUnits,
+  canonical: record({ version: v=>v===1, reporting_time_zone: zone, source_counts: counts,
+    today: record({ date, steps: maybe(natural), strain_milli: maybe(natural), readiness: maybe(between(0,100)),
+      sleep: maybe(record({end_ms: Number.isSafeInteger, asleep_ms: natural})),
+      message: maybe(one("No sleep recorded last night")) }),
+  }),
+});
 const validators = {
-  overview: (v: unknown) => legacyOverview(v) || unitsOverview(v),
+  overview: (v: unknown) => legacyOverview(v) || unitsOverview(v) || canonicalOverview(v),
   daily: record({ ...page, kind: one("daily"), days: list(day, 366) }),
   week: record({ ...page, kind: one("week"), weeks: list(week, 104) }),
   workouts: record({ ...page, kind: one("workouts"), workouts: list(workout, 250) }),

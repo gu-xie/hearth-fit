@@ -272,6 +272,15 @@ fun ActiveWorkoutView(session: TrainingSession) {
             )
         }
 
+        if (session.plan.isEmptyCustom) {
+            EmptyWorkout(
+                startedAt = session.startedAt,
+                onAdd = { showingPlan = true },
+                onEnd = { confirmEnd = true },
+            )
+            return@BoxWithConstraints
+        }
+
         Column(modifier = Modifier.fillMaxSize()) {
             val nextPosition = session.next
             if (nextPosition != null) {
@@ -627,6 +636,34 @@ fun ActiveWorkoutView(session: TrainingSession) {
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun EmptyWorkout(startedAt: Instant, onAdd: () -> Unit, onEnd: () -> Unit) {
+    var seconds by remember(startedAt) { mutableStateOf(0L) }
+    LaunchedEffect(startedAt) {
+        while (true) {
+            seconds = Duration.between(startedAt, Instant.now()).seconds.coerceAtLeast(0)
+            delay(1_000)
+        }
+    }
+    TrainingPage(usesColumns = false) { _ ->
+        Text("Empty workout", style = MaterialTheme.typography.headlineSmall, color = Brand.text)
+        Text(
+            "%d:%02d".format(seconds / 60, seconds % 60),
+            style = MaterialTheme.typography.displaySmall.tabular,
+            color = Brand.text,
+            modifier = Modifier.testTag("active.elapsed"),
+        )
+        MainActionButton(
+            text = "Add exercise",
+            onClick = onAdd,
+            modifier = Modifier.fillMaxWidth().testTag("active.addFirst"),
+        )
+        TextButton(onClick = onEnd, modifier = Modifier.testTag("active.end")) {
+            Text("End workout", color = Brand.danger)
+        }
     }
 }
 

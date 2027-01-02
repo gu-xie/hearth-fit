@@ -26,28 +26,22 @@ describe("web entry (#84, criterion 30)", () => {
   });
 
   // Execute the actual external scripts with no network access. Only dispatch to
-  // this in-process Worker and Miniflare D1. Advance the UI timer independently.
+  // this in-process Worker and Miniflare D1. Simulate network recovery.
   async function visit(cookie = "", query = "") {
     const env = makeEnv(fixture.db);
     const get = (url: string) => app.request(origin + url, { headers: { cookie } }, env);
     dom = new JSDOM(await (await get("/")).text(), { url: origin + "/" + query, runScripts: "outside-only" });
     const { window } = dom;
-    let retry: (() => void) | undefined;
     window.fetch = async (url, options) => {
       requests.push((options?.method ?? "GET") + " " + url);
       return get(String(url)) as unknown as ReturnType<typeof window.fetch>;
     };
-    const timer = window.setTimeout.bind(window);
-    window.setTimeout = ((fn: () => void, ms: number) => {
-      if (ms === 5000 || ms === 1000) { retry = fn; return 0; }
-      return timer(fn, ms);
-    }) as typeof window.setTimeout;
     for (const script of window.document.querySelectorAll("script[src]")) {
       window.eval(await (await get(script.getAttribute("src")!)).text());
     }
     const root = window.document.getElementById("app")!;
     await vi.waitFor(() => expect(root.querySelector("h1")).toBeTruthy());
-    return { root, poll: () => retry!() };
+    return { root, poll: () => window.dispatchEvent(new window.Event("online")) };
   }
 
   it("rejects anonymous reads and writes and excludes private vault and session fields", async () => {
@@ -118,7 +112,7 @@ describe("web entry (#84, criterion 30)", () => {
     const vault = await linkPrimaryVault(app, env, web.sessionCookieValue!);
     now += VAULT_ONLINE_WINDOW_MS + 1;
     poll();
-    await vi.waitFor(() => expect(root.textContent).toContain("Connecting to your Mac vault"));
+    await vi.waitFor(() => expect(root.textContent).toContain("Mac vault offline"));
     expect(root.textContent).not.toContain("Read-only");
     const heartbeat = await app.request(origin + "/api/v1/vaults/self/heartbeat", {
       method: "POST", headers: { authorization: "Bearer " + vault.vaultToken }, body: "{}",

@@ -127,9 +127,10 @@ struct TrainingWeek {
         TrainingGroup.allCases.reduce(0) { $0 + min(totals[$1, default: 0], goals[$1, default: 0]) }
     }
 
-    init(log: TrainingLog, at date: Date, calendar: Calendar = .current) {
+    init(log: TrainingLog, at date: Date, calendar: Calendar = .current, rolling: Bool = false) {
         goals = log.weeklyGoal
-        let start = calendar.dateInterval(of: .weekOfYear, for: date)?.start ?? calendar.startOfDay(for: date)
+        let start = rolling ? calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: date))!
+            : calendar.dateInterval(of: .weekOfYear, for: date)?.start ?? calendar.startOfDay(for: date)
         var entries = (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
             .map { TrainingDay(date: calendar.startOfDay(for: $0)) }
         let indices = Dictionary(uniqueKeysWithValues: entries.enumerated().map { ($0.element.date, $0.offset) })

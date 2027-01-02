@@ -1436,8 +1436,8 @@ impl AccountLinkService {
                 return Err(AccountError::DeviceAlreadyEnrolled);
             }
 
-            db.conn()
-                .execute(
+            let tx = db.conn().unchecked_transaction().map_err(|e| AccountError::Internal(e.into()))?;
+            tx.execute(
                     "INSERT INTO devices (id, ecosystem, device_tier, display_name, watch_name, api_token_hash, e2ee_public_key_hex, revoked_at, last_ack_at, created_at)
                      VALUES (?1, ?2, 'phone', ?3, ?4, ?5, ?6, NULL, ?7, ?7)
                      ON CONFLICT(id) DO UPDATE SET
@@ -1459,6 +1459,7 @@ impl AccountLinkService {
                     ],
                 )
                 .map_err(|e| AccountError::Internal(e.into()))?;
+            pulsebridge_core::canonical_v1::commit_devices(tx).map_err(AccountError::Internal)?;
             let _ = db.append_audit(
                 "ok",
                 "pairing",
@@ -1733,8 +1734,8 @@ impl AccountLinkService {
                 .db
                 .lock()
                 .map_err(|_| AccountError::Internal(anyhow!("DB lock poisoned")))?;
-            let updated = db
-                .conn()
+            let tx = db.conn().unchecked_transaction().map_err(|e| AccountError::Internal(e.into()))?;
+            let updated = tx
                 .execute(
                     "UPDATE devices SET revoked_at = ?1, e2ee_public_key_hex = NULL WHERE id = ?2",
                     params![now_iso, device_id],
@@ -1743,6 +1744,7 @@ impl AccountLinkService {
             if updated == 0 {
                 return Err(AccountError::DeviceNotFound);
             }
+            pulsebridge_core::canonical_v1::commit_devices(tx).map_err(AccountError::Internal)?;
             let _ = db.append_audit(
                 "warn",
                 "security",
@@ -1888,8 +1890,9 @@ impl AccountLinkService {
 
         {
             let db = self.db.lock().map_err(|_| anyhow!("DB lock poisoned"))?;
+            let tx = db.conn().unchecked_transaction()?;
             for (device_id, meta) in &linked_devs {
-                let updated = db.conn().execute(
+                let updated = tx.execute(
                     "UPDATE devices SET revoked_at = ?1, e2ee_public_key_hex = NULL WHERE id = ?2 AND revoked_at IS NULL",
                     params![now_iso, device_id],
                 )?;
@@ -1904,6 +1907,7 @@ impl AccountLinkService {
                     });
                 }
             }
+            pulsebridge_core::canonical_v1::commit_devices(tx)?;
             if !revoked_ids.is_empty() {
                 let _ = db.append_audit(
                     "warn",

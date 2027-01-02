@@ -36,6 +36,28 @@ describe("account Worker and live read-only relay", () => {
   });
   afterEach(async () => fixture.dispose());
 
+  it("restricts dashboard invalidations to same-origin web sessions and fixed signals", async () => {
+    const watch = (headers: Record<string,string>) => fixture.mf.dispatchFetch(path+"/events", {
+      headers: { Upgrade:"websocket", ...headers },
+    });
+    expect((await watch({origin})).status).toBe(401);
+    expect((await watch({cookie,origin:"https://other.invalid"})).status).toBe(403);
+    const mac=(await open()).webSocket!;
+    mac.accept();
+    const browser=(await watch({cookie,origin})).webSocket!;
+    browser.accept();
+    const messages:string[]=[];
+    browser.addEventListener("message",e=>messages.push(String(e.data)));
+    mac.send(JSON.stringify({type:"changed",notes:"must not leave the vault"}));
+    mac.send(JSON.stringify({type:"changed"}));
+    await expect.poll(()=>messages).toEqual(["changed"]);
+    const closed=new Promise(resolve=>browser.addEventListener("close",resolve));
+    browser.send(JSON.stringify({type:"changed"}));
+    await closed;
+    expect(messages).toEqual(["changed"]);
+    mac.close(1000);
+  });
+
   it("reports an update only for a connected legacy Mac below the analytics release", async () => {
     const request = () => fixture.mf.dispatchFetch(path, {
       headers: { cookie, "X-Dashboard-Offset": "0", "X-Dashboard-Prefer": "analytics-v2" },
@@ -110,11 +132,14 @@ describe("account Worker and live read-only relay", () => {
       expect((await get({ kind: "overview", path: "/export" })).status).toBe(400);
       expect((await get({ kind: "overview" }, { "X-Dashboard-Night": "latest" })).status).toBe(400);
       expect(sent).toBe(0);
-      const responses = await Promise.all(selectors.map(s => get(s)));
-      for (const [i, response] of responses.entries()) {
+      // Consume each stream as it arrives while the other selectors are
+      // still in flight. Only collect fully decoded replies.
+      const replies = await Promise.all(selectors.map(async selector => {
+        const response = await get(selector);
         expect(response.headers.get("Cache-Control")).toBe("no-store");
-        expect(await response.json()).toMatchObject({ state: "online", report: analyticsCases[i] });
-      }
+        return response.json();
+      }));
+      expect(replies).toMatchObject(analyticsCases.map(report => ({ state: "online", report })));
       expect(sent).toBe(8);
       unexpected = true;
       expect(await (await get(selectors[6])).json()).toMatchObject({ state: "offline" });

@@ -6,9 +6,11 @@ import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.aggregate.AggregationResult
 import androidx.health.connect.client.aggregate.AggregationResultGroupedByDuration
 import androidx.health.connect.client.aggregate.AggregationResultGroupedByPeriod
+import androidx.health.connect.client.changes.UpsertionChange
 import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.RestingHeartRateRecord
+import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.health.connect.client.records.metadata.Device
@@ -26,34 +28,34 @@ import app.hearthfit.android.platform.HealthConnectChangeTokenStore
 import app.hearthfit.android.platform.HealthConnectFeatureSupport
 import app.hearthfit.android.platform.HealthConnectHrvRmssdSample
 import app.hearthfit.android.platform.HealthConnectIncrementalReader
+import app.hearthfit.android.platform.HealthConnectReadFailure
 import app.hearthfit.android.platform.HealthConnectReadSet
 import app.hearthfit.android.platform.HealthConnectRhrSample
 import app.hearthfit.android.platform.HealthConnectSleepSample
 import app.hearthfit.android.platform.HealthConnectVaultSyncBatch
+import app.hearthfit.android.platform.HealthHistorySync
+import app.hearthfit.android.platform.HistoryCheckpoint
+import app.hearthfit.android.platform.HistoryCursor
 import app.hearthfit.android.platform.RawBodySampleDto
 import app.hearthfit.android.platform.RawHrvSampleDto
 import app.hearthfit.android.platform.RawRhrSampleDto
 import app.hearthfit.android.platform.RawSleepSessionDto
 import app.hearthfit.android.platform.RawVitalSampleDto
 import app.hearthfit.android.platform.buildLocalHealthConnectSnapshot
+import app.hearthfit.android.platform.historyTypes
+import app.hearthfit.android.platform.nightTypes
 import app.hearthfit.android.ui.health.ConsentedRoutePointUpload
 import app.hearthfit.android.ui.health.ConsentedWorkoutRouteUpload
 import app.hearthfit.android.ui.health.HealthDay
 import app.hearthfit.android.ui.health.HealthV5UiState
 import app.hearthfit.android.ui.health.HealthViewState
 import app.hearthfit.android.ui.health.HrvMethod
+import app.hearthfit.android.ui.health.VaultHealthUploadAck
 import app.hearthfit.android.ui.health.encodeCanonicalHealthIngestPayload
 import app.hearthfit.android.ui.health.isDeferredExcludedHealthType
 import app.hearthfit.android.ui.health.validateHealthUploadBatch
 import app.hearthfit.core.HealthConnectTypeStatus
 import app.hearthfit.core.HealthConnectTypeSummary
-import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
-import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 import java.time.Duration
@@ -61,6 +63,13 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlin.reflect.KClass
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
 
 /**
  * Behavioral unit tests for Issue #68 (per-type denial independence, debug summary status labels,
@@ -74,6 +83,7 @@ class HealthConnectReadSetBehaviorTest {
 
     private class FakeReadOnlyHealthConnectClient(
         private val recordsByType: Map<KClass<out Record>, List<Record>>,
+        private val changes: (String) -> ChangesResponse = { ChangesResponse(emptyList(), "caught-up", false, false) },
     ) : HealthConnectClient {
         val readTypesRequested = mutableListOf<KClass<out Record>>()
 
@@ -110,7 +120,16 @@ class HealthConnectReadSetBehaviorTest {
             request: ReadRecordsRequest<T>,
         ): ReadRecordsResponse<T> {
             readTypesRequested.add(request.recordType)
-            val matching = recordsByType[request.recordType].orEmpty() as List<T>
+            val matching = recordsByType[request.recordType].orEmpty().filter {
+                val time = when (it) {
+                    is SleepSessionRecord -> it.startTime
+                    is RestingHeartRateRecord -> it.time
+                    is HeartRateVariabilityRmssdRecord -> it.time
+                    is StepsRecord -> it.startTime
+                    else -> return@filter true
+                }
+                time >= request.timeRangeFilter.startTime && time < request.timeRangeFilter.endTime
+            } as List<T>
             val start = request.pageToken?.toInt() ?: 0
             val end = minOf(start + request.pageSize, matching.size)
             return ReadRecordsResponse(matching.subList(start, end), end.takeIf { it < matching.size }?.toString())
@@ -131,7 +150,131 @@ class HealthConnectReadSetBehaviorTest {
             "token-${request.recordTypes.joinToString(",") { it.simpleName.orEmpty() }}"
 
         override suspend fun getChanges(changesToken: String): ChangesResponse =
-            ChangesResponse(emptyList(), "caught-up", false, false)
+            changes(changesToken)
+    }
+
+    private val nightGrants = setOf(
+        HealthConnectReadSet.READ_SLEEP, HealthConnectReadSet.READ_HEART_RATE_VARIABILITY,
+        HealthConnectReadSet.READ_RESTING_HEART_RATE, HealthConnectReadSet.READ_HEALTH_DATA_HISTORY,
+    )
+
+    private fun syntheticNight(index: Int): List<Record> {
+        val wake = Instant.parse("2026-12-29T07:00:00Z").plus(Duration.ofDays(index.toLong()))
+        val bed = wake.minus(Duration.ofHours(8))
+        return listOf(
+            SleepSessionRecord(bed, utc, wake, utc, testMetadata("sleep-$index", "fixture"),
+                stages = listOf(SleepSessionRecord.Stage(bed, wake, SleepSessionRecord.STAGE_TYPE_LIGHT))),
+            HeartRateVariabilityRmssdRecord(wake, utc, 42.0, testMetadata("hrv-$index", "fixture")),
+            RestingHeartRateRecord(wake, utc, 55L, testMetadata("rhr-$index", "fixture")),
+        )
+    }
+
+    @Test
+    fun upgradeRepairsFourNightsAndChangesPreemptAnUnfinishedBackfill() = runBlocking {
+        val end = Instant.parse("2027-01-02T12:00:00Z")
+        val records = (0..3).flatMap(::syntheticNight) + List(8401) { i ->
+            val time = end.minusSeconds(10_000_000L - i * 120L)
+            StepsRecord(time, utc, time.plusSeconds(60), utc, 10, testMetadata("step-$i", "fixture"))
+        }
+        var inserted = false
+        var refresh = false
+        val edits = syntheticNight(4).associateBy { "token-" + it::class.simpleName }
+        val client = FakeReadOnlyHealthConnectClient(records.groupBy { it::class }) { token ->
+            val edit = edits[token]?.takeIf { inserted }
+            if (edit == null) ChangesResponse(emptyList(), token, false, false)
+            else ChangesResponse(listOf(UpsertionChange(edit)), "done-$token", false, false)
+        }
+        val file = File(Files.createTempDirectory("night-repair").toFile(), "tokens.json")
+        val store = HealthConnectChangeTokenStore(file)
+        val reader = HealthConnectIncrementalReader(client, store, { it }, utc)
+        val support = HealthConnectFeatureSupport(history = true)
+        val types = historyTypes(nightGrants + HealthConnectReadSet.READ_STEPS, support)
+        val previous = types.associate { type ->
+            val token = "token-" + type.recordClass?.simpleName
+            store.save(type.typeKey, token)
+            type.typeKey to HistoryCursor(0, end.toEpochMilli(), 1, 1, token,
+                scanned = type.typeKey != "steps", page = if (type.typeKey == "steps") "400" else null)
+        }
+        var checkpoint = HistoryCheckpoint(cursors = previous)
+        val order = mutableListOf<String>()
+        val sync = HealthHistorySync(reader.historySource(), { true }, { checkpoint = it }, { batch ->
+            batch.rawSleepSessions.forEach {
+                assertEquals(1, it.stages.size)
+                order.add(it.originRecordId)
+            }
+            batch.rawHrvSamples.forEach {
+                assertEquals("rmssd", it.method)
+                order.add(it.originRecordId)
+            }
+            batch.rawRhrSamples.forEach { order.add(it.originRecordId) }
+            if (batch.rawActivitySamples.isNotEmpty()) {
+                order.add(batch.rawActivitySamples.first().originRecordId)
+                if (!inserted) {
+                    inserted = true
+                    refresh = true
+                }
+            }
+            VaultHealthUploadAck(acceptedSleep = batch.rawSleepSessions.size, acceptedHrv = batch.rawHrvSamples.size,
+                acceptedRhr = batch.rawRhrSamples.size, acceptedActivity = batch.rawActivitySamples.size)
+        }, {}, utc, refreshRequested = { refresh.also { refresh = false } })
+
+        // Local upgrade has its own durable token set, including when unpaired.
+        var local = 0
+        reader.syncIncremental(nightGrants, support, Instant.EPOCH, end) { local += it.totalRecordCount }
+        reader.syncIncremental(nightGrants, support, Instant.EPOCH, end) { local += it.totalRecordCount }
+        assertEquals(12, local)
+        sync.run(checkpoint, types, false, end)
+        assertEquals(listOf("sleep", "hrv", "rhr").flatMap { prefix -> (0..3).map { "$prefix-$it" } }, order.take(12))
+        assertEquals(listOf("step-400", "sleep-4", "hrv-4", "rhr-4", "step-800"), order.drop(12).take(5))
+        assertEquals(21, order.count { it.startsWith("step-") })
+        assertTrue(checkpoint.cursors.values.all { it.scanned })
+        for (key in nightTypes) assertEquals(5L, checkpoint.cursors.getValue(key).counts.accepted)
+        val completed = order.toList()
+        sync.run(checkpoint, types, false, end)
+        assertEquals(completed, order)
+    }
+
+    @Test
+    fun processDeathAfterChangePageResumesWithoutLosingOrRepeatingCommittedPages() {
+        val dir = Files.createTempDirectory("provider-crash").toFile()
+        val tokens = HealthConnectChangeTokenStore(File(dir, "tokens"))
+        tokens.finishSnapshot("resting_heart_rate", "0", false)
+        val classpath = generateSequence(javaClass.classLoader) { it.parent }
+            .filterIsInstance<java.net.URLClassLoader>()
+            .flatMap { it.urLs.asSequence() }.filter { it.protocol == "file" }
+            .map { File(it.toURI()).absolutePath }.toList() + System.getProperty("java.class.path")
+        val child = ProcessBuilder(File(System.getProperty("java.home"), "bin/java").path,
+            "-cp", classpath.joinToString(File.pathSeparator), CrashReader::class.java.name, dir.path)
+            .inheritIO().start()
+        assertEquals(73, child.waitFor())
+        assertEquals("23", tokens.load("resting_heart_rate"))
+        drainFixture(dir, crash = false)
+        assertEquals("52", tokens.load("resting_heart_rate"))
+        assertEquals((0..51).map(Int::toString), File(dir, "committed").readLines())
+        dir.deleteRecursively()
+    }
+
+    object CrashReader {
+        @JvmStatic fun main(args: Array<String>) {
+            HealthConnectReadSetBehaviorTest().drainFixture(File(args.single()), crash = true)
+        }
+    }
+
+    private fun drainFixture(dir: File, crash: Boolean) = runBlocking {
+        val client = FakeReadOnlyHealthConnectClient(emptyMap()) { token ->
+            val index = token.toInt()
+            // Real process exit between a durable checkpoint and the next provider read.
+            if (crash && index == 23) Runtime.getRuntime().halt(73)
+            val row = RestingHeartRateRecord(now.minusSeconds(index.toLong()), utc, 55L,
+                testMetadata(token, "fixture"))
+            ChangesResponse(listOf(UpsertionChange(row)), (index + 1).toString(), index < 51, false)
+        }
+        val reader = HealthConnectIncrementalReader(client, HealthConnectChangeTokenStore(File(dir, "tokens")), { it }, utc)
+        reader.syncIncremental(setOf(HealthConnectReadSet.READ_RESTING_HEART_RATE,
+            HealthConnectReadSet.READ_HEALTH_DATA_HISTORY), HealthConnectFeatureSupport(history = true),
+            Instant.EPOCH, now) { page ->
+            File(dir, "committed").appendText(page.rawRhrSamples.single().originRecordId + "\n")
+        }
     }
 
     @Test
@@ -167,9 +310,14 @@ class HealthConnectReadSetBehaviorTest {
         val support = HealthConnectFeatureSupport(history = true)
         val grants = setOf(HealthConnectReadSet.READ_STEPS, HealthConnectReadSet.READ_HEALTH_DATA_HISTORY)
         var committed = 0
-        val failed = reader.syncIncremental(grants, support, Instant.EPOCH, now) { batch ->
-            if (committed > 0) error("Synthetic disk failure")
-            committed += batch.totalRecordCount
+        val failed = try {
+            reader.syncIncremental(grants, support, Instant.EPOCH, now) { batch ->
+                if (committed > 0) error("Synthetic disk failure")
+                committed += batch.totalRecordCount
+            }
+            error("Expected read failure")
+        } catch (partial: HealthConnectReadFailure) {
+            partial.result
         }
         assertEquals(400, committed)
         assertEquals(HealthConnectTypeStatus.ReadError, failed.summaries.single { it.typeKey == "steps" }.status)

@@ -29,10 +29,11 @@ function history(ids: string[]) {
   return {from:days[0].date,through:days.at(-1)!.date,days,workouts,tomorrow:"cardio",offline:true};
 }
 
-function mount(report: ReturnType<typeof history>,hash="") {
+function mount(report: ReturnType<typeof history>,hash="",now=Date.now()) {
   const dom = new JSDOM("<main></main>",{url:"https://dashboard.invalid/"+hash,runScripts:"outside-only"});
   onTestFinished(()=>dom.window.close());
   const win = dom.window;
+  win.Date.now = () => now;
   win.matchMedia = query=>Object.assign(new win.EventTarget(),{matches:query.includes("min-width")}) as MediaQueryList;
   const root = win.document.querySelector("main")!;
   const render = win.eval([THEME_INIT_JS,OVERVIEW_JS,WORKOUTS_JS,WORKOUT_BRIDGE_JS,
@@ -110,4 +111,20 @@ it("learns only adjacent transitions, keeping real cardio, recovery and the 14-d
 it("counts filtered Rest days once while retaining walking strain and steps",()=>{
   const root=mount(history(["walk-only"]),"#view=load&activity=walking");
   expect(root.querySelector(".ov-bar")!.getAttribute("aria-label")).toContain("Cardio 24 · Rest days 1");
+});
+
+it("uses the browser wake day for both Today dials, even with a cached report",()=>{
+  const report = history(["steps-only"]);
+  Object.assign(report.days[0], {sleep:440, readiness:82});
+  const now = new Date(2026,11,31,16).getTime();
+  const live = mount(report,"",now);
+  expect(live.querySelector(".ov-readiness strong")?.textContent).toBe("82");
+  expect(live.querySelector(".ov-sleep strong")?.textContent).toContain("7h");
+  const stale = mount(report,"",now+8*3600000);
+  for (const key of ["readiness","sleep"]) {
+    const ring = stale.querySelector(".ov-"+key)!;
+    expect(ring.querySelector("strong")?.textContent).toBe("–");
+    expect(ring.textContent).toContain("No sleep recorded last night");
+  }
+  expect(report.days[0].sleep).toBe(440);
 });

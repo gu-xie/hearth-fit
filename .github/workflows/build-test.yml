@@ -42,10 +42,14 @@ jobs:
             -scheme HearthFit \
             -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/HearthFit" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             build
+
+      - name: Verify iOS database calls bind to SQLCipher
+        run: bash scripts/qa/ios-replica/check-linkage.sh "$RUNNER_TEMP/HearthFit/Build/Products/Debug-iphonesimulator/HearthFit.app"
 
   android:
     name: Android (Unit Tests & Debug APK)
@@ -72,13 +76,14 @@ jobs:
           test -n "${SDK_DIR}"
           echo "Android SDK: ${SDK_DIR}"
 
-      - name: Run Android unit tests and assemble debug APKs
+      - name: Run full release lint, unit tests and debug APK builds
         working-directory: android
         # Robolectric fetches its Android SDK outside Gradle. Avoid repo1 rate limits on hosted runners.
         env:
           JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
         run: |
           ./gradlew \
+            :app:lintRelease \
             :core:test \
             :app:testDebugUnitTest \
             :app:assembleDebug \

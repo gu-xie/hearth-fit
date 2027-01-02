@@ -49,10 +49,11 @@ extension TodayPastFeedSegment.Tone {
 enum TodayTimelineLiveAdapter {
     static func build(
         healthV5: HealthV5Store,
+        today: TodayHealth,
         store: WorkoutStore,
         at liveDate: Date
     ) -> TodayTimelinePresentation {
-        let snapshot = healthV5.snapshot
+        let snapshot = today.snapshot
         let calendar = healthV5.effectiveCalendar
         let dayStart = calendar.startOfDay(for: liveDate)
         let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart.addingTimeInterval(86_400)
@@ -61,59 +62,19 @@ enum TodayTimelineLiveAdapter {
         let needsPerm = snapshot.connection == .permissionMissing
         let goalMinutes = snapshot.bedtime.sleepGoal.minutes
 
-        let repository = healthV5.trendsRepository as? VaultBackedHealthV5TrendsRepository
-        let readings = try? repository?.dailyReadings(from: dayStart, through: dayStart)
-        let daily = readings?[dayStart]
-        let stepsToday = daily?.steps ?? snapshot.activityLoad.steps
-        let recovery = daily?.readiness ?? snapshot.readiness.effectiveScore
-        let window = healthV5.trendsRepository.window(for: .d90)
+        let stepsToday = today.steps
+        let recovery = today.recovery
+        let paired = healthV5.usesCanonicalReplica
         var cards: [TodayPastFeedCardModel] = []
-
-        // 1. Last night's primary sleep (always item #1 when present).
-        var sleepSegments: [TodayPastFeedSegment] = []
-        let hasHistory = !healthV5.sleepHistory.days.isEmpty
-        let primarySleep = hasHistory ? nil : snapshot.primarySleepSelection?.primary
-        let latest = healthV5.sleepHistory.latest
-        let current = latest?.date == healthV5.sleepHistory.days.last?.id
-        let asleep = hasHistory ? (current ? latest?.minutes : nil) : primarySleep?.asleepMinutes ?? daily?.sleepMinutes
-        if let latest {
-            sleepSegments = latest.summarySegments
-            let label = latest.date == healthV5.sleepHistory.days.last?.id ? "Last night" : SleepText.date(latest.date)
+        let night = today.sleep?.night
+        let asleep = night?.minutes
+        let sleepSegments = night?.summarySegments ?? []
+        if let night {
             cards.append(TodayPastFeedCardModel(
-                id: "sleep:overnight", kind: .sleep, timestampLabel: label, sourceLabel: latest.source,
-                title: "Sleep · " + TodayTimelinePresentationBuilder.formatSleepSpaced(latest.minutes),
-                metricSummary: "\(latest.goalPercent)% of goal", strainPoints: 0, takeaway: latest.headline,
+                id: "sleep:overnight", kind: .sleep, timestampLabel: "Last night", sourceLabel: night.source,
+                title: "Sleep · " + TodayTimelinePresentationBuilder.formatSleepSpaced(night.minutes),
+                metricSummary: "\(night.goalPercent)% of goal", strainPoints: 0, takeaway: night.headline,
                 segments: sleepSegments, hourlyBars: [], mergeStatus: .none, detailTarget: .sleep, workoutID: nil
-            ))
-        } else if let primary = primarySleep, primary.asleepMinutes > 0 {
-            sleepSegments = buildSleepSegments(from: primary)
-            let pct = Int((Double(primary.asleepMinutes) / Double(max(goalMinutes, 1)) * 100.0).rounded())
-            let goalShort = TodayTimelinePresentationBuilder.formatGoalShort(goalMinutes)
-            let timeLabel = snapshot.wakeTimeText ?? (isOffline ? "Yesterday" : "Last night")
-            cards.append(TodayPastFeedCardModel(
-                id: "sleep:\(primary.id)",
-                kind: .sleep,
-                timestampLabel: isOffline ? "Yesterday · Cached" : timeLabel,
-                sourceLabel: isOffline ? "Cached" : "Last night",
-                title: "Sleep · \(primary.formattedAsleep)",
-                metricSummary: "\(pct)% of \(goalShort)",
-                strainPoints: 0.0,
-                takeaway: snapshot.primarySleepSelection?.reasonText,
-                segments: sleepSegments,
-                hourlyBars: [],
-                mergeStatus: .none,
-                detailTarget: .sleep,
-                workoutID: nil
-            ))
-        }
-
-        if latest == nil, primarySleep == nil, let asleep, asleep > 0, !needsPerm {
-            cards.append(TodayPastFeedCardModel(
-                id: "sleep:overnight", kind: .sleep, timestampLabel: "Last night", sourceLabel: "Health",
-                title: "Sleep · " + TodayTimelinePresentationBuilder.formatSleepSpaced(asleep),
-                metricSummary: "Goal " + TodayTimelinePresentationBuilder.formatGoalShort(goalMinutes),
-                strainPoints: 0, takeaway: nil, segments: [], hourlyBars: [], mergeStatus: .none,
-                detailTarget: .sleep, workoutID: nil
             ))
         }
 
@@ -123,7 +84,7 @@ enum TodayTimelineLiveAdapter {
         var starts = [String: Date]()
         // The import feed below owns cardio visibility, local decisions and raw strain.
         let cardioIDs = store.health.cardioImportIDs
-        for item in snapshot.activityLoad.workouts {
+        for item in snapshot.activityLoad.workouts where !paired {
             let recording = snapshot.canonicalWorkouts.first { $0.id == item.id }
             if cardioIDs.contains(item.id.lowercased()) ||
                 recording?.recordings.contains(where: { cardioIDs.contains($0.id.lowercased()) }) == true { continue }
@@ -164,8 +125,8 @@ enum TodayTimelineLiveAdapter {
         // Include today's local Hearth Fit completed sessions / imported workouts if not already in activityLoad.
         let localSnapshot = TodayTimelineBuilder.build(
             now: liveDate,
-            sessions: store.log.history,
-            importedWorkouts: store.health.workouts,
+            sessions: store.displayLog.history,
+            importedWorkouts: store.displayWorkouts,
             sleepSessions: [],
             stepsToday: nil,
             sleepGoalMinutes: goalMinutes,
@@ -182,7 +143,7 @@ enum TodayTimelineLiveAdapter {
                                    source: item.sourceName, strain: roundedStrain, workoutID: item.importedWorkoutId?.uuidString))
                 continue
             }
-            let workout = item.importedWorkoutId.flatMap { id in store.health.workouts.first { $0.id == id } }
+            let workout = item.importedWorkoutId.flatMap { id in store.displayWorkouts.first { $0.id == id } }
             let isStrength = item.kind == .hearthFitSession || workout?.activity == .strength || workout?.activity == .core
             cards.append(TodayPastFeedCardModel(
                 id: item.id,
@@ -195,7 +156,7 @@ enum TodayTimelineLiveAdapter {
                 takeaway: workout?.averageHeartRate.map { "Average heart rate · \(Int($0.rounded())) bpm" },
                 segments: TodayPastFeedSegment.zones(workout?.heartRateZones),
                 hourlyBars: [],
-                mergeStatus: (isStrength && item.importedWorkoutId != nil)
+                mergeStatus: (isStrength && item.importedWorkoutId != nil && item.sessionId != nil)
                     ? .merged(summary: "Merged watch + Hearth Fit · 1 tap to review")
                     : .none,
                 detailTarget: .strain,
@@ -242,8 +203,6 @@ enum TodayTimelineLiveAdapter {
             ))
         }
 
-        // 4. Recovery & Sleep ring states + historical fallback (so tapping any ring ALWAYS opens
-        //    the latest completed reading rather than an empty today).
         let recoveryState: TodayRingState = {
             if let score = recovery {
                 return .available(
@@ -251,9 +210,10 @@ enum TodayTimelineLiveAdapter {
                     target: 100.0,
                     progress: Double(score) / 100.0,
                     displayValue: "\(score)",
-                    subtitle: snapshot.readinessBand.badgeText
+                    subtitle: today.band.badgeText
                 )
             }
+            if paired && night == nil { return .missing(cause: "No sleep recorded last night") }
             let cause = snapshot.readiness.missingReasonsText
                 ?? snapshot.readiness.firstWeekSubtitle
                 ?? (needsPerm ? "Health permission needed" : "Building baseline")
@@ -261,7 +221,7 @@ enum TodayTimelineLiveAdapter {
         }()
 
         let sleepState: TodayRingState = {
-            if let asleep, asleep > 0, !needsPerm {
+            if let asleep, asleep > 0 {
                 return .available(
                     value: Double(asleep),
                     target: Double(goalMinutes),
@@ -273,18 +233,8 @@ enum TodayTimelineLiveAdapter {
             return .missing(cause: snapshot.sleepUnavailableReason ?? "No sleep recorded last night")
         }()
 
-        let historicalRecovery = window.readiness.points.last { $0.value != nil && ($0.day ?? .distantFuture) < dayStart }.flatMap { point in
-            point.value.map { (score: Int($0.rounded()), dateLabel: point.label + (isOffline ? " · Cached" : " · Latest reading")) }
-        }
-        let historicalSleep = hasHistory ? latest.map {
-            (asleepMinutes: $0.minutes, dateLabel: SleepText.date($0.date), source: $0.source)
-        } : window.sleepHours.points.last { ($0.value ?? 0) > 0 && ($0.day ?? .distantFuture) < dayStart }.flatMap { point in
-            point.value.map { (asleepMinutes: Int(($0 * 60).rounded()), dateLabel: point.label + (isOffline ? " · Cached" : " · Latest reading"), source: "Overnight sleep") }
-        }
-
-        let recoveryScoreInt = recovery
         let strainTarget = TodayScorecardConfig.strainTarget(
-            forRecovery: recoveryScoreInt,
+            forRecovery: recovery,
             baselineAverageLoad: snapshot.activityLoad.sevenDayAverage
         )
 
@@ -314,21 +264,22 @@ enum TodayTimelineLiveAdapter {
             return snapshot.rhr.unavailableReason
         }()
 
-        let priorLoad = window.activityLoad.points.last {
+        let priorLoad = paired ? nil : healthV5.trendsRepository.window(for: .d90).activityLoad.points.last {
             $0.value != nil && ($0.day ?? .distantFuture) < dayStart
         }
         return TodayTimelinePresentationBuilder.assemblePresentation(
             cards: cards,
             hasStepsSignal: (stepsToday ?? 0) > 0,
             historicalStrain: priorLoad.flatMap { point in point.value.map { ($0, point.label + (isOffline ? " · Cached" : " · Latest reading")) } },
+            useReplica: paired,
+            strainMilli: today.replicaDay?.strainMilli,
             wakeTime: snapshot.wakeTimeText,
             recoveryState: recoveryState,
             sleepState: sleepState,
             strainTarget: strainTarget,
             recoveryUsualRange: snapshot.readiness.usualRange,
             recoveryUsualMedian: snapshot.readiness.usualMedian,
-            historicalRecovery: historicalRecovery,
-            historicalSleep: historicalSleep,
+            missingLastNight: night == nil,
             baselineNights: min(snapshot.readiness.recordedNights + 1, 7),
             needsHealthPermission: needsPerm,
             isOffline: isOffline,
@@ -646,8 +597,8 @@ struct TodayScorecardHeroView: View {
                     Text(ring.subtitle)
                         .font(.caption2.weight(.semibold).monospacedDigit())
                         .foregroundStyle(ring.tone.subtitleColor)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -673,8 +624,9 @@ struct TodayScorecardHeroView: View {
                 Text(ring.subtitle)
                     .font(.caption2.weight(.semibold).monospacedDigit())
                     .foregroundStyle(ring.tone.subtitleColor)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity, minHeight: 46)
             .contentShape(Rectangle())

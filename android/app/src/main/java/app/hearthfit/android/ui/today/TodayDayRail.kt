@@ -42,7 +42,6 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsNone
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.PushPin
@@ -112,9 +111,11 @@ import app.hearthfit.android.platform.HealthV5ReminderTime
 import app.hearthfit.android.platform.MorningReminderNotification
 import app.hearthfit.android.ui.LiveCoachRequest
 import app.hearthfit.android.ui.LocalAppActions
+import app.hearthfit.android.ui.StartWorkoutClearance
 import app.hearthfit.android.ui.health.ActionChip
 import app.hearthfit.android.ui.health.ActionChipStyle
 import app.hearthfit.android.ui.health.BedtimeTokenPill
+import app.hearthfit.android.ui.health.forToday
 import app.hearthfit.android.ui.health.ChamferedPlate
 import app.hearthfit.android.ui.health.ColorBlindReadinessBadge
 import app.hearthfit.android.ui.health.DailyActivityLoadBar
@@ -149,7 +150,6 @@ import app.hearthfit.android.ui.health.resolveLocalConflict
 import app.hearthfit.android.ui.health.reviewWorkout
 import app.hearthfit.android.ui.health.separateWorkout
 import app.hearthfit.android.ui.theme.Brand
-import app.hearthfit.android.ui.theme.MainActionButton
 import app.hearthfit.android.ui.theme.PlateShape
 import app.hearthfit.android.ui.theme.Rule
 import app.hearthfit.android.ui.theme.WrapRow
@@ -228,17 +228,18 @@ internal fun TodayDayRail(
         TodayWorkoutControlsHelper.computeWorkoutStats(store, snapshot, gym)
     }
     val planTitle = TodayWorkoutControlsHelper.splitTitle(store, snapshot)
-    val readinessScore = healthUi.readinessScore
+    val time = rememberTodayTime(clock)
+    val today = remember(healthUi, time) { healthUi.forToday(time.instant, time.zone) }
+    val readinessScore = today.readinessScore
     val scoreDate = healthUi.scoreDate
     val canUseLighter = store.canUseLighterPlan(readinessScore, scoreDate)
     val canUndoLighter = store.canUndoLighterPlan
     val effectiveIsRestDay = healthUi.edgeDayMode == EdgeDayMode.RestDay || snapshot.dayPlanOverride == DayPlanKind.rest
     val isCardioDay = snapshot.dayPlanOverride == DayPlanKind.cardio
-    val wakeRationale = remember(healthUi, effectiveIsRestDay) {
-        buildWakeRationale(healthUi, effectiveIsRestDay)
+    val wakeRationale = remember(today, effectiveIsRestDay) {
+        buildWakeRationale(today, effectiveIsRestDay)
     }
 
-    val time = rememberTodayTime(clock)
     val mergeCard: (app.hearthfit.core.TodayPastFeedCardModel) -> Unit = { card ->
         healthUi.reviewWorkouts.firstOrNull { it.conflict == null && card.workoutId in it.ids }?.let { workout ->
             onCoreChange { it.mergeWorkout(workout.ids) }
@@ -247,7 +248,7 @@ internal fun TodayDayRail(
     }
     val imports by store.health.state.collectAsState()
     val timelinePresentation = remember(healthUi, snapshot.revision, time, imports) {
-        AndroidTodayTimelineAdapter.build(healthUi, store, time)
+        AndroidTodayTimelineAdapter.build(healthUi, store, time, today)
     }
     // Today's recorded activity affects the verdict, never the scheduled workout controls.
     val showRest = timelinePresentation.isRecordedRest ||
@@ -266,7 +267,8 @@ internal fun TodayDayRail(
     var selectedRingDetail by remember { mutableStateOf<TodayRingKind?>(null) }
     val selectRing: (TodayRingKind) -> Unit = { ring ->
         selectedCard = null
-        if (ring == TodayRingKind.Sleep && openSleep != null) openSleep(null)
+        val night = today.overnight?.night
+        if (ring == TodayRingKind.Sleep && openSleep != null && night != null) openSleep(night.date)
         else selectedRingDetail = ring
     }
     val selectCard: (app.hearthfit.core.TodayPastFeedCardModel) -> Unit = { card ->
@@ -296,7 +298,7 @@ internal fun TodayDayRail(
         }
     }
 
-    val heroVerdictTone = when (healthUi.readinessBand) {
+    val heroVerdictTone = when (today.readinessBand) {
         ReadinessBand.High -> TodayRingVisualTone.High
         ReadinessBand.Steady -> TodayRingVisualTone.Moderate
         ReadinessBand.Lower -> TodayRingVisualTone.Low
@@ -437,16 +439,16 @@ internal fun TodayDayRail(
 
     val eveningStops: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
         // 7. Bedtime Stop
-        val bedtimeText = healthUi.resolvedBedtimeLabel ?: "—"
-        val bedtimeRailLabel = healthUi.resolvedBedtimeLabel?.uppercase(Locale.US)?.replace(" ", "\n")
-            ?: "Tonight"
+        val bedtimeText = today.resolvedBedtimeLabel ?: "–"
+        val bedtimeRailLabel = today.resolvedBedtimeLabel?.uppercase(Locale.US)?.replace(" ", "\n")
+            ?: "–"
         DayRailStop(
             timeLabel = bedtimeRailLabel,
             isActive = healthUi.dayPhase == DayPhase.Evening,
             nodeColor = colors.dayRail.bedtimeTokenFg,
             accessibilityLabel = HealthV5Copy.bedtimeStopA11yLabel(
-                bedtimeText = healthUi.resolvedBedtimeLabel ?: "unavailable",
-                surfaceSubtitle = healthUi.bedtimeSurfaceSubtitle,
+                bedtimeText = today.resolvedBedtimeLabel ?: "unavailable",
+                surfaceSubtitle = today.bedtimeSurfaceSubtitle,
                 goalHoursLabel = healthUi.sleepGoalHoursLabel,
             ),
         ) {
@@ -506,7 +508,7 @@ internal fun TodayDayRail(
                     )
                 }
                 Text(
-                    text = healthUi.bedtimeSurfaceSubtitle,
+                    text = today.bedtimeSurfaceSubtitle,
                     style = HealthType.caption,
                     color = Brand.secondary,
                 )
@@ -1138,34 +1140,18 @@ internal fun TodayDayRail(
                                 lineSpacing = HealthLayout.space2,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                MainActionButton(
-                                    onClick = {
-                                        if (isCardioDay) {
-                                            showCardioRecordDialog = true
-                                        } else {
-                                            onStartWorkout()
-                                        }
+                                ActionChip(
+                                    text = when {
+                                        isCardioDay -> "Start cardio"
+                                        store.needsWeights -> "Review weights"
+                                        else -> "+ Log a set"
                                     },
-                                    modifier = Modifier.testTag("today.startWorkout"),
-                                ) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PlayArrow,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Text(
-                                            when {
-                                                isCardioDay -> "Start cardio"
-                                                store.needsWeights -> "Review weights"
-                                                else -> "+ Log a set"
-                                            },
-                                        )
-                                    }
-                                }
+                                    onClick = {
+                                        if (isCardioDay) showCardioRecordDialog = true else onStartWorkout()
+                                    },
+                                    style = ActionChipStyle.Secondary,
+                                    testTag = "today.startWorkout",
+                                )
                                 if (!isCardioDay) {
                                     ActionChip(
                                         text = "Guide",
@@ -1430,24 +1416,18 @@ internal fun TodayDayRail(
                                 lineSpacing = HealthLayout.space2,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                MainActionButton(
-                                    onClick = {
-                                        if (isCardioDay) {
-                                            showCardioRecordDialog = true
-                                        } else {
-                                            onStartWorkout()
-                                        }
+                                ActionChip(
+                                    text = when {
+                                        isCardioDay -> "Start cardio"
+                                        store.needsWeights -> "Review weights"
+                                        else -> "+ Log a set"
                                     },
-                                    modifier = Modifier.testTag("today.startWorkout"),
-                                ) {
-                                    Text(
-                                        when {
-                                            isCardioDay -> "Start cardio"
-                                            store.needsWeights -> "Review weights"
-                                            else -> "+ Log a set"
-                                        },
-                                    )
-                                }
+                                    onClick = {
+                                        if (isCardioDay) showCardioRecordDialog = true else onStartWorkout()
+                                    },
+                                    style = ActionChipStyle.Secondary,
+                                    testTag = "today.startWorkout",
+                                )
                                 if (!isCardioDay && !effectiveIsRestDay) {
                                     ActionChip(
                                         text = "Guide",
@@ -1796,7 +1776,7 @@ internal fun TodayDayRail(
                         verdictTone = heroVerdictTone,
                         reasonText = heroReasonText,
                         baselineNights = healthUi.effectiveBaselineNights,
-                        showBaselineDots = healthUi.readinessBand == ReadinessBand.Building && readinessScore == null,
+                        showBaselineDots = today.readinessBand == ReadinessBand.Building && readinessScore == null,
                         showBaselineReadyBar = healthUi.firstWeek?.nightSevenJustArrived == true,
                         primaryActionLabel = heroPrimaryLinkLabel,
                         whyButtonLabel = if (canShowWakeWhy) {
@@ -1809,7 +1789,7 @@ internal fun TodayDayRail(
                         isCollapsed = collapseState.isCollapsed,
                         onPrimaryAction = handleHeroPrimaryAction,
                         onWhyAction = {
-                            if (canShowWakeWhy) {
+                            if (today.overnight?.night != null && readinessScore == healthUi.readinessScore && canShowWakeWhy) {
                                 onUiChange(healthUi.openWhy(WhyTopic.Readiness))
                             } else {
                                 selectedRingDetail = TodayRingKind.Recovery
@@ -1857,7 +1837,7 @@ internal fun TodayDayRail(
                             verdictTone = heroVerdictTone,
                             reasonText = heroReasonText,
                             baselineNights = healthUi.effectiveBaselineNights,
-                            showBaselineDots = healthUi.readinessBand == ReadinessBand.Building && readinessScore == null,
+                            showBaselineDots = today.readinessBand == ReadinessBand.Building && readinessScore == null,
                             showBaselineReadyBar = healthUi.firstWeek?.nightSevenJustArrived == true,
                             primaryActionLabel = heroPrimaryLinkLabel,
                             whyButtonLabel = if (canShowWakeWhy) {
@@ -1883,7 +1863,8 @@ internal fun TodayDayRail(
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .verticalScroll(leftScroll),
+                                .verticalScroll(leftScroll)
+                                .padding(bottom = StartWorkoutClearance),
                         ) {
                             TodayPastTimelineSection(
                                 presentation = timelinePresentation,
@@ -1922,7 +1903,8 @@ internal fun TodayDayRail(
                             .fillMaxHeight()
                             .testTag("duo.today.trailing")
                             .verticalScroll(scrollState)
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 8.dp, bottom = StartWorkoutClearance),
                         verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
                     ) {
                         val activeRing = selectedRingDetail
@@ -1995,9 +1977,9 @@ internal fun TodayDayRail(
                             .padding(
                                 top = 2.dp,
                                 bottom = if (healthUi.toastMessage != null || healthUi.canUndo) {
-                                    HealthLayout.scrollBottomClearance + 76.dp
+                                    StartWorkoutClearance + 76.dp
                                 } else {
-                                    HealthLayout.scrollBottomClearance
+                                    StartWorkoutClearance
                                 },
                             ),
                         verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
@@ -2043,7 +2025,7 @@ internal fun TodayDayRail(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 14.dp, bottom = 16.dp)
+                    .padding(end = StartWorkoutClearance, bottom = 16.dp)
                     .defaultMinSize(minHeight = 38.dp)
                     .clip(CircleShape)
                     .background(Brand.raised)
@@ -2072,7 +2054,8 @@ internal fun TodayDayRail(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(bottom = StartWorkoutClearance),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(
@@ -2976,12 +2959,13 @@ private fun buildWakeRationale(
     healthUi: HealthV5UiState,
     isRestDay: Boolean,
 ): String {
+    val night = healthUi.overnight?.night ?: return app.hearthfit.core.MISSING_LAST_NIGHT
     val firstWeek = healthUi.firstWeek
     if (firstWeek != null && healthUi.readinessScore == null) {
         return when {
             firstWeek.recordedNights == 0 -> "${firstWeek.subtitle} · ${HealthV5Copy.FIRST_WEEK_WAITING_FIRST_NIGHT}"
             else -> {
-                val sleepPart = healthUi.core.day?.mainSleep?.asleepMinutes?.let {
+                val sleepPart = night.minutes.let {
                     " · Slept ${it / 60}h ${it % 60}m last night"
                 }.orEmpty()
                 "${firstWeek.subtitle}$sleepPart"

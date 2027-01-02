@@ -291,6 +291,8 @@ data class TodayTimelinePresentation(
         get() = strainRingTotal?.let(TodayStrainFormatter::format) ?: "—"
 }
 
+const val MISSING_LAST_NIGHT = "No sleep recorded last night"
+
 object TodayTimelinePresentationBuilder {
     private val defaultTimeFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("h:mm a", Locale.US)
@@ -450,6 +452,7 @@ object TodayTimelinePresentationBuilder {
         recoveryUsualMedian: Int? = null,
         historicalRecovery: TodayHistoricalRecovery? = null,
         historicalSleep: TodayHistoricalSleep? = null,
+        missingLastNight: Boolean = false,
         baselineNights: Int? = null,
         needsHealthPermission: Boolean = false,
         isOffline: Boolean = false,
@@ -464,6 +467,12 @@ object TodayTimelinePresentationBuilder {
         val rawCardSum = cards.sumOf { TodayStrainFormatter.roundTenth(it.strainPoints) }
         val strainRingTotal = if (hasStrainActivity) TodayStrainFormatter.roundTenth(rawCardSum) else null
 
+        fun emptyNightRing(kind: TodayRingKind) = TodayRingDisplayModel(
+            kind = kind, title = kind.title, centerValue = "–", subtitle = MISSING_LAST_NIGHT,
+            progress = 0.0, isDashed = true, tone = TodayRingVisualTone.Unavailable,
+            latestReadingLabel = MISSING_LAST_NIGHT, accessibilityLabel = "${kind.title} ring: $MISSING_LAST_NIGHT.",
+            accessibilityHint = "Double tap for details.",
+        )
         val overnight = (wakeTime?.let { "Last night · $it" } ?: "Last night") + if (isOffline) " · Cached" else ""
         val previousLoad = historicalStrain.takeIf { strainRingTotal == null }
         val resolvedRecoveryScore: Int?
@@ -476,7 +485,7 @@ object TodayTimelinePresentationBuilder {
                 recoveryIsHistorical = isOffline
             }
             is TodayRingState.Missing -> {
-                if (historicalRecovery != null && !needsHealthPermission) {
+                if (historicalRecovery != null && !missingLastNight && !needsHealthPermission) {
                     resolvedRecoveryScore = historicalRecovery.score
                     recoveryReadingLabel = historicalRecovery.dateLabel
                     recoveryIsHistorical = true
@@ -512,6 +521,10 @@ object TodayTimelinePresentationBuilder {
                 accessibilityLabel = "Recovery ring: $resolvedRecoveryScore out of 100, $bandTitle, $recoveryReadingLabel.",
                 accessibilityHint = "Double tap for breakdown and usual range.",
             )
+        } else if (missingLastNight) {
+            recoveryBandGlyph = null
+            recoveryBandTitle = null
+            recoveryRing = emptyNightRing(TodayRingKind.Recovery)
         } else if (needsHealthPermission) {
             recoveryBandGlyph = "○"
             recoveryBandTitle = "No access"
@@ -612,7 +625,7 @@ object TodayTimelinePresentationBuilder {
                 sleepIsHistorical = isOffline
             }
             is TodayRingState.Missing -> {
-                if (historicalSleep != null && !needsHealthPermission) {
+                if (historicalSleep != null && !missingLastNight && !needsHealthPermission) {
                     resolvedSleepMinutes = historicalSleep.asleepMinutes
                     sleepReadingLabel = historicalSleep.dateLabel
                     sleepSourceNote = historicalSleep.source
@@ -643,6 +656,8 @@ object TodayTimelinePresentationBuilder {
                 accessibilityLabel = "Sleep ring: $full of $goalShort goal, $sleepReadingLabel.",
                 accessibilityHint = "Double tap for sleep stages.",
             )
+        } else if (missingLastNight) {
+            emptyNightRing(TodayRingKind.Sleep)
         } else if (needsHealthPermission) {
             TodayRingDisplayModel(
                 kind = TodayRingKind.Sleep,
@@ -682,6 +697,7 @@ object TodayTimelinePresentationBuilder {
                 "Score $resolvedRecoveryScore sits $relation your usual range ($recoveryUsualLow–$recoveryUsualHigh)."
             }
             resolvedRecoveryScore != null -> "Training estimate from overnight HRV, resting heart rate, and sleep."
+            missingLastNight -> MISSING_LAST_NIGHT
             needsHealthPermission -> "Allow read access to HRV, Resting HR, and Sleep to calculate Recovery."
             else -> "Recovery needs 7 overnight readings before showing a score. Never guessed or zeroed."
         }
@@ -767,12 +783,12 @@ object TodayTimelinePresentationBuilder {
         }
         val sleepDetail = TodayLatestReadingDetail(
             kind = TodayRingKind.Sleep,
-            title = "Sleep · ${resolvedSleepMinutes?.let(::formatSleepSpaced) ?: "—"}",
+            title = "Sleep · ${resolvedSleepMinutes?.let(::formatSleepSpaced) ?: sleepRing.centerValue}",
             readingTimestampLabel = sleepRing.latestReadingLabel,
             summary = resolvedSleepMinutes?.let { mins ->
                 val pct = round(mins.toDouble() / sleepGoalMinutes.coerceAtLeast(1) * 100.0).toInt()
                 "${formatSleepSpaced(mins)} recorded ($pct% of your $goalShort sleep goal)."
-            } ?: if (needsHealthPermission) {
+            } ?: if (missingLastNight) MISSING_LAST_NIGHT else if (needsHealthPermission) {
                 "Grant Sleep read access to see nightly sleep stages and bedtime targets."
             } else {
                 "No overnight sleep recorded yet."
@@ -781,7 +797,7 @@ object TodayTimelinePresentationBuilder {
             needsPermission = needsHealthPermission && resolvedSleepMinutes == null,
             rows = sleepRows,
             sleepStageSegments = sleepStages,
-            footerNote = sleepSourceNote,
+            footerNote = if (missingLastNight) "" else sleepSourceNote,
         )
 
         val completedSessionCount = cards.count { it.countsAsCompletedSession }

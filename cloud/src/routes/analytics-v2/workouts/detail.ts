@@ -112,6 +112,8 @@ function renderDetail(host,d,state,change,onExercise) {
     body.append(streams(w,d.cardio,state.units));
     if (d.tomorrow) body.append(box("call",box("between",bold("Tomorrow’s Call"),label("Non-binding suggestion")),note(title(d.tomorrow))));
   }
+  if (w.hr_sources?.length) body.append(note("Heart rate · "+w.hr_sources.join(", ")+
+    " · "+show(w.avg," bpm average")+" · "+show(w.peak," bpm peak")+" · "+w.hr_samples+" samples"));
   if (w.possible_duplicate) body.append(box("tile","Possible duplicate · Review on your phone."));
   body.append(box("between",note("Sources · "+w.sources.join(", ")),note("Read-only · Edit on phone")));
   host.replaceChildren(body);
