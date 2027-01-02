@@ -9,9 +9,7 @@ import app.hearthfit.android.platform.RawHrvSampleDto
 import app.hearthfit.android.platform.RawWorkoutDto
 import java.io.File
 import java.io.IOException
-import java.time.LocalDate
 import java.time.ZoneOffset.UTC
-import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -31,13 +29,10 @@ import org.junit.rules.TemporaryFolder
 
 class MergedHistoryTest {
     @get:Rule val folder = TemporaryFolder()
-    private val today = LocalDate.parse("2026-12-31")
-    private val first = today.minusDays(364)
     private val phone = E2eeKeypair.generate()
     private val vault = E2eeKeypair.generate()
     private val peer = PulseBridgeE2eeV2Codec(vault, phone.publicHex(), "phone")
     private val queries = mutableListOf<String>()
-    private var interrupt = false
     private var status = 200
     private var plaintext = false
     private var pushed = ""
@@ -50,8 +45,6 @@ class MergedHistoryTest {
             assertEquals("Bearer synthetic", request.header("Authorization"))
             val path = request.url.encodedPath.removePrefix(prefix)
             val body = Buffer().apply { request.body?.writeTo(this) }.readByteArray()
-            val from = request.url.queryParameter("from")
-            val through = request.url.queryParameter("through")
             val response = when (path) {
                 "/history-progress" -> {
                     reported = body.decodeToString()
@@ -64,27 +57,9 @@ class MergedHistoryTest {
                     if (path == VAULT_CANONICAL_HEALTH_PATH) healthAck
                     else """{"batch_id":$id,"accepted_workouts":1,"processed_deletions":0}"""
                 }
-                VAULT_FEED_PATH -> {
-                    val time = today.atStartOfDay(UTC).toInstant().toEpochMilli()
-                    val winner = """{"id":"joined","title":"synthetic-run","start_ms":$time,"duration_ms":600000,
-                        "source_keys":[{"ecosystem":"ios"},{"ecosystem":"android"}]}"""
-                    """{"vault_revision":5,"read_only_health":true,"earliest_history_date":"$first",
-                        "canonical_workouts":[$winner,$winner]}"""
-                }
-                VAULT_CANONICAL_TRENDS_PATH -> {
-                    queries.add(requireNotNull(through))
-                    val date = LocalDate.parse(from)
-                    val span = ChronoUnit.DAYS.between(date, LocalDate.parse(through)) + 1
-                    assertTrue(span in 1..90L)
-                    val days = (0L until span).joinToString(",") {
-                        """{"date":"${date.plusDays(it)}","steps":1200,"hrv":[{"device_id":"watch","method":"sdnn","value_ms":60}]}"""
-                    }
-                    """{"from":"$from","through":"$through","days":[$days]}"""
-                }
-                VAULT_CANONICAL_HEALTH_SLEEP_PATH -> {
-                    if (interrupt && queries.size == 2) throw IOException("offline")
-                    val night = """{"date":"$from","start_ms":1000,"end_ms":10000,"asleep_duration_ms":9000}"""
-                    """{"from":"$from","through":"$through","days":[{"date":"$from","main_sleep":$night,"naps":[$night]}]}"""
+                "/api/v1/sync/canonical/v1/snapshot", "/api/v1/sync/canonical/v1/changes" -> {
+                    queries.add(request.url.queryParameter("cursor").orEmpty())
+                    "{}"
                 }
                 else -> error("Unexpected request")
             }
@@ -103,7 +78,7 @@ class MergedHistoryTest {
     }
 
     @Test
-    fun encryptedYearSurvivesInterruptionAndOfflineRestartUntilUnlink() = runBlocking {
+    fun ingestCheckpointSurvivesRestartUntilUnlink() = runBlocking {
         val backend = PhoneE2eeKeyStoreTest.InMemoryAesGcmKeystoreBackend()
         val dir = File(folder.root, "history")
         val store = HistoryCache(dir, backend)
@@ -112,26 +87,9 @@ class MergedHistoryTest {
             "heart_rate" to HistoryCursor(0, 100, 1, 2, "provider-token", "page"),
         ))
         store.save(id, checkpoint)
-        suspend fun refresh() = client().readMergedHistory(store.timeline(id), today, 480, UTC) { store.save(id, it) }
-        interrupt = true
-        assertTrue(runCatching { refresh() }.exceptionOrNull() is IOException)
-        assertEquals(90, store.timeline(id).days.size)
-        interrupt = false
-        refresh()
-        assertEquals(6, queries.size)
-        assertEquals(queries[1], queries[2])
-        refresh()
-        assertEquals(6, queries.size)
         val restarted = HistoryCache(dir, backend)
-        val days = restarted.timeline(id).days
-        assertEquals(365, days.size)
-        assertEquals(first.toString(), days.last().date)
-        assertEquals(1, days.sumOf { it.workouts.size })
-        assertEquals("synthetic-run", days.first().workouts.single().title)
-        assertEquals(60, days.last().summary?.hrv?.get(HrvKey("watch", HrvMethod.SDNN)))
-        assertEquals(1, days.last().sleep?.naps?.size)
         assertEquals(checkpoint, restarted.checkpoint(id))
-        assertTrue(restarted.timeline("other/key").days.isEmpty())
+        assertEquals(HistoryCheckpoint(), restarted.checkpoint("other/key"))
         dir.listFiles()!!.forEach {
             assertFalse(it.readBytes().decodeToString().contains("synthetic-run"))
             assertFalse(it.readBytes().decodeToString().contains("provider-token"))
@@ -139,11 +97,11 @@ class MergedHistoryTest {
         restarted.clear()
         assertFalse(dir.exists())
         assertNull(backend.key)
-        assertTrue(store.timeline(id).days.isEmpty())
+        assertEquals(HistoryCheckpoint(), store.checkpoint(id))
     }
 
     @Test
-    fun encryptedUploadChecksBalanceAndPublishesRecentPageBeforeOlderDownloads() = runBlocking {
+    fun encryptedUploadChecksBalanceBeforeReadingChanges() = runBlocking {
         val client = client()
         val sample = RawHrvSampleDto(originRecordId = "synthetic", deviceId = "watch", deviceKind = "watch",
             originatingApp = "fixture", recordedAtIso = "2026-12-31T07:00:00Z", value = 42.0)
@@ -154,14 +112,8 @@ class MergedHistoryTest {
         assertEquals(1, client.uploadHealthBatch(batch).getOrThrow().acceptedHrv)
         val wire = Json.parseToJsonElement(pushed).jsonObject.getValue("hrv_samples").jsonArray.single()
         assertEquals("rmssd", wire.jsonObject.getValue("method").jsonPrimitive.content)
-        var timeline = MergedHistory()
-        client.readMergedHistory(timeline, today, 480, UTC, recentOnly = true) { timeline = it }
-        assertEquals(1, queries.size)
-        assertEquals(90, timeline.days.size)
-        assertNotNull(timeline.nextThrough)
-        client.readMergedHistory(timeline, today, 480, UTC) { timeline = it }
-        assertEquals(365, timeline.days.size)
-        assertEquals(1, queries.count { it == today.toString() })
+        client.replicaPage(ReplicaPosition(changes = "after-receipt"))
+        assertEquals(listOf("after-receipt"), queries)
     }
 
     @Test
@@ -188,9 +140,12 @@ class MergedHistoryTest {
 
     @Test
     fun rejectsPlaintextAndSurfacesRevocation() {
+        val cursor = "opaque?+/%=#"
+        assertEquals("{}", client().replicaPage(ReplicaPosition(changes = cursor)))
+        assertEquals(listOf(cursor), queries)
         plaintext = true
-        assertTrue(runCatching { client().historyFeed(today) }.exceptionOrNull() is IOException)
+        assertTrue(runCatching { client().replicaPage(ReplicaPosition()) }.exceptionOrNull() is IOException)
         status = 401
-        assertTrue(runCatching { client().historyFeed(today) }.exceptionOrNull() is VaultSyncRevokedException)
+        assertTrue(runCatching { client().replicaPage(ReplicaPosition()) }.exceptionOrNull() is VaultSyncRevokedException)
     }
 }

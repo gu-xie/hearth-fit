@@ -173,7 +173,7 @@ class AndroidTrainingSyncControllerTest {
             paths.add(path)
             check(request.method == "GET")
             val body = when (path) {
-                VAULT_FEED_PATH -> """{"vault_revision":1,"read_only_health":true,"canonical_workouts":[]}"""
+                "/api/v1/sync/canonical/v1/changes" -> """{"vault_revision":1,"read_only_health":true,"canonical_workouts":[]}"""
                 pull -> {
                     val since = request.url.queryParameter("since_revision")
                     """{"current_revision":1,"since_revision":$since,"open_conflicts":[$open]}"""
@@ -192,7 +192,7 @@ class AndroidTrainingSyncControllerTest {
             creds.baseUrl.toHttpUrl(), { creds.relayBearer }, phone, vault.publicHex(), device, client,
         )
         val date = today.atZone(ZoneOffset.UTC).toLocalDate()
-        val cached = MergedHistory(revision = 1, through = date.toString(), goal = 480, zone = "Z", syncedAtMs = 1)
+        val cached = ReplicaPosition(revision = 1, changes = "existing")
         var now = today
         val controller = AndroidTrainingSyncController.fromCredentials(
             store = WorkoutStore(LocalLog(folder.root.resolve("unlock.json"))),
@@ -208,10 +208,10 @@ class AndroidTrainingSyncControllerTest {
                 now = now.plusSeconds(30)
                 val previous = controller.lastSyncedAt.value
                 if (refreshTrendsOnResume(trends, controller)) reloadTrends(trends, date) {}
-                history.readMergedHistory(cached, date, 480, ZoneOffset.UTC) { error("Unchanged feed") }
+                history.replicaPage(cached)
                 controller.syncNow(TrainingSyncTrigger.ForegroundResume).getOrThrow()
                 if (controller.lastSyncedAt.value != previous) assertTrue(reloadTrends(trends, date) {})
-                assertEquals(listOf(VAULT_FEED_PATH, pull, keys, VAULT_CANONICAL_TRENDS_PATH).sorted(), paths.sorted())
+                assertEquals(listOf("/api/v1/sync/canonical/v1/changes", pull, keys, VAULT_CANONICAL_TRENDS_PATH).sorted(), paths.sorted())
                 val choices = controller.openVaultConflicts.value
                 if (open.isNotEmpty()) {
                     assertEquals("Tablet", choices.single().acceptedDeviceLabel)

@@ -9,6 +9,7 @@ import app.hearthfit.android.platform.IngestCounts
 import app.hearthfit.android.platform.historyTypes
 import app.hearthfit.android.platform.verifiedFor
 import app.hearthfit.core.HealthConnectTypeStatus
+import app.hearthfit.core.TrainingSyncQueueStore
 import java.io.File
 import java.io.IOException
 import java.time.Instant
@@ -45,21 +46,27 @@ internal data class HistoryState(
     val receipts: Map<String, IngestCounts> = emptyMap(),
     val syncedAtMs: Long? = null,
     val successAtMs: Long? = null,
+    val replica: CanonicalReplica? = null,
+    val home: ReplicaHome? = null,
+    val publication: Long = 0,
     val days: List<MergedDay> = emptyList(),
 )
 
 /** One application-scoped job per pairing. A response in flight at unlink cannot repopulate
  * the cache or revoke a replacement device. Foreground and network events coalesce. */
 internal class HistoryController(private val app: HearthFitApplication) {
-    private val transport = OkHttpClient()
+    private val files = ReplicaFiles(app)
+    private val transport by lazy { OkHttpClient() }
     private val cache = HistoryCache(File(app.noBackupFilesDir, "hearthfit/merged-history"))
     private val mutableState = MutableStateFlow(HistoryState())
     val state = mutableState.asStateFlow()
     private var current: VaultSyncCredentials? = null
     private var job: Job? = null
-    private var generation = 0L
+    @Volatile private var generation = 0L
+    private var trainingQueue: TrainingSyncQueueStore? = null
     private var retry: Job? = null
     private var attempts = 0
+    private var awaitingPull = false
     private val refreshChanges = AtomicBoolean()
     private val foreground = MutableStateFlow(true)
 
@@ -122,14 +129,77 @@ internal class HistoryController(private val app: HearthFitApplication) {
         job?.cancel()
         retry?.cancel()
         generation++
-        if (credentials == null || (current != null && current?.identity != credentials.identity)) {
+        trainingQueue = null
+        awaitingPull = false
+        if (credentials == null || current?.replicaId != credentials.replicaId) {
             mutableState.value = HistoryState()
-            cache.clear()
+            if (credentials == null || current != null) cache.clear()
+        }
+        if (credentials == null) {
+            if (app.vaultCredentialsStore.loadOrNull(includePaused = true)?.syncPaused == true) files.close()
+            else files.unlink()
+        } else {
+            mutableState.value = state.value.copy(paired = true)
         }
         attempts = 0
         current = credentials
         job = null
         refresh()
+    }
+
+    private fun openReplica(credentials: VaultSyncCredentials, ticket: Long): CanonicalReplica {
+        if (ticket != generation) throw CancellationException("History session ended")
+        state.value.replica?.let { return it }
+        // Serialize key ownership with unlink, without holding the foreground
+        // lifecycle monitor across JNI loading, Keystore or database open.
+        val replica = synchronized(files) {
+            if (ticket != generation) throw CancellationException("History session ended")
+            CanonicalReplica(files.connect(credentials))
+        }
+        val initial = replica.readHome()
+        active(ticket) {
+            if (state.value.replica != null) return@active
+            val changed = trainingQueue?.let {
+                replica.pendingTraining(it, app.store.log, credentials.deviceId)
+            } == true
+            mutableState.value = state.value.copy(
+                replica = replica, syncedAtMs = replica.position().publishedMs,
+                home = if (changed) replica.readHome() else initial,
+            )
+        }
+        return state.value.replica ?: throw CancellationException("History session ended")
+    }
+
+    private fun publish(replica: CanonicalReplica) {
+        mutableState.value = state.value.copy(
+            home = replica.readHome(), publication = state.value.publication + 1,
+        )
+    }
+
+    @Synchronized
+    fun localTraining(credentials: VaultSyncCredentials) {
+        if (credentials != current) return
+        val queue = app.trainingSyncController.coordinator?.queueStore ?: return
+        trainingQueue = queue
+        val replica = state.value.replica ?: return
+        if (replica.pendingTraining(queue, app.store.log, credentials.deviceId)) publish(replica)
+    }
+
+    @Synchronized
+    fun localHealth(key: String, batch: app.hearthfit.android.platform.HealthConnectVaultSyncBatch) {
+        if (key != current?.vaultPublicKeyHex || (batch.rawWorkouts.isEmpty() && batch.tombstones.isEmpty())) return
+        val replica = state.value.replica ?: openReplica(requireNotNull(current), generation)
+        replica.pendingHealth(batch)
+        publish(replica)
+    }
+
+    // An upload can finish during a pinned pull. Fold acknowledgements before
+    // the next request into that pull, and only follow up if one raced it.
+    @Synchronized
+    fun uploaded(credentials: VaultSyncCredentials) {
+        if (credentials != current) return
+        awaitingPull = true
+        if (job?.isActive != true) refresh()
     }
 
     @Synchronized
@@ -183,6 +253,12 @@ internal class HistoryController(private val app: HearthFitApplication) {
                     if (error.isTransientSyncFailure()) scheduleRetry(ticket)
                 }
             }
+        }.also { running ->
+            running.invokeOnCompletion {
+                synchronized(this@HistoryController) {
+                    if (ticket == generation && awaitingPull && state.value.failure == null) refresh()
+                }
+            }
         }
     }
 
@@ -197,16 +273,16 @@ internal class HistoryController(private val app: HearthFitApplication) {
         ticket: Long,
         updateRun: ((SyncRun) -> SyncRun) -> Unit,
     ) {
+        val replica = openReplica(credentials, ticket)
         awaitForeground()
         val identity = credentials.identity
         val key = credentials.vaultPublicKeyHex
         val local = app.localHealthStore
         val consented = local.resolvePendingConsentForPairing(key)
-        var cached = cache.timeline(identity)
         active(ticket) {
             mutableState.value = state.value.copy(
-                paired = true, consented = consented, days = cached.days,
-                syncedAtMs = state.value.syncedAtMs ?: cached.syncedAtMs, background = !foreground.value,
+                paired = true, consented = consented,
+                background = !foreground.value,
                 queuedTypes = if (consented) state.value.queuedTypes else emptySet(),
                 receipts = if (consented) state.value.receipts else emptyMap(),
             )
@@ -225,30 +301,25 @@ internal class HistoryController(private val app: HearthFitApplication) {
         val client = requireNotNull(VaultHealthUploadClient.fromCredentialsStore(
             app.vaultCredentialsStore, app.phoneE2eeKeyStore, http,
         ))
+        suspend fun pull() {
+            active(ticket) { awaitingPull = false }
+            val before = replica.position()
+            replica.pull { request ->
+                awaitForeground()
+                client.replicaPage(request)
+            }
+            val after = replica.position()
+            active(ticket) {
+                val changed = before.revision != after.revision || before.zone != after.zone
+                if (changed) publish(replica)
+                mutableState.value = state.value.copy(syncedAtMs = after.publishedMs)
+            }
+        }
         val zone = ZoneId.systemDefault()
         val now = Instant.now()
         val adapter = app.healthConnectAdapter
-        suspend fun download(recentOnly: Boolean) {
-            currentCoroutineContext().ensureActive()
-            awaitForeground()
-            active(ticket) { check(state.value.queuedTypes.isEmpty()) }
-            client.readMergedHistory(
-                cached, now.atZone(zone).toLocalDate(), app.healthSession.currentGoalMinutes, zone,
-                recentOnly = recentOnly,
-                awaitScreen = {
-                    awaitForeground()
-                    active(ticket) { check(state.value.queuedTypes.isEmpty()) }
-                    if (state.value.run?.indexingSince != null) updateRun { it.copy(indexingSince = null) }
-                },
-            ) {
-                active(ticket) {
-                    cache.save(identity, it)
-                    cached = it
-                    mutableState.value = state.value.copy(days = it.days, syncedAtMs = it.syncedAtMs)
-                }
-            }
-        }
-
+        var pulled = false
+        var uploaded = false
         if (consented && adapter.available) {
             val granted = adapter.getGrantedPermissions()
             val limited = HealthConnectReadSet.READ_HEALTH_DATA_HISTORY !in granted
@@ -258,7 +329,6 @@ internal class HistoryController(private val app: HearthFitApplication) {
             }
             if (types.isNotEmpty()) updateRun { it.copy(indexingSince = null) }
             else if (state.value.run?.manual == true) throw SecurityException()
-            var uploaded = false
             var needsFlush = state.value.queuedTypes.isNotEmpty()
             val saved = cache.checkpoint(identity)
             // A process may have stopped after the final recent receipt but
@@ -294,7 +364,10 @@ internal class HistoryController(private val app: HearthFitApplication) {
                         needsFlush = false
                         app.syncPendingLocalHealthToVault()?.getOrThrow()
                     }
-                    if ((uploaded || interrupted) && state.value.queuedTypes.isEmpty()) download(recentOnly = true)
+                    if ((!pulled || uploaded || interrupted) && state.value.queuedTypes.isEmpty()) {
+                        pull()
+                        pulled = true
+                    }
                     interrupted = false
                     uploaded = false
                 },
@@ -319,7 +392,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
                 zone = zone,
             ).run(saved, types, limited, now)
         }
-        download(recentOnly = false)
+        if (!pulled || uploaded) pull()
     }
 
     private val VaultSyncCredentials.identity: String get() = "$deviceId/$vaultPublicKeyHex"

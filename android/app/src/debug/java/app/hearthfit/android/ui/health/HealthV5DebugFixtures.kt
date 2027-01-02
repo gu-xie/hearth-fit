@@ -65,8 +65,6 @@ internal enum class HealthV5DebugScenario(val wireName: String) {
 internal object HealthV5DebugFixtures {
     val defaultDate: LocalDate = LocalDate.of(2028, 1, 10)
 
-    fun trendRepository(): VaultHealthRepository = syntheticVault
-
     fun interceptedConflictInbox(failResolveOnce: Boolean = false): VaultConflictInbox {
         val conflictJson = """
             {
@@ -261,7 +259,11 @@ internal object HealthV5DebugFixtures {
             emptyList()
         }
         return base.copy(
-            trendPoints = trends,
+            // The scenario owns today's score. Synthetic history supplies prior days.
+            trendPoints = trends.map { point ->
+                if (point.date != date) point
+                else point.copy(day = point.day?.copy(readiness = base.core.metrics?.readiness))
+            },
             vaultConflicts = conflicts,
         )
     }

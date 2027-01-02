@@ -144,7 +144,12 @@ internal object HealthV5DebugProvider {
         val trendRepository = if (scenario == HealthV5DebugScenario.Empty || scenario == HealthV5DebugScenario.FirstWeekDay1) {
             null
         } else {
-            HealthV5DebugFixtures.trendRepository()
+            // Refreshes must agree with the initially displayed scenario, including
+            // its null readings and the number of recorded baseline nights.
+            val days = uiState.trendPoints.mapNotNull { point ->
+                point.day?.let { point.date to it }
+            }.toMap()
+            VaultHealthRepository { from, through -> days.filterKeys { it in from..through } }
         }
 
         val conflictInbox = if (scenario == HealthV5DebugScenario.Conflict || scenario == HealthV5DebugScenario.EdgeAlerts3) {

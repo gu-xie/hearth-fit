@@ -853,23 +853,11 @@ internal class VaultHealthUploadClient(
 
     private fun endpoint(path: String) = syncBase.newBuilder().addPathSegments(path.removePrefix("/")).build()
 
-    internal fun historyFeed(today: LocalDate): HistoryFeed {
-        val url = endpoint(VAULT_FEED_PATH).newBuilder()
-            .addQueryParameter("date", today.toString())
-            .addQueryParameter("tz_offset_minutes", (today.atStartOfDay(zoneIdProvider()).offset.totalSeconds / 60).toString())
-            .build()
-        val json = executeEncrypted(Request.Builder().url(url).get(), VAULT_FEED_PATH)
-        return vaultHealthUploadJson.decodeFromString<HistoryFeed>(json).also { require(it.readOnlyHealth) }
-    }
-
-    internal fun historyTrends(from: LocalDate, through: LocalDate, goal: Int): Map<LocalDate, VaultTrendDay> {
-        val json = executeCanonicalHealthGet(
-            endpoint(VAULT_CANONICAL_TRENDS_PATH), VAULT_CANONICAL_TRENDS_PATH, from, through, goal / 60.0,
-        )
-        val header = vaultHealthUploadJson.parseToJsonElement(json).jsonObject
-        require(header["from"]?.jsonPrimitive?.content == from.toString() &&
-            header["through"]?.jsonPrimitive?.content == through.toString() && "days" in header)
-        return parseVaultTrendsPayload(json, from, through)
+    internal fun replicaPage(position: ReplicaPosition): String {
+        val path = "/api/v1/sync/canonical/v1/${position.operation}"
+        val url = endpoint(path).newBuilder()
+        position.cursor?.let { url.addQueryParameter("cursor", it) }
+        return executeEncrypted(Request.Builder().url(url.build()).get(), path)
     }
 
     internal fun reportHistory(progress: HistoryProgress) {
