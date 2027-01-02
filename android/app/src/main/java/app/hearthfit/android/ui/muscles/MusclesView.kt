@@ -1,5 +1,9 @@
 package app.hearthfit.android.ui.muscles
 
+import app.hearthfit.android.ui.health.LocalReplica
+import app.hearthfit.android.ui.health.ReplicaScreen
+import app.hearthfit.android.ui.health.replicaView
+import app.hearthfit.android.ui.health.trainingLog
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -108,6 +112,12 @@ import kotlin.math.roundToInt
 
 @Composable
 fun MusclesView(startButton: @Composable () -> Unit = {}) {
+    val replica = replicaView(ReplicaScreen.Muscles)
+    androidx.compose.runtime.CompositionLocalProvider(LocalReplica provides replica) { MuscleContent(startButton) }
+}
+
+@Composable
+private fun MuscleContent(startButton: @Composable () -> Unit) {
     val store = LocalWorkoutStore.current
     val rev = rememberStoreRevision(store)
     val healthState by store.health.state.collectAsState()
@@ -129,23 +139,27 @@ fun MusclesView(startButton: @Composable () -> Unit = {}) {
     }
 
     val now = maxOf(clock, Instant.now())
-    val recoveryActivities = remember(rev, healthState) { store.recoveryActivities }
-    val levels = remember(rev, recoveryActivities, now) {
-        store.log.recovery(now, recoveryActivities)
+    val replica = LocalReplica.current
+    val log = remember(replica, rev) { replica?.trainingLog(store.log) ?: store.log }
+    val recoveryActivities = remember(rev, replica, healthState) {
+        if (replica == null) store.recoveryActivities else emptyList()
     }
-    val matches = remember(rev, recoveryActivities) {
-        HealthMatches(store.log.history, recoveryActivities)
+    val levels = remember(rev, replica, recoveryActivities, now) {
+        log.recovery(now, recoveryActivities)
+    }
+    val matches = remember(rev, replica, recoveryActivities) {
+        HealthMatches(log.history, recoveryActivities)
     }
     val activities = remember(matches, now) {
         matches.standalone.filter { it.recoveryPoints(now).isNotEmpty() }
     }
     val imports = activities.size
-    val feelings = remember(rev, recoveryActivities, now) {
-        store.log.recentFeelings(now, recoveryActivities)
+    val feelings = remember(rev, replica, recoveryActivities, now) {
+        log.recentFeelings(now, recoveryActivities)
     }
-    val latest = remember(rev, activities, matches.linked, now) {
+    val latest = remember(rev, replica, activities, matches.linked, now) {
         latestActivityMap(
-            history = store.log.history,
+            history = log.history,
             active = store.log.active,
             at = now,
             activities = activities,
@@ -155,7 +169,7 @@ fun MusclesView(startButton: @Composable () -> Unit = {}) {
     val muscles = remember(order, levels, latest) {
         order.sorted(levels, latest)
     }
-    val scores = remember(rev) { store.strengthScores }
+    val scores = remember(rev, replica) { app.hearthfit.core.StrengthAnalytics.scores(log.history, log.gym?.unit ?: WeightUnit.lb) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         DuoSplitPane(
@@ -524,23 +538,27 @@ fun MuscleHistorySheet(
     }
 
     val now = maxOf(clock, Instant.now())
-    val recoveryActivities = remember(rev, healthState) { store.recoveryActivities }
+    val replica = LocalReplica.current
+    val log = remember(replica, rev) { replica?.trainingLog(store.log) ?: store.log }
+    val recoveryActivities = remember(rev, replica, healthState) {
+        if (replica == null) store.recoveryActivities else emptyList()
+    }
     val activeOverride = remember(rev, muscle, now) {
         store.log.activeRecoveryOverride(muscle, now)
     }
-    val currentLevel = remember(rev, recoveryActivities, muscle, now) {
-        store.log.recovery(now, recoveryActivities)[muscle]
+    val currentLevel = remember(rev, replica, recoveryActivities, muscle, now) {
+        log.recovery(now, recoveryActivities)[muscle]
     }
-    val latestFeeling = remember(rev, recoveryActivities, muscle, now) {
-        store.log.recentFeelings(now, recoveryActivities)[muscle]
+    val latestFeeling = remember(rev, replica, recoveryActivities, muscle, now) {
+        log.recentFeelings(now, recoveryActivities)[muscle]
     }
-    val sessions = remember(rev, muscle) {
-        (listOfNotNull(store.log.active) + store.log.history).filter { session ->
+    val sessions = remember(rev, replica, muscle) {
+        (listOfNotNull(store.log.active) + log.history).filter { session ->
             session.workingSets.any { it.exercise.muscle == muscle }
         }
     }
-    val recentHealth = remember(rev, recoveryActivities, muscle, now) {
-        HealthMatches(store.log.history, recoveryActivities).standalone
+    val recentHealth = remember(rev, replica, recoveryActivities, muscle, now) {
+        HealthMatches(log.history, recoveryActivities).standalone
             .filter { it.recoveryPoints(now)[muscle] != null }
     }
     val dateTimeFormatter = remember {
@@ -1231,7 +1249,7 @@ private fun StrengthTrendsSheet(
                 }
 
                 Text(
-                    text = "Estimated 1RM uses your completed local working sets only. No imported Health Connect workouts or population comparisons are included.",
+                    text = "Estimated 1RM uses completed working sets.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Brand.secondary,
                     modifier = Modifier.padding(horizontal = 4.dp),

@@ -143,6 +143,7 @@ internal object AndroidTodayTimelineAdapter {
         val cards = mutableListOf<TodayPastFeedCardModel>()
 
         // 1. Last night's primary sleep (always item #1 when available).
+        val canonical = healthUi.core.day?.canonical == true
         val night = todayUi.overnight?.night
         val sleepStages = if (night != null) buildSleepSegments(healthUi, night.date) else emptyList()
         val mainSleep = night?.minutes
@@ -175,7 +176,7 @@ internal object AndroidTodayTimelineAdapter {
         // The import feed below owns cardio visibility, local decisions and raw strain.
         val unit = DistanceUnit.resolve(healthSettings = store.log.health)
         val imports = store.health.state.value
-        val cardioIds = (imports.workouts + imports.suppressed).filter { it.activity.isCardio }
+        val cardioIds = if (canonical) emptySet() else (imports.workouts + imports.suppressed).filter { it.activity.isCardio }
             .mapTo(mutableSetOf()) { it.id.toString() }
         for (workout in healthUi.core.route.workouts) {
             if (workout.ids.any { it.lowercase(Locale.US) in cardioIds }) continue
@@ -194,7 +195,7 @@ internal object AndroidTodayTimelineAdapter {
             val activity = if (isStrength) WeekActivity.FullBody
                 else WeekActivity.fromRecording(workout.title, meters, minutes?.times(60.0))
             val roundedStrain = TodayStrainFormatter.roundTenth(workout.load ?: 0.0)
-            val sourceDisplay = WorkoutSourceName.resolve(
+            val sourceDisplay = if (canonical) workout.primary.source else WorkoutSourceName.resolve(
                 identifier = workout.primary.source.ifBlank { if (isStrength) "Hearth Fit" else "Health Connect" },
             )
             val mergeStatus = when {
@@ -234,8 +235,8 @@ internal object AndroidTodayTimelineAdapter {
         // Merge local Hearth Fit completed sessions / imported workouts from today not already in canonicalWorkouts.
         val localSnapshot = TodayTimelineBuilder.build(
             now = now,
-            sessions = store.log.history,
-            importedWorkouts = store.health.workouts,
+            sessions = if (canonical) emptyList() else store.log.history,
+            importedWorkouts = if (canonical) emptyList() else store.health.workouts,
             sleepSessions = emptyList(),
             stepsToday = null,
             unit = unit,
@@ -360,7 +361,9 @@ internal object AndroidTodayTimelineAdapter {
         return TodayTimelinePresentationBuilder.assemblePresentation(
             cards = cards,
             hasStepsSignal = (steps ?: 0) > 0,
-            historicalStrain = healthUi.trendPoints.filter { it.date < today && it.day?.strain != null }
+            canonical = canonical,
+            canonicalStrain = healthUi.core.day?.canonicalStrain,
+            historicalStrain = if (canonical) null else healthUi.trendPoints.filter { it.date < today && it.day?.strain != null }
                 .maxByOrNull { it.date }?.let { point ->
                     point.day?.strain?.let { it to HealthV5Copy.readingDateLabel(point.date, today) }
                 },

@@ -1,5 +1,11 @@
 package app.hearthfit.android.ui.week
 
+import app.hearthfit.android.ui.health.LocalReplica
+import app.hearthfit.android.ui.health.ReplicaScreen
+import app.hearthfit.android.ui.health.replicaView
+import app.hearthfit.android.ui.health.trainingLog
+import app.hearthfit.android.ui.health.asHealthWorkout
+import app.hearthfit.android.ui.health.trend
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -128,20 +134,23 @@ internal fun WeekView(healthUi: HealthV5UiState, time: java.time.Clock, retry: (
         }
     }
 
-    val zone = ZoneId.systemDefault()
+    val base = LocalReplica.current
+    val replica = if (offset == 0 || base == null) base else replicaView(ReplicaScreen.Week, base.date.plusWeeks(offset.toLong()))
+    val zone = replica?.zone ?: ZoneId.systemDefault()
+    val projected = remember(rev, replica) { replica?.trainingLog(store.log) ?: store.log }
     val locale = Locale.getDefault()
-    val weekFields = WeekFields.of(locale)
-    val anchorDate = remember(clock, offset, zone) {
-        clock.atZone(zone).plusWeeks(offset.toLong()).toInstant()
+    val weekFields = replica?.let { WeekFields.of(it.date.minusDays(6).dayOfWeek, 1) } ?: WeekFields.of(locale)
+    val anchorDate = remember(clock, offset, zone, replica) {
+        replica?.date?.atStartOfDay(zone)?.toInstant() ?: clock.atZone(zone).plusWeeks(offset.toLong()).toInstant()
     }
-    val week = remember(rev, anchorDate, zone, weekFields) {
-        TrainingWeek(store.log, anchorDate, zone, weekFields)
+    val week = remember(rev, replica, anchorDate, zone, weekFields) {
+        TrainingWeek(projected, anchorDate, zone, weekFields)
     }
 
-    val today = clock.atZone(zone).toLocalDate()
+    val today = base?.date ?: clock.atZone(zone).toLocalDate()
     LaunchedEffect(week.days.firstOrNull()?.date) { selectedDate = null }
     var hidden by rememberSaveable(today) { mutableStateOf(false) }
-    val summary = remember(rev, anchorDate, healthUi, store.health.workouts, zone, weekFields) {
+    val summary = remember(rev, anchorDate, healthUi, replica, zone, weekFields, if (replica == null) store.health.workouts else null) {
         val readings = healthUi.trendPoints.associateTo(mutableMapOf()) {
             it.date to WeekDayReadings(steps = it.day?.steps, sleepMinutes = it.day?.sleepMinutes, recovery = it.day?.readiness)
         }
@@ -157,16 +166,29 @@ internal fun WeekView(healthUi: HealthV5UiState, time: java.time.Clock, retry: (
                 readings[date] = (readings[date] ?: WeekDayReadings()).copy(sleepMinutes = book.nights[date]?.minutes)
             }
         }
+        if (replica != null) {
+            readings.clear()
+            for ((date, day) in replica.days) {
+                val signal = day.trend()
+                readings[date] = WeekDayReadings(steps = signal.steps, sleepMinutes = signal.sleepMinutes,
+                    recovery = signal.readiness, canonicalStrain = signal.strain)
+            }
+        }
         store.log.dayPlanOverride?.takeIf { it.kind == DayPlanKind.cardio && it.isValid }?.let { plan ->
             val plannedDate = LocalDate.parse(plan.date)
             readings[plannedDate] = (readings[plannedDate] ?: WeekDayReadings()).copy(planned = true)
         }
         WeekActivitySummary(
-            anchorDate.atZone(zone).toLocalDate(), clock, store.log.history, store.log.active, store.health.workouts,
+            anchorDate.atZone(zone).toLocalDate(), clock, if (replica == null) store.log.history else emptyList(), store.log.active,
+            replica?.workouts?.map { it.asHealthWorkout() } ?: store.health.workouts,
             readings, store.upcomingDays.getOrNull(1) ?: store.upcomingDays.firstOrNull() ?: Split.full, zone, weekFields,
             distanceUnit = DistanceUnit.resolve(healthSettings = store.log.health),
+            canonical = replica != null,
+            setsByDay = replica?.workouts?.groupBy { LocalDate.parse(it.data.date) }
+                ?.mapValues { (_, rows) -> rows.sumOf { it.data.sets.size } }.orEmpty(),
         )
     }
+    androidx.compose.runtime.CompositionLocalProvider(LocalReplica provides replica) {
     val models = summary.rings(showSuggestion = !hidden)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 720.dp && !largeType
@@ -412,6 +434,7 @@ internal fun WeekView(healthUi: HealthV5UiState, time: java.time.Clock, retry: (
             onDismiss = { choosingMethod = false },
         )
     }
+    }
 }
 
 @Composable
@@ -578,8 +601,9 @@ private fun DayDetail(
 ) {
     val store = LocalWorkoutStore.current
     rememberStoreRevision(store)
-    val sessions = remember(store.log.history, store.log.active) {
-        store.log.history + listOfNotNull(store.log.active)
+    val replica = LocalReplica.current
+    val sessions = remember(replica, store.log.history, store.log.active) {
+        (replica?.trainingLog(store.log)?.history ?: store.log.history) + listOfNotNull(store.log.active)
     }
     val counts = remember(sessions, day.date, zone) {
         sessions.flatMap { it.workingSets }

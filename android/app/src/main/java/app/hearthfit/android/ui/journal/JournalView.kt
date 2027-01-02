@@ -61,6 +61,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +91,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.hearthfit.android.ui.LocalAppActions
+import app.hearthfit.android.ui.health.*
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalContext
 import app.hearthfit.android.ui.LocalWorkoutStore
 import app.hearthfit.android.ui.StartWorkoutClearance
 import app.hearthfit.android.ui.components.SessionTrace
@@ -111,7 +115,10 @@ import app.hearthfit.android.ui.theme.Panel
 import app.hearthfit.android.ui.theme.PlateShape
 import app.hearthfit.android.ui.theme.Rule
 import app.hearthfit.android.ui.theme.SectionHeading
-import app.hearthfit.android.ui.theme.TrainingPage
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.widthIn
 import app.hearthfit.android.ui.theme.tabular
 import app.hearthfit.core.Exercise
 import app.hearthfit.core.HealthWorkout
@@ -129,7 +136,9 @@ import app.hearthfit.core.TrainingJourney
 import app.hearthfit.core.TrainingSession
 import app.hearthfit.core.WorkoutReview
 import app.hearthfit.core.elapsed
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.NumberFormat
 import java.time.LocalDate
 import java.time.ZoneId
@@ -159,6 +168,39 @@ fun JournalView(
     startButton: @Composable () -> Unit = {},
     onOpenToday: () -> Unit,
 ) {
+    var period by remember { mutableStateOf(TrainingJourney.Period.all) }
+    val history = LocalHistory.current
+    val db = history?.replica
+    key(db) {
+        // Keep the period selector, totals and rows on the same completed read.
+        // A pending query is never evidence that the journal is empty.
+        var result by remember { mutableStateOf<Pair<TrainingJourney.Period, ReplicaView>?>(null) }
+        LaunchedEffect(period, history?.publication) {
+            if (db != null) {
+                val requested = period
+                result = withContext(Dispatchers.IO) {
+                    requested to db.screen(ReplicaScreen.journal(requested)).also { it.workouts }
+                }
+            }
+        }
+        if (history?.paired == true && result == null) {
+            Column(Modifier.padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                JournalHeaderRow(false, false) {}
+                HealthButton()
+                PeriodPicker(period) { period = it }
+            }
+        } else {
+            CompositionLocalProvider(LocalReplica provides result?.second) {
+                JournalContent(onOpenToday, startButton, result?.first ?: period) { period = it }
+            }
+        }
+    }
+}
+
+@Composable
+private fun JournalContent(onOpenToday: () -> Unit, startButton: @Composable () -> Unit, period: TrainingJourney.Period, select: (TrainingJourney.Period) -> Unit) {
+    val replica = LocalReplica.current
+    val app = LocalContext.current.applicationContext as? app.hearthfit.android.HearthFitApplication
     val store = LocalWorkoutStore.current
     val actions = LocalAppActions.current
     val rev = rememberStoreRevision(store)
@@ -169,18 +211,18 @@ fun JournalView(
     var selectedEntry by remember { mutableStateOf<JournalSelection?>(null) }
     var narrowSheetOpen by remember { mutableStateOf(false) }
     var editorState by remember { mutableStateOf<JournalEditorState?>(null) }
-    var period by remember { mutableStateOf(TrainingJourney.Period.all) }
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    var displayedMonth by remember { mutableStateOf(LocalDate.now()) }
+    var displayedMonth by remember(replica?.date) { mutableStateOf(replica?.date ?: LocalDate.now()) }
     var selectedDay by remember { mutableStateOf<LocalDate?>(null) }
     var isRefreshing by remember { mutableStateOf(false) }
 
-    val zone = ZoneId.systemDefault()
+    val zone = replica?.zone ?: ZoneId.systemDefault()
     val locale = Locale.getDefault()
     val weekFields = WeekFields.of(locale)
 
-    val hasHistory = store.log.history.isNotEmpty() || healthState.workouts.isNotEmpty()
+    val hasHistory = if (replica == null) store.log.history.isNotEmpty() || healthState.workouts.isNotEmpty()
+        else replica.workouts.isNotEmpty() || period != TrainingJourney.Period.all
 
     LaunchedEffect(hasHistory) {
         if (!hasHistory) {
@@ -197,8 +239,8 @@ fun JournalView(
         selectedDay = null
     }
 
-    val journey = remember(rev, healthState.workouts, period, query, zone, weekFields) {
-        TrainingJourney(
+    val journey = remember(replica, rev, healthState.workouts, period, query, zone, weekFields) {
+        replica?.journey(period, query, weekFields) ?: TrainingJourney(
             sessions = store.log.history,
             imports = healthState.workouts,
             period = period,
@@ -218,6 +260,10 @@ fun JournalView(
     }
 
     fun triggerRefresh() {
+        if (replica != null) {
+            app?.history?.refresh(force = true)
+            return
+        }
         if (store.log.health?.importWorkouts != true) return
         scope.launch {
             isRefreshing = true
@@ -244,85 +290,77 @@ fun JournalView(
             onRefresh = { triggerRefresh() },
             modifier = Modifier.fillMaxSize(),
         ) {
+            val header: @Composable () -> Unit = {
+                JournalHeaderRow(hasHistory, searching) {
+                    searching = !searching
+                    query = ""
+                }
+                if (searching) JournalSearchField(query) { query = it } else HealthButton()
+            }
+            val list: @Composable () -> Unit = {
+                // All entries and totals are ready together. Only compose and
+                // measure the rows on screen, even for a multi-year journal.
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = if (isWide) PaddingValues(0.dp)
+                        else PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = StartWorkoutClearance),
+                ) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(if (isWide) 12.dp else 14.dp)) {
+                            if (!isWide) header()
+                            if (!hasHistory) {
+                                EmptyJournalState()
+                            } else {
+                                PeriodPicker(period = period, onSelect = select)
+                                if (!isWide && !searching && journey.entries.isNotEmpty()) {
+                                    JourneySummary(journey = journey, locale = locale)
+                                }
+                                selectedDay?.let { day ->
+                                    SelectedDayBanner(day = day, onClear = { selectedDay = null })
+                                }
+                                if (filteredEntries.isEmpty()) {
+                                    Text(
+                                        text = if (journey.entries.isEmpty())
+                                            "No matching workouts. Try another period or search."
+                                        else "No workouts logged on this day.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = Brand.secondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    itemsIndexed(filteredEntries, key = { _, entry -> entry.id }) { index, entry ->
+                        JournalRow(
+                            entry, index, filteredEntries.getOrNull(index - 1), journey.linked,
+                            activeSelection, isWide, zone, locale,
+                        ) { selection ->
+                            selectedEntry = selection
+                            if (!isWide) narrowSheetOpen = true
+                        }
+                    }
+                    if (!searching && journey.entries.isNotEmpty()) {
+                        item {
+                            Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                HistoryCalendarCard(
+                                    month = displayedMonth, selectedDay = selectedDay,
+                                    entries = journey.entries, zone = zone, locale = locale, weekFields = weekFields,
+                                    onMonthChange = { displayedMonth = it }, onSelectDay = { selectedDay = it },
+                                )
+                                if (isWide) JourneySummary(journey = journey, locale = locale)
+                            }
+                        }
+                    }
+                }
+            }
             if (isWide) {
                 DuoSplitPane(
                     bottomPadding = StartWorkoutClearance,
                     spacing = 10.dp,
                     leadingFraction = 0.44f,
-                    header = { _ ->
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            JournalHeaderRow(
-                                hasHistory = hasHistory,
-                                searching = searching,
-                                onToggleSearch = {
-                                    searching = !searching
-                                    query = ""
-                                },
-                            )
-                            if (searching) {
-                                JournalSearchField(query = query, onQueryChange = { query = it })
-                            } else {
-                                HealthButton()
-                            }
-                        }
-                    },
-                    leading = { _ ->
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            if (hasHistory) {
-                                PeriodPicker(period = period, onSelect = { period = it })
-                                selectedDay?.let { day ->
-                                    SelectedDayBanner(day = day, onClear = { selectedDay = null })
-                                }
-                                when {
-                                    journey.entries.isEmpty() -> {
-                                        Text(
-                                            text = "No matching workouts. Try another period or search.",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = Brand.secondary,
-                                        )
-                                    }
-                                    filteredEntries.isEmpty() -> {
-                                        Text(
-                                            text = "No workouts logged on this day.",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = Brand.secondary,
-                                        )
-                                    }
-                                    else -> {
-                                        JournalRowsList(
-                                            history = filteredEntries,
-                                            linked = journey.linked,
-                                            selected = activeSelection,
-                                            inlineSelect = true,
-                                            zone = zone,
-                                            locale = locale,
-                                            onSelect = { selection ->
-                                                selectedEntry = selection
-                                            },
-                                        )
-                                    }
-                                }
-                                if (!searching) {
-                                    HistoryCalendarCard(
-                                        month = displayedMonth,
-                                        selectedDay = selectedDay,
-                                        entries = journey.entries,
-                                        zone = zone,
-                                        locale = locale,
-                                        weekFields = weekFields,
-                                        onMonthChange = { displayedMonth = it },
-                                        onSelectDay = { selectedDay = it },
-                                    )
-                                    JourneySummary(journey = journey, locale = locale)
-                                }
-                            } else {
-                                EmptyJournalState()
-                            }
-                        }
-                    },
+                    leadingScrollEnabled = false,
+                    header = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { header() } },
+                    leading = { list() },
                     trailing = { _ ->
                         WideDetailPane(
                             active = activeSelection,
@@ -337,71 +375,8 @@ fun JournalView(
                     },
                 )
             } else {
-                TrainingPage(usesColumns = false, bottomPadding = StartWorkoutClearance) { _ ->
-                    JournalHeaderRow(
-                        hasHistory = hasHistory,
-                        searching = searching,
-                        onToggleSearch = {
-                            searching = !searching
-                            query = ""
-                        },
-                    )
-                    if (searching) {
-                        JournalSearchField(query = query, onQueryChange = { query = it })
-                    } else {
-                        HealthButton()
-                    }
-                    if (hasHistory) {
-                        PeriodPicker(period = period, onSelect = { period = it })
-                        if (journey.entries.isEmpty()) {
-                            Text(
-                                text = "No matching workouts. Try another period or search.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Brand.secondary,
-                            )
-                        } else {
-                            if (!searching) {
-                                JourneySummary(journey = journey, locale = locale)
-                            }
-                            selectedDay?.let { day ->
-                                SelectedDayBanner(day = day, onClear = { selectedDay = null })
-                            }
-                            if (filteredEntries.isEmpty()) {
-                                Text(
-                                    text = "No workouts logged on this day.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = Brand.secondary,
-                                )
-                            } else {
-                                JournalRowsList(
-                                    history = filteredEntries,
-                                    linked = journey.linked,
-                                    selected = null,
-                                    inlineSelect = false,
-                                    zone = zone,
-                                    locale = locale,
-                                    onSelect = { selection ->
-                                        selectedEntry = selection
-                                        narrowSheetOpen = true
-                                    },
-                                )
-                            }
-                            if (!searching) {
-                                HistoryCalendarCard(
-                                    month = displayedMonth,
-                                    selectedDay = selectedDay,
-                                    entries = journey.entries,
-                                    zone = zone,
-                                    locale = locale,
-                                    weekFields = weekFields,
-                                    onMonthChange = { displayedMonth = it },
-                                    onSelectDay = { selectedDay = it },
-                                )
-                            }
-                        }
-                    } else {
-                        EmptyJournalState()
-                    }
+                Box(Modifier.fillMaxSize().background(Brand.canvas), contentAlignment = Alignment.TopCenter) {
+                    Box(Modifier.widthIn(max = 640.dp)) { list() }
                 }
             }
         }
@@ -763,7 +738,7 @@ private fun HistoryCalendarCard(
                                 )
                                 .semantics(mergeDescendants = true) {
                                     contentDescription = dateFormatter.format(day.id)
-                                    stateDescription = "${day.localSessions} Hearth Fit, ${day.importedWorkouts} Health Connect"
+                                    stateDescription = "${day.localSessions} Hearth Fit, ${day.importedWorkouts} imported"
                                     selected = isSelected
                                     role = Role.Button
                                 }
@@ -830,7 +805,7 @@ private fun HistoryCalendarCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Brand.success))
-                Text("Health Connect", style = MaterialTheme.typography.labelSmall, color = Brand.secondary)
+                Text("Imported", style = MaterialTheme.typography.labelSmall, color = Brand.secondary)
             }
         }
     }
@@ -914,7 +889,7 @@ private fun JourneySummary(
                     modifier = Modifier
                         .weight(1f)
                         .clearAndSetSemantics {
-                            contentDescription = "${bucketLabel(bin.id)}, ${bin.local} in Hearth Fit, ${bin.imported} from Health Connect"
+                            contentDescription = "${bucketLabel(bin.id)}, ${bin.local} in Hearth Fit, ${bin.imported} from connected sources"
                         },
                     verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.Bottom),
                 ) {
@@ -982,7 +957,7 @@ private fun JourneySummary(
                     modifier = Modifier.size(14.dp),
                 )
                 Text(
-                    text = "${journey.importedCount} from Health Connect",
+                    text = "${journey.importedCount} from connected sources",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                     color = Brand.success,
                 )
@@ -1053,8 +1028,10 @@ private fun SummaryMetric(
 }
 
 @Composable
-private fun JournalRowsList(
-    history: List<JournalWorkout>,
+private fun JournalRow(
+    entry: JournalWorkout,
+    index: Int,
+    previous: JournalWorkout?,
     linked: Map<UUID, HealthWorkout>,
     selected: JournalSelection?,
     inlineSelect: Boolean,
@@ -1063,80 +1040,79 @@ private fun JournalRowsList(
     onSelect: (JournalSelection) -> Unit,
 ) {
     val cardio = app.hearthfit.android.ui.LocalCardio.current
+    val canonical = LocalReplica.current != null
     val monthFormatter = remember(locale) { DateTimeFormatter.ofPattern("MMMM yyyy", locale) }
     val selectedShape = remember { PlateShape(6.dp) }
     val barShape = remember { PlateShape(1.dp) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        history.forEachIndexed { index, entry ->
-            val currentLocalDate = entry.start.atZone(zone).toLocalDate()
-            val prevLocalDate = if (index > 0) history[index - 1].start.atZone(zone).toLocalDate() else null
-            if (prevLocalDate == null ||
-                prevLocalDate.year != currentLocalDate.year ||
-                prevLocalDate.month != currentLocalDate.month
-            ) {
-                IndexLabel(
-                    text = monthFormatter.format(currentLocalDate),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp, bottom = 8.dp),
-                )
-                Rule()
-            }
-
-            val entrySelection = when (entry) {
-                is JournalWorkout.Local -> JournalSelection.Session(entry.session.id)
-                is JournalWorkout.Imported -> JournalSelection.Imported(entry.workout.id)
-            }
-            val isSelected = inlineSelect && selected == entrySelection
-            val tag = when (entry) {
-                is JournalWorkout.Local -> "history.$index"
-                is JournalWorkout.Imported -> "healthHistory.$index"
-            }
-
-            Row(
+        val currentLocalDate = entry.start.atZone(zone).toLocalDate()
+        val prevLocalDate = previous?.start?.atZone(zone)?.toLocalDate()
+        if (prevLocalDate == null ||
+            prevLocalDate.year != currentLocalDate.year ||
+            prevLocalDate.month != currentLocalDate.month
+        ) {
+            IndexLabel(
+                text = monthFormatter.format(currentLocalDate),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(selectedShape)
-                    .background(if (isSelected) Brand.surface else Color.Transparent, selectedShape)
-                    .padding(horizontal = if (isSelected) 6.dp else 0.dp)
-                    .testTag(tag)
-                    .semantics(mergeDescendants = true) {
-                        this.selected = isSelected
-                        role = Role.Button
-                    }
-                    .clickable(role = Role.Button) {
-                        if (entry is JournalWorkout.Imported && entry.workout.activity.isCardio) {
-                            cardio.open(entry.workout, "journal")
-                        } else onSelect(entrySelection)
-                    },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (isSelected) {
-                    Box(
-                        modifier = Modifier
-                            .padding(end = 8.dp, top = 8.dp, bottom = 8.dp)
-                            .width(3.dp)
-                            .height(56.dp)
-                            .background(Brand.accent, barShape),
-                    )
-                }
-                when (entry) {
-                    is JournalWorkout.Local -> JournalEntryRow(
-                        session = entry.session,
-                        linked = linked[entry.session.id],
-                        zone = zone,
-                        locale = locale,
-                    )
-                    is JournalWorkout.Imported -> HealthJournalEntryRow(
-                        workout = entry.workout,
-                        zone = zone,
-                        locale = locale,
-                    )
-                }
-            }
+                    .padding(top = 10.dp, bottom = 8.dp),
+            )
             Rule()
         }
+
+        val entrySelection = when (entry) {
+            is JournalWorkout.Local -> JournalSelection.Session(entry.session.id)
+            is JournalWorkout.Imported -> JournalSelection.Imported(entry.workout.id)
+        }
+        val isSelected = inlineSelect && selected == entrySelection
+        val tag = when (entry) {
+            is JournalWorkout.Local -> "history.$index"
+            is JournalWorkout.Imported -> "healthHistory.$index"
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(selectedShape)
+                .background(if (isSelected) Brand.surface else Color.Transparent, selectedShape)
+                .padding(horizontal = if (isSelected) 6.dp else 0.dp)
+                .testTag(tag)
+                .semantics(mergeDescendants = true) {
+                    this.selected = isSelected
+                    role = Role.Button
+                }
+                .clickable(role = Role.Button) {
+                    if (!canonical && entry is JournalWorkout.Imported && entry.workout.activity.isCardio) {
+                        cardio.open(entry.workout, "journal")
+                    } else onSelect(entrySelection)
+                },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (isSelected) {
+                Box(
+                    modifier = Modifier
+                        .padding(end = 8.dp, top = 8.dp, bottom = 8.dp)
+                        .width(3.dp)
+                        .height(56.dp)
+                        .background(Brand.accent, barShape),
+                )
+            }
+            when (entry) {
+                is JournalWorkout.Local -> JournalEntryRow(
+                    session = entry.session,
+                    linked = linked[entry.session.id],
+                    zone = zone,
+                    locale = locale,
+                )
+                is JournalWorkout.Imported -> HealthJournalEntryRow(
+                    workout = entry.workout,
+                    zone = zone,
+                    locale = locale,
+                )
+            }
+        }
+        Rule()
     }
 }
 
@@ -1266,7 +1242,7 @@ private fun HealthJournalEntryRow(
             val review = workout.review
             if (review != null) {
                 ReviewSummary(review = review, compact = true)
-            } else if (workout.activity == HealthWorkout.Activity.strength) {
+            } else if (LocalReplica.current == null && workout.activity == HealthWorkout.Activity.strength) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1311,7 +1287,7 @@ private fun DateStamp(
 @Composable
 private fun HealthSourceLabel(workout: HealthWorkout) {
     val label = listOfNotNull(
-        "Health Connect",
+        "Health Connect".takeIf { LocalReplica.current == null },
         workout.source.takeIf { it.isNotBlank() },
         workout.averageHeartRateLabel()?.let { "$it avg" },
     ).joinToString(" · ")
@@ -1339,9 +1315,10 @@ private fun HealthWorkoutFacts(
     linked: Boolean = false,
 ) {
     val locale = Locale.getDefault()
-    val dateFormatter = remember {
+    val reportingZone = LocalReplica.current?.zone ?: ZoneId.systemDefault()
+    val dateFormatter = remember(reportingZone) {
         DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-            .withZone(ZoneId.systemDefault())
+            .withZone(reportingZone)
     }
     Panel {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1356,7 +1333,7 @@ private fun HealthWorkoutFacts(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = "Health Connect",
+                    text = if (LocalReplica.current == null) "Health Connect" else "Workout details",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = Brand.success,
                 )
@@ -1440,7 +1417,8 @@ private fun WideDetailPane(
             }
         }
         is JournalSelection.Imported -> {
-            val workout = healthState.workouts.firstOrNull { it.id == active.id }
+            val workout = LocalReplica.current?.workouts?.find { it.uuid == active.id }?.asHealthWorkout()
+                ?: healthState.workouts.firstOrNull { it.id == active.id }
             if (workout != null) {
                 HealthWorkoutDetailContent(
                     workout = workout,
@@ -1498,7 +1476,8 @@ private fun JournalDetailSheet(
         store.log.history.firstOrNull { it.id == sel.id }
     }
     val importedWorkout = (target as? JournalSelection.Imported)?.let { sel ->
-        healthState.workouts.firstOrNull { it.id == sel.id }
+        LocalReplica.current?.workouts?.find { it.uuid == sel.id }?.asHealthWorkout()
+            ?: healthState.workouts.firstOrNull { it.id == sel.id }
     }
 
     if (session == null && importedWorkout == null) {
@@ -1655,9 +1634,10 @@ private fun SessionDetailContent(
 ) {
     val store = LocalWorkoutStore.current
     rememberStoreRevision(store)
-    val dateFormatter = remember {
+    val reportingZone = LocalReplica.current?.zone ?: ZoneId.systemDefault()
+    val dateFormatter = remember(reportingZone) {
         DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-            .withZone(ZoneId.systemDefault())
+            .withZone(reportingZone)
     }
     val performedExercises = remember(session) {
         session.plan.lifts
@@ -1847,9 +1827,10 @@ private fun HealthWorkoutDetailContent(
     inline: Boolean,
     onOpenReview: (JournalSelection, WorkoutReview?, List<Muscle>, WorkoutReview?) -> Unit,
 ) {
-    val dateFormatter = remember {
+    val reportingZone = LocalReplica.current?.zone ?: ZoneId.systemDefault()
+    val dateFormatter = remember(reportingZone) {
         DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-            .withZone(ZoneId.systemDefault())
+            .withZone(reportingZone)
     }
 
     Column(
@@ -1875,6 +1856,11 @@ private fun HealthWorkoutDetailContent(
             }
         }
 
+        val item = LocalReplica.current?.workouts?.find { it.uuid == workout.id }
+        if (item != null) {
+            ReplicaFacts(item)
+            return@Column
+        }
         WorkoutReviewView(
             target = JournalSelection.Imported(workout.id),
             review = workout.review,
@@ -2569,4 +2555,24 @@ private fun HealthWorkout.effortLabel(): String? {
         maximumFractionDigits = 1
     }
     return "${nf.format(score)}/10"
+}
+
+
+@Composable
+internal fun ReplicaFacts(item: ReplicaWorkout) {
+    HealthWorkoutFacts(item.asHealthWorkout())
+    val hr = item.data.hr
+    if (hr.ecosystems.isNotEmpty()) {
+        FactRow("Heart rate from", hr.ecosystems.joinToString(" · ") { sourceName(it) }, "canonical.hr")
+    }
+    if (item.data.sets.isNotEmpty()) {
+        Panel {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item.data.sets.forEach {
+                    val load = it.weight_g?.let { grams -> " × ${grams / 1000.0} kg" }.orEmpty()
+                    FactRow(it.exercise, "${it.reps} reps$load", "canonical.set")
+                }
+            }
+        }
+    }
 }
