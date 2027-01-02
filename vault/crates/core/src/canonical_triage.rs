@@ -5,7 +5,7 @@
 use crate::db::Database;
 use crate::dedupe_bridge::{
     deserialize_engine_snapshot, get_canonical_revision, load_dedupe_engine,
-    serialize_engine_snapshot, sync_vault_to_dedupe_engine,
+    serialize_engine_snapshot,
 };
 pub use crate::health_read_set_store::{
     CanonicalActivityIngestItem, CanonicalBodyIngestItem, CanonicalHeartRateIngestItem,
@@ -537,7 +537,7 @@ fn keys_overlap_or_match(
     false
 }
 
-fn load_engine_on_conn(conn: &Connection) -> Result<(DedupeEngine<MemoryStore>, i64)> {
+pub(crate) fn load_engine_on_conn(conn: &Connection) -> Result<(DedupeEngine<MemoryStore>, i64)> {
     let row: Option<(String, i64)> = conn
         .query_row(
             "SELECT state_json, canonical_revision FROM dedupe_engine_state WHERE id = 1",
@@ -852,6 +852,7 @@ pub fn submit_canonical_triage_decision(
                 idempotent_replay: false,
             };
             record_triage_mutation(&tx, mutation_id, device_id, &resp, &now)?;
+            crate::canonical_v1::publish(&tx, Utc::now().timestamp_millis())?;
             tx.commit()?;
             return Ok(resp);
         }
@@ -910,6 +911,7 @@ pub fn submit_canonical_triage_decision(
                         idempotent_replay: false,
                     };
                     record_triage_mutation(&tx, mutation_id, device_id, &resp, &now)?;
+                    crate::canonical_v1::publish(&tx, Utc::now().timestamp_millis())?;
                     tx.commit()?;
                     return Ok(resp);
                 }
@@ -1011,6 +1013,7 @@ pub fn submit_canonical_triage_decision(
                     idempotent_replay: false,
                 };
                 record_triage_mutation(&tx, mutation_id, device_id, &resp, &now)?;
+                crate::canonical_v1::publish(&tx, Utc::now().timestamp_millis())?;
                 tx.commit()?;
                 return Ok(resp);
             }
@@ -1069,6 +1072,7 @@ pub fn submit_canonical_triage_decision(
         idempotent_replay: false,
     };
     record_triage_mutation(&tx, mutation_id, device_id, &resp, &now)?;
+    crate::canonical_v1::publish(&tx, Utc::now().timestamp_millis())?;
     tx.commit()?;
     Ok(resp)
 }
@@ -1200,6 +1204,7 @@ pub fn resolve_canonical_triage_conflict(
         ],
     )?;
 
+    crate::canonical_v1::publish(&tx, Utc::now().timestamp_millis())?;
     tx.commit()?;
 
     conflict.status = new_status;
@@ -1298,11 +1303,12 @@ pub fn ingest_canonical_health_batch(
     let mut blocked_tombstoned = 0usize;
     let dedupe_eco = parse_dedupe_ecosystem(ecosystem);
     let ext_counts;
+    let vault_revision;
 
     {
         // Reconstruct the engine before opening the batch transaction. Check
         // the revision inside the transaction before using that snapshot.
-        // Keep each phone batch atomic and reconciliation outside the write.
+        // Commit the source page and both projections together.
         let (mut sleep_engine, current_engine_rev) = if !req.sleep_sessions.is_empty() {
             let (eng, rev) = load_engine_on_conn(db.conn())?;
             (Some(eng), rev)
@@ -1734,6 +1740,7 @@ pub fn ingest_canonical_health_batch(
                 .optional()?
                 .unwrap_or(0)
             };
+            crate::canonical_v1::publish(&tx, now_ms)?;
             tx.commit()?;
             return Ok(CanonicalHealthIngestResponse {
                 vault_revision,
@@ -1750,23 +1757,23 @@ pub fn ingest_canonical_health_batch(
             });
         }
 
+        let sync_summary = crate::dedupe_bridge::reconcile_sources(&tx)?;
+        // An offset-only correction changes the report without changing the engine snapshot.
+        let any_non_dedupe_accepted = sleep_row_changed
+            || accepted_hrv > 0
+            || accepted_rhr > 0
+            || ext_counts.accepted_heart_rate > 0
+            || ext_counts.accepted_vitals > 0
+            || ext_counts.accepted_body > 0
+            || ext_counts.accepted_activity > 0;
+        vault_revision = if !sync_summary.state_changed && any_non_dedupe_accepted {
+            bump_revision_without_snapshot_change(&tx, &now)?
+        } else {
+            sync_summary.canonical_revision
+        };
+        crate::canonical_v1::publish(&tx, now_ms)?;
         tx.commit()?;
     }
-
-    let sync_summary = sync_vault_to_dedupe_engine(db)?;
-    // An offset-only correction changes the report without changing the engine snapshot.
-    let any_non_dedupe_accepted = sleep_row_changed
-        || accepted_hrv > 0
-        || accepted_rhr > 0
-        || ext_counts.accepted_heart_rate > 0
-        || ext_counts.accepted_vitals > 0
-        || ext_counts.accepted_body > 0
-        || ext_counts.accepted_activity > 0;
-    let vault_revision = if !sync_summary.state_changed && any_non_dedupe_accepted {
-        bump_revision_without_snapshot_change(db.conn(), &now)?
-    } else {
-        sync_summary.canonical_revision
-    };
 
     Ok(CanonicalHealthIngestResponse {
         vault_revision,
@@ -2560,6 +2567,7 @@ pub fn build_canonical_trends(
 
 #[cfg(test)]
 mod tests {
+    use crate::dedupe_bridge::sync_vault_to_dedupe_engine;
     use super::*;
     use crate::db::MasterKey;
     use crate::dedupe_bridge::{get_canonical_triage_items, get_canonical_workouts};

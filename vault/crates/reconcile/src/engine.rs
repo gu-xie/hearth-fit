@@ -213,11 +213,14 @@ impl SyncEngine {
             .query_row("SELECT count(*) FROM policy_versions", [], |r| r.get(0))?;
         if count == 0 {
             let now = Utc::now().to_rfc3339();
-            db.conn().execute(
+            let tx = db.conn().unchecked_transaction()?;
+            tx.execute(
                 "INSERT INTO policy_versions (primary_watch_id, effective_from, created_at, note)
                  VALUES ('apple_watch_ultra_3', '2026-01-01T00:00:00Z', ?1, 'Initial primary watch policy')",
                 [&now],
             )?;
+            crate::dedupe_bridge::sync_in_transaction(&tx)?;
+            tx.commit()?;
         }
         Ok(())
     }
@@ -239,8 +242,8 @@ impl SyncEngine {
         )?;
         let version = tx.last_insert_rowid();
         Self::reconcile_all_in_tx(&tx, &now)?;
+        crate::dedupe_bridge::sync_in_transaction(&tx)?;
         tx.commit()?;
-        crate::dedupe_bridge::sync_vault_to_dedupe_engine(db)?;
         Ok(version)
     }
 
@@ -595,8 +598,8 @@ impl SyncEngine {
 
         let (active_pairs, needs_review_count, has_outbound_changes) =
             Self::summary_counts(&tx, ecosystem)?;
+        crate::dedupe_bridge::sync_in_transaction(&tx)?;
         tx.commit()?;
-        crate::dedupe_bridge::sync_vault_to_dedupe_engine(db)?;
 
         Ok(PushBatchResponse {
             batch_id: req.batch_id.clone(),
@@ -706,8 +709,8 @@ impl SyncEngine {
 
         Self::reconcile_all_in_tx(&tx, &now)?;
 
+        crate::dedupe_bridge::sync_in_transaction(&tx)?;
         tx.commit()?;
-        crate::dedupe_bridge::sync_vault_to_dedupe_engine(db)?;
         Ok(RouteAttachResponse {
             workout_id,
             route_revision: req.route_revision,
@@ -767,6 +770,7 @@ impl SyncEngine {
             params![ios_id, and_id, reason, now],
         )?;
         Self::reconcile_all_in_tx(&tx, &now)?;
+        crate::dedupe_bridge::sync_in_transaction(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -795,6 +799,7 @@ impl SyncEngine {
             params![pair_id, ios_workout_id, android_workout_id, now],
         )?;
         Self::reconcile_all_in_tx(&tx, &now)?;
+        crate::dedupe_bridge::sync_in_transaction(&tx)?;
         tx.commit()?;
         Ok(pair_id)
     }
@@ -821,6 +826,7 @@ impl SyncEngine {
                     params![ios_workout_id, android_workout_id, now],
                 )?;
                 Self::reconcile_all_in_tx(&tx, &now)?;
+                crate::dedupe_bridge::sync_in_transaction(&tx)?;
                 tx.commit()?;
                 Ok(())
             }
@@ -840,6 +846,7 @@ impl SyncEngine {
                     params![ios_workout_id, android_workout_id],
                 )?;
                 Self::reconcile_all_in_tx(&tx, &now)?;
+                crate::dedupe_bridge::sync_in_transaction(&tx)?;
                 tx.commit()?;
                 Ok(())
             }

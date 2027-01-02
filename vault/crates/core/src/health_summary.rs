@@ -487,10 +487,13 @@ pub fn local_time_from_timestamp_ms(ts_ms: i64, tz_offset_minutes: i32) -> Naive
 /// asleep duration `>= 3h` (`10_800_000` ms) AND `end_ms` falls within `03:00:00..=13:00:00`
 /// in the local timezone given by `tz_offset_minutes`.
 pub fn qualifies_as_last_night_sleep(entry: &SleepEntryInput, tz_offset_minutes: i32) -> bool {
-    if entry.asleep_duration_ms < LAST_NIGHT_SLEEP_MIN_ASLEEP_MS {
+    qualifies_at_wake(entry.asleep_duration_ms, local_time_from_timestamp_ms(entry.end_ms, tz_offset_minutes))
+}
+
+pub(crate) fn qualifies_at_wake(asleep_ms: i64, local_end_time: NaiveTime) -> bool {
+    if asleep_ms < LAST_NIGHT_SLEEP_MIN_ASLEEP_MS {
         return false;
     }
-    let local_end_time = local_time_from_timestamp_ms(entry.end_ms, tz_offset_minutes);
     let min_end = NaiveTime::from_hms_opt(LAST_NIGHT_SLEEP_END_LOCAL_MIN_HOUR, 0, 0).unwrap();
     let max_end = NaiveTime::from_hms_opt(LAST_NIGHT_SLEEP_END_LOCAL_MAX_HOUR, 0, 0).unwrap();
     (min_end..=max_end).contains(&local_end_time)
@@ -555,7 +558,19 @@ fn history_window_dates(target_date: NaiveDate) -> Vec<NaiveDate> {
 
 /// Computes the complete local §11 Health summary for `target_date`.
 pub fn compute_health_summary(target_date: NaiveDate, input: &HealthSummaryInput) -> HealthSummary {
-    let sleep = compute_sleep_summary(target_date, &input.sleep_entries, input.tz_offset_minutes);
+    compute_with_sleep_filter(target_date, input, |entry| {
+        qualifies_as_last_night_sleep(entry, input.tz_offset_minutes)
+    })
+}
+
+/// Canonical v1 qualifies each wake using the IANA offset at that instant.
+/// Both paths use exactly the same baseline, recovery and strain computation.
+pub(crate) fn compute_with_sleep_filter(
+    target_date: NaiveDate,
+    input: &HealthSummaryInput,
+    qualifies: impl Fn(&SleepEntryInput) -> bool,
+) -> HealthSummary {
+    let sleep = compute_sleep_summary(target_date, &input.sleep_entries, &qualifies);
     let hrv = compute_hrv_summary(target_date, &daily_hrv(&input.hrv_samples), &input.policy);
     let resting_hr = compute_resting_hr_summary(
         target_date,
@@ -730,16 +745,17 @@ pub(crate) fn sleep_days(
     for entry in entries {
         groups.entry(entry.sleep_date).or_default().push(entry);
     }
+    let qualifies = |entry: &SleepEntryInput| qualifies_as_last_night_sleep(entry, offset);
     groups
         .into_iter()
-        .map(|(date, entries)| (date, select_sleep_for_date(date, &entries, offset)))
+        .map(|(date, entries)| (date, select_sleep_for_date(date, &entries, &qualifies)))
         .collect()
 }
 
 fn select_sleep_for_date(
     date: NaiveDate,
     entries: &[&SleepEntryInput],
-    tz_offset_minutes: i32,
+    qualifies: &impl Fn(&SleepEntryInput) -> bool,
 ) -> (Option<SleepNightSummary>, Vec<SleepNightSummary>) {
     let valid: Vec<&SleepEntryInput> = entries
         .iter()
@@ -752,7 +768,7 @@ fn select_sleep_for_date(
 
     let (mut qualifying, mut remaining): (Vec<&SleepEntryInput>, Vec<&SleepEntryInput>) = valid
         .into_iter()
-        .partition(|e| qualifies_as_last_night_sleep(e, tz_offset_minutes));
+        .partition(|e| qualifies(e));
 
     let main_night = if qualifying.is_empty() {
         None
@@ -790,7 +806,7 @@ fn select_sleep_for_date(
 fn compute_sleep_summary(
     target_date: NaiveDate,
     entries: &[SleepEntryInput],
-    tz_offset_minutes: i32,
+    qualifies: &impl Fn(&SleepEntryInput) -> bool,
 ) -> SleepSummary {
     let (baseline_start, baseline_end) = baseline_window_bounds(target_date);
     let mut by_date: BTreeMap<NaiveDate, Vec<&SleepEntryInput>> = BTreeMap::new();
@@ -802,13 +818,13 @@ fn compute_sleep_summary(
         .range(baseline_start..=baseline_end)
         .filter(|(_, list)| {
             list.iter()
-                .any(|e| qualifies_as_last_night_sleep(e, tz_offset_minutes))
+                .any(|e| qualifies(e))
         })
         .count();
 
     let (last_night, naps) = by_date
         .get(&target_date)
-        .map(|list| select_sleep_for_date(target_date, list, tz_offset_minutes))
+        .map(|list| select_sleep_for_date(target_date, list, qualifies))
         .unwrap_or((None, Vec::new()));
 
     let mut history_7d = Vec::with_capacity(HISTORY_WINDOW_DAYS as usize);
@@ -824,7 +840,7 @@ fn compute_sleep_summary(
     for date in history_window_dates(target_date) {
         if let Some(night) = by_date
             .get(&date)
-            .and_then(|list| select_sleep_for_date(date, list, tz_offset_minutes).0)
+            .and_then(|list| select_sleep_for_date(date, list, qualifies).0)
         {
             asleep_values.push(night.asleep_duration_ms);
             for src in &night.sources {

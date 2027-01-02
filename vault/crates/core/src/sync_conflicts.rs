@@ -2933,6 +2933,7 @@ pub fn push_training_batch_with_edits(
         params![&req.batch_id, device_id, resulting_revision, &response_json, &now],
     )?;
 
+    crate::dedupe_bridge::sync_in_transaction(&tx)?;
     tx.commit()?;
     Ok(response)
 }
@@ -4303,6 +4304,7 @@ pub fn apply_triage_decision_with_revision(
         .unwrap_or_else(|| decision.to_string());
     let vault_revision = batch_rev.current();
 
+    crate::dedupe_bridge::sync_in_transaction(&tx)?;
     tx.commit()?;
 
     let applied = matches!(
@@ -4454,6 +4456,7 @@ pub fn resolve_conflict(
         ],
     )?;
 
+    crate::dedupe_bridge::sync_in_transaction(&tx)?;
     tx.commit()?;
 
     conflict.status = new_status;

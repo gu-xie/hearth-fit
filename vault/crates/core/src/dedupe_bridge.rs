@@ -444,10 +444,14 @@ fn save_snapshot_on_conn(
 
 /// Loads the persisted [`EngineStateSnapshot`] from `dedupe_engine_state` (or default if absent).
 pub fn load_dedupe_snapshot(db: &Database) -> Result<EngineStateSnapshot> {
-    if !table_exists(db.conn(), "dedupe_engine_state")? {
+    load_dedupe_snapshot_on_conn(db.conn())
+}
+
+pub(crate) fn load_dedupe_snapshot_on_conn(conn: &Connection) -> Result<EngineStateSnapshot> {
+    if !table_exists(conn, "dedupe_engine_state")? {
         return Ok(EngineStateSnapshot::default());
     }
-    let store = SqlCipherDedupeStore::new(db.conn());
+    let store = SqlCipherDedupeStore::new(conn);
     store
         .load_snapshot()
         .map_err(|e| anyhow!("loading dedupe snapshot: {e}"))
@@ -478,7 +482,21 @@ pub fn load_dedupe_engine(db: &Database) -> Result<DedupeEngine<MemoryStore>> {
 /// Updates `dedupe_engine_state` and increments `canonical_revision` only when the resulting
 /// snapshot differs from the persisted state. Never emits outbound health writes.
 pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummary> {
-    if !table_exists(db.conn(), "dedupe_engine_state")? {
+    let tx = db.conn_mut().transaction()?;
+    let result = sync_in_transaction(&tx)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+/// Publish the projection before releasing the source writer.
+pub fn sync_in_transaction(tx: &rusqlite::Transaction<'_>) -> Result<DedupeSyncSummary> {
+    let result = reconcile_sources(tx)?;
+    crate::canonical_v1::publish(tx, Utc::now().timestamp_millis())?;
+    Ok(result)
+}
+
+pub(crate) fn reconcile_sources(conn: &Connection) -> Result<DedupeSyncSummary> {
+    if !table_exists(conn, "dedupe_engine_state")? {
         return Ok(DedupeSyncSummary {
             canonical_revision: 0,
             state_changed: false,
@@ -488,13 +506,13 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
         });
     }
 
-    let initial_snapshot = load_dedupe_snapshot(db)?;
+    let initial_snapshot = load_dedupe_snapshot_on_conn(conn)?;
     let mut working_snapshot = initial_snapshot.clone();
     working_snapshot.passive_samples.clear();
 
     // 1. Sync policy_versions into DevicePriorityPolicy (preserving append-only history).
     {
-        let mut stmt = db.conn().prepare(
+        let mut stmt = conn.prepare(
             "SELECT version, primary_watch_id, effective_from
              FROM policy_versions
              ORDER BY version ASC",
@@ -530,6 +548,13 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
         }
     }
 
+    // Reviews deleted by a training edit must no longer supply effort.
+    if table_exists(conn, "training_reviews")? {
+        let mut deleted = conn.prepare("SELECT review_id FROM training_reviews WHERE is_deleted=1")?;
+        for id in deleted.query_map([], |r| r.get::<_, String>(0))? {
+            working_snapshot.reviews.remove(&id?);
+        }
+    }
     let mut mem = MemoryStore::new();
     mem.save_snapshot(&working_snapshot)
         .map_err(|e| anyhow!("seeding memory dedupe store: {e}"))?;
@@ -538,8 +563,7 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
     // Load device metadata map (`device_id -> DeviceKind`) for fallback attribution.
     let mut device_kinds: HashMap<String, DeviceKind> = HashMap::new();
     {
-        let mut stmt = db
-            .conn()
+        let mut stmt = conn
             .prepare("SELECT id, device_tier FROM devices")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         for row in rows {
@@ -552,8 +576,7 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
     let mut raw_id_to_key: HashMap<String, RecordKey> = HashMap::new();
     let mut raw_norm_to_key: HashMap<(DedupeEcosystem, String), RecordKey> = HashMap::new();
     {
-        let mut stmt = db
-            .conn()
+        let mut stmt = conn
             .prepare("SELECT id, ecosystem, origin_record_id FROM raw_workouts")?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -574,7 +597,7 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
 
     // 2. Register mirror_components -> original workout keys so re-reads collapse cleanly.
     {
-        let mut stmt = db.conn().prepare(
+        let mut stmt = conn.prepare(
             "SELECT t.target_ecosystem, c.destination_local_id, t.canonical_id
              FROM mirror_components c
              JOIN sync_targets t ON t.id = c.target_id
@@ -608,7 +631,7 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
 
     // 3. Apply tombstones (`source_deletion` / `unknown_deletion`) and soft-deleted records.
     {
-        let mut stmt = db.conn().prepare(
+        let mut stmt = conn.prepare(
             "SELECT ecosystem, entity_type, origin_record_id, revision, deleted_at
              FROM tombstones
              WHERE classification IN ('source_deletion', 'unknown_deletion')
@@ -645,7 +668,7 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
 
     // Also tombstone any soft-deleted raw_workouts lacking an explicit tombstone row.
     {
-        let mut stmt = db.conn().prepare(
+        let mut stmt = conn.prepare(
             "SELECT ecosystem, origin_record_id, source_revision, ingested_at
              FROM raw_workouts
              WHERE is_deleted = 1",
@@ -673,9 +696,10 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
         }
     }
 
+    let mut batch = hearth_dedupe::SyncBatch::default();
     // 4. Sync live `raw_workouts` + `workout_streams` + `devices`.
     {
-        let mut stmt = db.conn().prepare(
+        let mut stmt = conn.prepare(
             "SELECT w.ecosystem, w.origin_record_id, w.device_id, w.raw_activity_type,
                     w.canonical_subtype, w.is_indoor, w.title, w.start_time, w.end_time,
                     w.start_zone_offset_sec, w.reported_distance_m, w.gps_distance_m,
@@ -839,15 +863,15 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
                 contains_new_user_edit: false,
             };
 
-            let _ = engine.upsert_record(record);
+            batch.records.push(record);
         }
     }
 
     // 5. Sync completed `training_workouts` + `training_sets` as `Ecosystem::HearthFit`.
-    if table_exists(db.conn(), "training_workouts")? {
+    if table_exists(conn, "training_workouts")? {
         // Tombstone soft-deleted training workouts if present in engine state.
         {
-            let mut stmt = db.conn().prepare(
+            let mut stmt = conn.prepare(
                 "SELECT id, revision, updated_at
                  FROM training_workouts
                  WHERE is_deleted = 1",
@@ -871,8 +895,8 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
 
         // Load sets grouped by workout_id.
         let mut sets_by_workout: HashMap<String, Vec<(String, String, f64, i64)>> = HashMap::new();
-        if table_exists(db.conn(), "training_sets")? {
-            let mut sstmt = db.conn().prepare(
+        if table_exists(conn, "training_sets")? {
+            let mut sstmt = conn.prepare(
                 "SELECT workout_id, id, exercise, load, reps
                  FROM training_sets
                  WHERE is_deleted = 0
@@ -896,7 +920,7 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
             }
         }
 
-        let mut stmt = db.conn().prepare(
+        let mut stmt = conn.prepare(
             "SELECT id, split, started_at, finished_at, plan_json, source_device_id, revision
              FROM training_workouts
              WHERE status = 'completed' AND is_deleted = 0 AND finished_at IS NOT NULL
@@ -981,13 +1005,14 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
                 contains_new_user_edit: false,
             };
 
-            let _ = engine.upsert_record(record);
+            batch.records.push(record);
         }
     }
 
+    engine.ingest_sync_batch(batch)?;
     // 6. Sync `healthkit_workout_links` (`import_legacy_link`), respecting user keep-separate overrides.
-    if table_exists(db.conn(), "healthkit_workout_links")? {
-        let mut stmt = db.conn().prepare(
+    if table_exists(conn, "healthkit_workout_links")? {
+        let mut stmt = conn.prepare(
             "SELECT ecosystem, external_workout_id, raw_workout_id, training_workout_id
              FROM healthkit_workout_links
              WHERE training_workout_id IS NOT NULL
@@ -1040,7 +1065,7 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
     }
 
     // 7. Sync `training_reviews` (`attach_review`), without resurrecting orphaned reviews.
-    if table_exists(db.conn(), "training_reviews")? {
+    if table_exists(conn, "training_reviews")? {
         // Build `RecordKey -> CanonicalWorkoutId` lookup from current canonical workouts.
         let mut key_to_canonical: HashMap<RecordKey, CanonicalWorkoutId> = HashMap::new();
         for cw in engine.canonical_workouts() {
@@ -1049,7 +1074,7 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
             }
         }
 
-        let mut stmt = db.conn().prepare(
+        let mut stmt = conn.prepare(
             "SELECT review_id, training_workout_id, ecosystem, external_workout_id,
                     split, effort, notes
              FROM training_reviews
@@ -1120,9 +1145,9 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
     // Passive records already live in indexed SQLCipher tables. Never copy
     // millions of them into the workout/decision snapshot on each receipt.
     // 9. Sync `raw_sleep_sessions`.
-    if table_exists(db.conn(), "raw_sleep_sessions")? {
+    if table_exists(conn, "raw_sleep_sessions")? {
         {
-            let mut dstmt = db.conn().prepare(
+            let mut dstmt = conn.prepare(
                 "SELECT ecosystem, origin_record_id, source_revision, updated_at
                  FROM raw_sleep_sessions
                  WHERE is_deleted = 1",
@@ -1148,7 +1173,7 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
             }
         }
 
-        let mut stmt = db.conn().prepare(
+        let mut stmt = conn.prepare(
             "SELECT ecosystem, origin_record_id, device_id, device_kind, originating_app,
                     start_ms, end_ms, asleep_duration_ms, in_bed_duration_ms, stages_json
              FROM raw_sleep_sessions
@@ -1219,18 +1244,18 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
 
     let final_snapshot = engine.state_snapshot();
     let (canonical_revision, state_changed) = if *final_snapshot != initial_snapshot {
-        save_dedupe_snapshot(db, final_snapshot)?
+        save_snapshot_on_conn(conn, final_snapshot)?
     } else {
         // Ensure row exists even on an empty vault without bumping revision on repeated runs.
-        let has_row: bool = db.conn().query_row(
+        let has_row: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM dedupe_engine_state WHERE id = 1)",
             [],
             |r| r.get(0),
         )?;
         if !has_row {
-            save_dedupe_snapshot(db, final_snapshot)?
+            save_snapshot_on_conn(conn, final_snapshot)?
         } else {
-            (get_canonical_revision(db)?, false)
+            (get_canonical_revision_on_conn(conn)?, false)
         }
     };
 
@@ -1540,11 +1565,14 @@ pub fn get_reconciled_sleep(db: &Database) -> Result<Vec<CanonicalSleepEntry>> {
 
 /// Returns the current monotonic `canonical_revision` from `dedupe_engine_state` (0 if uninitialized).
 pub fn get_canonical_revision(db: &Database) -> Result<i64> {
-    if !table_exists(db.conn(), "dedupe_engine_state")? {
+    get_canonical_revision_on_conn(db.conn())
+}
+
+fn get_canonical_revision_on_conn(conn: &Connection) -> Result<i64> {
+    if !table_exists(conn, "dedupe_engine_state")? {
         return Ok(0);
     }
-    let rev: Option<i64> = db
-        .conn()
+    let rev: Option<i64> = conn
         .query_row(
             "SELECT canonical_revision FROM dedupe_engine_state WHERE id = 1",
             [],

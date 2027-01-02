@@ -7,7 +7,8 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 const SLEEP_REPORT_SCHEMA_VERSION: i64 = 10;
 const FIELD_EDIT_SCHEMA_VERSION: i64 = 11;
 const REPORT_RANGE_SCHEMA_VERSION: i64 = 12;
-pub const LATEST_SCHEMA_VERSION: i64 = REPORT_RANGE_SCHEMA_VERSION;
+const CANONICAL_V1_SCHEMA_VERSION: i64 = 13;
+pub const LATEST_SCHEMA_VERSION: i64 = CANONICAL_V1_SCHEMA_VERSION;
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_initial.sql");
 const MIGRATION_0003: &str = include_str!("../migrations/0003_hearthfit_training.sql");
@@ -471,6 +472,17 @@ impl Database {
             tx.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
                 rusqlite::params![REPORT_RANGE_SCHEMA_VERSION, Utc::now().to_rfc3339()],
+            )?;
+            tx.commit()?;
+        }
+        if max_version >= CANONICAL_V1_SCHEMA_VERSION
+            && self.schema_version()? < CANONICAL_V1_SCHEMA_VERSION
+        {
+            let tx = self.conn.unchecked_transaction()?;
+            crate::canonical_v1::install(&tx)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                rusqlite::params![CANONICAL_V1_SCHEMA_VERSION, Utc::now().to_rfc3339()],
             )?;
             tx.commit()?;
         }
