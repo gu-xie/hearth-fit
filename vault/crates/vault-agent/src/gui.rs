@@ -535,16 +535,18 @@ pub fn run_gui(
                 target.set_activation_policy_at_runtime(ActivationPolicy::Accessory);
             }
             Event::UserEvent(GuiEvent::RefreshMenu) => {
-                let was_offline = snapshot.offline;
                 snapshot = build_menu_snapshot(&state, port, &updater.status.borrow());
                 if let Some(ref tray) = tray_icon {
-                    if was_offline != snapshot.offline {
-                        if let Ok(icon) = load_tray_icon(snapshot.offline) {
-                            let _ = tray.set_icon_with_as_template(Some(icon), true);
-                        }
-                    }
                     tray.set_menu(Some(Box::new(snapshot.menu.clone())));
-                    let _ = tray.set_tooltip(Some(&snapshot.tooltip));
+                    let updated = load_tray_icon(snapshot.offline).and_then(|icon| {
+                        tray.set_icon_with_as_template(Some(icon), true)?;
+                        tray.set_tooltip(Some(&snapshot.tooltip))?;
+                        Ok(())
+                    });
+                    match updated {
+                        Ok(()) => tracing::debug!("Tray updated: {}", snapshot.tooltip),
+                        Err(_) => tracing::warn!("Could not refresh the menu bar icon"),
+                    }
                 }
             }
             Event::UserEvent(GuiEvent::Menu(ev)) => {

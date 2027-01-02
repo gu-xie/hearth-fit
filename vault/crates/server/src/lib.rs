@@ -409,6 +409,13 @@ mod tests {
         };
         insert("before", "2027-01-01T05:59:00Z", 1, false);
         insert("first", "2027-01-01T00:00:00-06:00", 1, false);
+        // Apple Health sends quantity samples as real values.
+        db.conn()
+            .execute(
+                "UPDATE raw_activity_samples SET int_value=NULL, real_value=92.0 WHERE id='first'",
+                [],
+            )
+            .unwrap();
         insert("aggregate", "2027-01-01T07:00:00Z", 120, false);
         insert("deleted", "2027-01-01T08:00:00Z", 1, true);
         insert("last", "2027-01-02T05:59:00+00:00", 1, false);
@@ -430,6 +437,8 @@ mod tests {
         let result = read_json(result.unwrap()).await;
         let rows = result["raw_dual_minutes"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["steps"], 92);
+        assert_eq!(rows[1]["steps"], 42);
         assert_eq!(rows[0]["start_time"], "2027-01-01T00:00:00-06:00");
         assert_eq!(rows[1]["start_time"], "2027-01-02T05:59:00+00:00");
         assert_eq!(result["date"], "2027-01-01");
