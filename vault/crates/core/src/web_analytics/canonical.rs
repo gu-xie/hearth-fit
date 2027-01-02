@@ -1,13 +1,65 @@
 //! Read the same committed rows as the paired clients. Only the closed web
 //! schema crosses the relay. Stable record IDs, device IDs and titles stay here.
 use super::*;
+use chrono::{DateTime, TimeZone};
+use chrono_tz::{GapInfo, Tz};
 use hearth_dedupe::WorkoutSubtype;
 
 pub(super) struct History {
     pub overview: Value,
+    pub(super) zone: Tz,
+    transition: i64,
     #[cfg(test)]
     pub inputs: BTreeMap<String, Value>,
-    days: BTreeMap<NaiveDate, Value>,
+    pub(super) days: BTreeMap<NaiveDate, Value>,
+}
+
+// The only clock changes that affect the canonical revision are a new
+// reporting day or a previously incomplete sleep becoming eligible.
+fn midnight(date: NaiveDate, zone: Tz) -> Result<i64> {
+    let local = date.and_time(chrono::NaiveTime::MIN);
+    Ok(zone
+        .from_local_datetime(&local)
+        .earliest()
+        .or_else(|| GapInfo::new(&local, &zone).and_then(|gap| gap.end))
+        .context("invalid reporting date")?
+        .timestamp_millis())
+}
+
+impl Cache {
+    pub fn needs_publication(&self, db: &Database, now: i64) -> Result<bool> {
+        if !self.canonical {
+            return Ok(false);
+        }
+        let (zone, today, wake, dirty) = db.conn().query_row(
+            "SELECT reporting_time_zone, today, next_wake,
+                    EXISTS(SELECT 1 FROM canonical_v1_dirty)
+               FROM canonical_v1_meta WHERE id=1",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<NaiveDate>>(1)?,
+                    r.get(2)?,
+                    r.get::<_, bool>(3)?,
+                ))
+            },
+        )?;
+        let local = DateTime::from_timestamp_millis(now)
+            .context("invalid clock")?
+            .with_timezone(&zone.parse::<Tz>()?);
+        Ok(dirty
+            || today != Some(local.date_naive())
+            || crate::canonical_v1::sleep_due(db.conn(), wake, now)?)
+    }
+
+    pub fn next_transition(&self) -> Option<i64> {
+        self.projection
+            .as_ref()?
+            .canonical
+            .as_ref()
+            .map(|h| h.transition)
+    }
 }
 
 pub(super) fn revision(db: &Database) -> Result<i64> {
@@ -73,10 +125,10 @@ impl History {
 
 pub(super) fn project(db: &Database, scope: &str, revision: i64) -> Result<Projection> {
     let conn = db.conn();
-    let zone: String = conn.query_row(
-        "SELECT reporting_time_zone FROM canonical_v1_meta WHERE id=1",
+    let (zone, next_wake): (String, Option<i64>) = conn.query_row(
+        "SELECT reporting_time_zone,next_wake FROM canonical_v1_meta WHERE id=1",
         [],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let mut stmt = conn.prepare(
         "SELECT kind,id,data_json FROM canonical_v1_records
@@ -86,19 +138,25 @@ pub(super) fn project(db: &Database, scope: &str, revision: i64) -> Result<Proje
     let mut days = BTreeMap::new();
     let mut workouts = Vec::new();
     #[cfg(test)]
-    let mut inputs=BTreeMap::new();
+    let mut inputs = BTreeMap::new();
     let mut current = None;
     let mut counts = None;
     while let Some(row) = rows.next()? {
         let id: String = row.get(1)?;
         let data: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
-        let kind=row.get::<_,String>(0)?;
+        let kind = row.get::<_, String>(0)?;
         // Capture actual inputs before applying the relay allowlist. Test
         // builds only. Production never exports opaque identities or titles.
         #[cfg(test)]
         {
-            let key=if kind=="workout" {web_key(scope,&id)} else {id.clone()};
-            assert!(inputs.insert(key,json!({"kind":kind,"id":id,"data":data})).is_none());
+            let key = if kind == "workout" {
+                web_key(scope, &id)
+            } else {
+                id.clone()
+            };
+            assert!(inputs
+                .insert(key, json!({"kind":kind,"id":id,"data":data}))
+                .is_none());
         }
         match kind.as_str() {
             "day" => {
@@ -112,6 +170,9 @@ pub(super) fn project(db: &Database, scope: &str, revision: i64) -> Result<Proje
     }
     let current = current.context("missing canonical Today")?;
     let today: NaiveDate = serde_json::from_value(current["date"].clone())?;
+    let tz = zone.parse::<Tz>()?;
+    let tomorrow = midnight(today.succ_opt().context("invalid date")?, tz)?;
+    let transition = next_wake.map_or(tomorrow, |end| end.min(tomorrow));
     let sleep = &current["sleep"];
     let overview = json!({"version":1,"reporting_time_zone":zone,
         "source_counts":counts.context("missing canonical sources")?,
@@ -121,7 +182,7 @@ pub(super) fn project(db: &Database, scope: &str, revision: i64) -> Result<Proje
     let mut first = days.keys().next().copied().unwrap_or(today).min(today);
     let mut entries = Vec::with_capacity(workouts.len());
     let mut loads = BTreeMap::<NaiveDate, effort::Day>::new();
-    let max_hr = max_heart_rate(db)?;
+    let max_hr = crate::workout_effort::max_heart_rate(conn)?;
     let engine = load_dedupe_engine(db)?;
     // V1 owns membership and facts. Look up extra web-only detail (consent,
     // splits, elevation and routes) by exact identity in this same transaction.
@@ -174,7 +235,7 @@ pub(super) fn project(db: &Database, scope: &str, revision: i64) -> Result<Proje
             .map(label)
             .collect::<Result<Vec<_>>>()?;
         let streams = match extra {
-            Some(raw) => cardio::load(conn, raw, max_hr, false)?,
+            Some(raw) => cardio::load(conn, raw, max_hr, false, true)?,
             None => cardio::Streams {
                 detail: json!({"max_hr":max_hr,"zones":[0,0,0,0,0],"efforts":[],
                 "hr":[],"pauses":[],"splits":[],"miles":[],"route_status":"none","route":[]}),
@@ -215,7 +276,7 @@ pub(super) fn project(db: &Database, scope: &str, revision: i64) -> Result<Proje
         first,
         through: today,
         max_hr,
-        goal: preference(db, "sleep_goal_minutes")?
+        goal: crate::workout_effort::preference(conn, "sleep_goal_minutes")?
             .filter(|n| (360..=600).contains(n))
             .unwrap_or(480),
         input: HealthSummaryInput::default(),
@@ -224,7 +285,31 @@ pub(super) fn project(db: &Database, scope: &str, revision: i64) -> Result<Proje
         planned,
         series: BTreeMap::new(),
         days: BTreeMap::new(),
-        canonical: Some(History { overview, days, #[cfg(test)] inputs }),
+        canonical: Some(History {
+            overview,
+            days,
+            zone: tz,
+            transition,
+            #[cfg(test)]
+            inputs,
+        }),
         next_sleep: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn transition_uses_civil_midnight() -> Result<()> {
+        let zone = chrono_tz::America::Chicago;
+        for (day, hours) in [("2026-03-08", 23), ("2026-11-01", 25)] {
+            let date = day.parse::<NaiveDate>()?;
+            assert_eq!(
+                midnight(date.succ_opt().unwrap(), zone)? - midnight(date, zone)?,
+                hours * 3_600_000
+            );
+        }
+        Ok(())
+    }
 }

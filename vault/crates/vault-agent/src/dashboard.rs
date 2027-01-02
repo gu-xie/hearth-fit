@@ -62,6 +62,27 @@ fn read_report(state: &AppState, projections: &ReportState, request: Read) -> Re
     if state.is_paused() {
         return Ok(Value::Null);
     }
+    #[cfg(feature = "analytics-v2")]
+    {
+        let now = Utc::now().timestamp_millis();
+        let due = {
+            let reader = state
+                .dashboard_db
+                .try_lock()
+                .map_err(|_| anyhow::anyhow!("reader busy"))?;
+            projections
+                .lock()
+                .map_err(|_| anyhow::anyhow!("projection unavailable"))?
+                .needs_publication(&reader, now)?
+        };
+        if due {
+            let mut writer = state
+                .db
+                .lock()
+                .map_err(|_| anyhow::anyhow!("writer unavailable"))?;
+            pulsebridge_core::canonical_v1::refresh(&mut writer, now)?;
+        }
+    }
     let db = state
         .dashboard_db
         .try_lock()
@@ -136,12 +157,13 @@ async fn session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     mut events: Option<tokio::sync::broadcast::Receiver<SseEvent>>,
     active: impl Fn() -> bool,
     paused: impl Fn() -> bool,
-    project: impl Fn(Read) -> Result<Value> + Clone + Send + 'static,
+    project: impl Fn(Read) -> Result<(Value, Option<i64>)> + Clone + Send + 'static,
 ) -> Result<()> {
     use tokio::time::{interval, sleep_until, timeout, Instant, MissedTickBehavior};
     let mut heartbeat = interval(PING);
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut deadline = Instant::now() + DEADLINE;
+    let mut transition = None;
     let mut jobs = tokio::task::JoinSet::new();
     let mut current: Option<Read> = None;
     let mut ids = Vec::new();
@@ -158,7 +180,14 @@ async fn session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 continue;
             }
             done = jobs.join_next(), if !jobs.is_empty() => {
-                let report: Result<Value> = done.expect("nonempty report set")?;
+                let result: Result<(Value, Option<i64>)> = done.expect("nonempty report set")?;
+                let report = result.map(|(value, next)| {
+                    transition = next.map(|ms| {
+                        let remaining = ms.saturating_sub(Utc::now().timestamp_millis());
+                        Instant::now() + Wait::from_millis(remaining.max(0) as u64)
+                    });
+                    value
+                });
                 current = None;
                 for id in ids.drain(..) {
                     if !active() { return Ok(()); }
@@ -171,6 +200,12 @@ async fn session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                     timeout(IO_TIMEOUT, ws.send(Message::Text(reply.to_string().into()))).await??;
                 }
                 continue;
+            }
+            // A single notification at civil midnight or the next wake.
+            _ = sleep_until(transition.unwrap_or(deadline)), if transition.is_some() => {
+                transition = None;
+                if !active() { break; }
+                json!({"type":"changed"})
             }
             _ = invalidated(&mut events) => {
                 if !active() { break; }
@@ -262,7 +297,21 @@ async fn serve(state: &AppState, cfg: AccountTunnelDesiredConfig) -> Result<()> 
         Some(state.events_tx.subscribe()),
         || linked(state, &cfg),
         || state.is_paused(),
-        move |r| read_report(&reader, &cache, r),
+        move |r| {
+            let report = read_report(&reader, &cache, r)?;
+            #[cfg(feature = "analytics-v2")]
+            let next = if report.is_null() {
+                None
+            } else {
+                cache
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("projection unavailable"))?
+                    .next_transition()
+            };
+            #[cfg(not(feature = "analytics-v2"))]
+            let next = None;
+            Ok((report, next))
+        },
     )
     .await
 }
@@ -360,8 +409,12 @@ mod tests {
                 analytics: None,
             };
             #[cfg(feature = "analytics-v2")]
-            let report =
-                read_report(&state, &Mutex::new(Cache::new("fixture".into())), read).unwrap();
+            let report = read_report(
+                &state,
+                &Mutex::new(Cache::new("fixture".into()).with_canonical(true)),
+                read,
+            )
+            .unwrap();
             #[cfg(not(feature = "analytics-v2"))]
             let report = read_report(&state, &ReportState, read).unwrap();
             let reader = state.dashboard_db.lock().unwrap();
@@ -390,7 +443,13 @@ mod tests {
         let (a, b) = tokio::io::duplex(4096);
         let ws = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
         let mut peer = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
-        let task = tokio::spawn(session(ws, None, || true, || false, |_| Ok(Value::Null)));
+        let task = tokio::spawn(session(
+            ws,
+            None,
+            || true,
+            || false,
+            |_| Ok((Value::Null, None)),
+        ));
         assert!(peer.next().await.unwrap().unwrap().is_ping());
         // Deliberately never flush tungstenite's automatic pong.
         tokio::time::advance(DEADLINE - Wait::from_secs(1)).await;
@@ -405,7 +464,13 @@ mod tests {
         let (a, b) = tokio::io::duplex(4096);
         let ws = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
         let mut peer = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
-        let task = tokio::spawn(session(ws, None, || true, || false, |_| Ok(json!({}))));
+        let task = tokio::spawn(session(
+            ws,
+            None,
+            || true,
+            || false,
+            |_| Ok((json!({}), None)),
+        ));
         for _ in 0..6 {
             assert!(peer.next().await.unwrap().unwrap().is_ping());
             peer.flush().await.unwrap();
@@ -425,6 +490,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_civil_transition_invalidates_once_without_a_write() {
+        use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+        let (a, b) = tokio::io::duplex(4096);
+        let ws = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+        let mut peer = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+        let task = tokio::spawn(session(
+            ws,
+            None,
+            || true,
+            || false,
+            |_| Ok((json!({}), Some(Utc::now().timestamp_millis()))),
+        ));
+        assert!(peer.next().await.unwrap().unwrap().is_ping());
+        let request = json!({"id":"0".repeat(36),"offset":0});
+        peer.send(Message::Text(request.to_string().into()))
+            .await
+            .unwrap();
+        let report = peer.next().await.unwrap().unwrap().into_text().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&report).unwrap()["state"],
+            "online"
+        );
+        assert_eq!(
+            peer.next().await.unwrap().unwrap().into_text().unwrap(),
+            r#"{"type":"changed"}"#
+        );
+        tokio::time::pause();
+        tokio::time::advance(PING).await;
+        assert!(peer.next().await.unwrap().unwrap().is_ping());
+        peer.close(None).await.unwrap();
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
     async fn dashboard_invalidations_never_forward_event_payloads() {
         use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
         let (a, b) = tokio::io::duplex(4096);
@@ -436,7 +535,7 @@ mod tests {
             Some(rx),
             || true,
             || false,
-            |_| Ok(Value::Null),
+            |_| Ok((Value::Null, None)),
         ));
         assert!(peer.next().await.unwrap().unwrap().is_ping());
         tx.send(SseEvent {
@@ -471,7 +570,7 @@ mod tests {
                     .unwrap()
                     .recv_timeout(Wait::from_secs(5))
                     .unwrap();
-                Ok(json!({"fixture":true}))
+                Ok((json!({"fixture":true}), None))
             },
         ));
         assert!(peer.next().await.unwrap().unwrap().is_ping());
@@ -529,7 +628,7 @@ mod tests {
                     .unwrap()
                     .recv_timeout(Wait::from_secs(5))
                     .unwrap();
-                Ok(json!({}))
+                Ok((json!({}), None))
             },
         ));
         assert!(peer.next().await.unwrap().unwrap().is_ping());

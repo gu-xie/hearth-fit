@@ -10,6 +10,8 @@ function visit(t,hash="",report=fixture(),slots={}) {
   const dom=new JSDOM("<div id='root'></div>",{url:"https://example.test/"+hash,runScripts:"outside-only"});
   t.after(()=>dom.window.close());
   const win=dom.window;
+  // Legacy Today follows the local clock even for a stale projection.
+  win.Date.now=()=>new win.Date(2026,11,31,12).getTime();
   const media=new Map();
   win.matchMedia=query=>{
     if (!media.has(query)) {

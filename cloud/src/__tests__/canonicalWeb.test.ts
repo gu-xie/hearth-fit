@@ -154,6 +154,24 @@ it("uses the reporting civil day offline and clamps the anniversary before selec
   expect(report).toEqual(wire.snapshot.overview);
 });
 
+it("rerenders an offline Today at Chicago midnight across the repeated hour",()=>{
+  const start=Date.parse("2026-11-01T05:00:00Z");
+  let now=start, scheduled=0, calls=0, fire=()=>{};
+  class Clock extends Date { static now(){ return now; } }
+  const timer=(fn:()=>void,delay:number)=>{ fire=fn; scheduled=now+delay; };
+  const watch=Function("Date","setTimeout","clearTimeout","document",TODAY_SLEEP_JS+";return watchWakeDate")(
+    Clock,timer,()=>{},new EventTarget());
+  const life=new AbortController();
+  watch(()=>calls++,life.signal,"America/Chicago");
+  expect(scheduled-start).toBe(25*3600000);
+  expect(calls).toBe(0);
+  now=scheduled;
+  fire();
+  expect(calls).toBe(1);
+  expect(scheduled-now).toBe(24*3600000);
+  life.abort();
+});
+
 it("renders the vault's canonical screen inputs across a merge, deletion and civil-day change",async()=>{
   const browser=await chromium.launch({channel:"chrome",headless:true});
   const dir=process.env.DASHBOARD_VIDEO;
@@ -185,14 +203,18 @@ it("renders the vault's canonical screen inputs across a merge, deletion and civ
     await page.getByRole("navigation",{name:"Analytics"}).getByRole("button",{name:/^Overview/}).click();
     for (const key of ["sleep","readiness"]) expect(await page.locator(".ov-"+key+" strong").innerText()).toBe("–");
     await capture(page,operation);
+    const beforeReload=requests.length;
     await page.reload();
     await page.getByText("Apple Health 1 · Health Connect 1 · Hearth Fit 1",{exact:true}).waitFor();
+    // Reload gets one authenticated overview and one subscription check.
+    // Neither should page the revision already confirmed in IndexedDB.
+    await expect.poll(()=>requests.slice(beforeReload)).toEqual(["overview","overview"]);
     expect(requests.filter(k=>k==="daily")).toHaveLength(2);
     expect(errors).toEqual([]);
-    mac.close(1000);
   } finally {
     await context.close();
     await browser.close();
+    fixture.mac.close(1000);
     await fixture.dispose();
   }
 });

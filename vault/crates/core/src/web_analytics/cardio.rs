@@ -1,4 +1,4 @@
-//! Read only the stream selected by canonical gap filling for each metric.
+//! Use canonical HR across sources for v1, and preserve the old relay format.
 //! Coordinates are neither read for analytics pages nor cached in the index.
 use super::effort::zone;
 use anyhow::Result;
@@ -52,6 +52,7 @@ pub(super) fn load(
     w: &CanonicalWorkout,
     max_hr: u16,
     detail: bool,
+    canonical: bool,
 ) -> Result<Streams> {
     let outdoor = matches!(
         w.subtype,
@@ -61,6 +62,7 @@ pub(super) fn load(
     let mut status = if outdoor { "none" } else { "indoor" };
     let mut route = Vec::new();
     let mut hr = Vec::new();
+    let mut heart = canonical.then(crate::canonical_v1::Heart::default);
     let mut pauses = Vec::new();
     let mut intervals = Vec::new();
     let span = w.duration_ms as f64 / 1000.;
@@ -98,9 +100,10 @@ pub(super) fn load(
                 params![
                     platform(k),
                     k.origin_record_id,
-                    w.hr_series_count
-                        .as_ref()
-                        .is_some_and(|a| &a.source_key == k),
+                    canonical
+                        || w.hr_series_count
+                            .as_ref()
+                            .is_some_and(|a| &a.source_key == k),
                     w.has_splits.as_ref().is_some_and(|a| &a.source_key == k),
                     detail
                         && w.has_pause_intervals
@@ -141,10 +144,16 @@ pub(super) fn load(
             fallback = Some((k, device));
         }
         if let Some(raw) = samples {
-            hr = items(&raw)
-                .iter()
-                .filter_map(|p| Some((time(p, w.start_ms, shift)?, p["bpm"].as_f64()?)))
-                .collect();
+            if let Some(heart) = &mut heart {
+                if let Ok(start) = DateTime::parse_from_rfc3339(&start) {
+                    heart.stream(w, k, start.timestamp_millis(), &raw);
+                }
+            } else {
+                hr = items(&raw)
+                    .iter()
+                    .filter_map(|p| Some((time(p, w.start_ms, shift)?, p["bpm"].as_f64()?)))
+                    .collect();
+            }
         }
         if let Some(raw) = splits {
             let mut start = shift;
@@ -206,7 +215,7 @@ pub(super) fn load(
     // Current phones also sync independent, timestamped observations. Never
     // join on time alone or use samples linked to a different workout.
     if let Some((key, device)) = fallback {
-        if hr.is_empty() {
+        if !canonical && hr.is_empty() {
             let mut q = conn.prepare_cached(
                 "SELECT sample_time,bpm FROM raw_hr_samples
                  WHERE is_deleted=0 AND ecosystem=?1 AND (workout_origin_id=?2 OR
@@ -278,40 +287,51 @@ pub(super) fn load(
             }
         }
     }
-    hr.retain(|&(t, b)| (0.0..=span).contains(&t) && (20.0..=260.0).contains(&b));
-    hr.sort_by(|a, b| a.0.total_cmp(&b.0));
-    // CardioWorkoutDetail weights each HR observation by coverage (max
-    // five minutes), and only extrapolates the last positive interval.
-    // An isolated reading is still charted, but earns no zone time.
-    let mut last_step = 0.;
-    let mut weighted = 0.;
-    let mut sum = 0.;
-    for (i, &(t, bpm)) in hr.iter().enumerate() {
-        let seconds = if let Some(&(next, _)) = hr.get(i + 1) {
-            let step = (next - t).min(300.);
-            if step > 0. {
-                last_step = step;
-            }
-            step
-        } else {
-            (span - t).min(last_step)
-        };
-        streams.zones[usize::from(zone(bpm, max_hr) - 1)] += seconds;
-        streams.peak = Some(streams.peak.unwrap_or_default().max(bpm));
-        weighted += seconds * bpm;
-        sum += bpm;
-    }
-    let seconds: f64 = streams.zones.iter().sum();
-    streams.avg = if seconds > 0. {
-        Some(weighted / seconds)
-    } else if !hr.is_empty() {
-        Some(sum / hr.len() as f64)
+    if let Some(mut heart) = heart {
+        heart.collect(conn, w)?;
+        let (summary, zones) = heart.summary(w, max_hr);
+        streams.zones = zones;
+        streams.avg = summary["mean_bpm"].as_f64();
+        streams.peak = summary["peak_bpm"].as_f64();
+        if detail {
+            hr = heart.series(w.start_ms);
+        }
     } else {
-        w.avg_hr_bpm.as_ref().map(|m| m.value)
-    };
-    streams.peak = streams
-        .peak
-        .or_else(|| w.max_hr_bpm.as_ref().map(|m| m.value));
+        hr.retain(|&(t, b)| (0.0..=span).contains(&t) && (20.0..=260.0).contains(&b));
+        hr.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // CardioWorkoutDetail weights each HR observation by coverage (max
+        // five minutes), and only extrapolates the last positive interval.
+        // An isolated reading is still charted, but earns no zone time.
+        let mut last_step = 0.;
+        let mut weighted = 0.;
+        let mut sum = 0.;
+        for (i, &(t, bpm)) in hr.iter().enumerate() {
+            let seconds = if let Some(&(next, _)) = hr.get(i + 1) {
+                let step = (next - t).min(300.);
+                if step > 0. {
+                    last_step = step;
+                }
+                step
+            } else {
+                (span - t).min(last_step)
+            };
+            streams.zones[usize::from(zone(bpm, max_hr) - 1)] += seconds;
+            streams.peak = Some(streams.peak.unwrap_or_default().max(bpm));
+            weighted += seconds * bpm;
+            sum += bpm;
+        }
+        let seconds: f64 = streams.zones.iter().sum();
+        streams.avg = if seconds > 0. {
+            Some(weighted / seconds)
+        } else if !hr.is_empty() {
+            Some(sum / hr.len() as f64)
+        } else {
+            w.avg_hr_bpm.as_ref().map(|m| m.value)
+        };
+        streams.peak = streams
+            .peak
+            .or_else(|| w.max_hr_bpm.as_ref().map(|m| m.value));
+    }
     streams.has_hr = streams.avg.is_some() || streams.peak.is_some();
     let track = Track::build(intervals, span);
     let targets: &[f64] = match w.subtype {
@@ -569,7 +589,7 @@ mod tests {
         sync_vault_to_dedupe_engine(&mut db)?;
         let engine = load_dedupe_engine(&db)?;
         let w = &engine.canonical_workouts()[0];
-        let index = load(db.conn(), w, 200, false)?;
+        let index = load(db.conn(), w, 200, false, false)?;
         assert!(index.has_route && index.has_hr && index.detail.is_null());
         assert_eq!(
             index.avg,
@@ -578,7 +598,7 @@ mod tests {
         assert_eq!(index.peak, Some(180.));
         assert_eq!(index.zones, [60., 0., 300., 0., 300.]);
         assert_eq!(index.efforts[0], json!({"distance":1000.,"duration":260.}));
-        let detail = load(db.conn(), w, 200, true)?.detail;
+        let detail = load(db.conn(), w, 200, true, false)?.detail;
         assert_eq!(detail["route_status"], "complete");
         assert_eq!(detail["route"].as_array().unwrap().len(), 2);
         assert_eq!(detail["pauses"][0], json!({"start":90.,"end":140.}));
@@ -591,7 +611,7 @@ mod tests {
             "UPDATE raw_workouts SET route_status='pending_foreground_consent'",
             [],
         )?;
-        let hidden = load(db.conn(), w, 200, true)?;
+        let hidden = load(db.conn(), w, 200, true, false)?;
         assert!(!hidden.has_route);
         assert_eq!(hidden.detail["route"], json!([]));
         assert_eq!(hidden.detail["route_status"], "hidden");
@@ -599,7 +619,7 @@ mod tests {
             "UPDATE raw_workouts SET route_status='complete',is_indoor=1",
             [],
         )?;
-        let indoor = load(db.conn(), w, 200, true)?;
+        let indoor = load(db.conn(), w, 200, true, false)?;
         assert!(!indoor.has_route);
         assert_eq!(indoor.detail["route_status"], "indoor");
         assert_eq!(indoor.detail["route"], json!([]));
@@ -619,7 +639,7 @@ mod tests {
                 ('1','ios','a','private-device','watch','distance','2026-12-30T07:00:00Z',
                 '2026-12-30T07:06:00Z',1000,'test');",
         )?;
-        let fallback = load(db.conn(), w, 200, true)?;
+        let fallback = load(db.conn(), w, 200, true, false)?;
         assert_eq!(
             fallback.detail["hr"],
             json!([{"offset":60.,"bpm":150.,"zone":3}])

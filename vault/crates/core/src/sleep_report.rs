@@ -432,6 +432,8 @@ fn stored_stages(winner: &hearth_dedupe::CanonicalSleepEntry) -> Vec<Segment> {
 }
 
 mod dashboard;
+#[cfg(any(test, feature = "analytics-v2"))]
+pub(crate) use dashboard::canonical_sleep;
 pub use dashboard::dashboard_sleep;
 
 pub(crate) fn enrich(

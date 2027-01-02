@@ -4,7 +4,6 @@
 // (exercise raw value, display title, muscle, load is per hand)
 #[rustfmt::skip]
 pub(super) const CATALOG: &[(&str, &str, &str, bool)] = &[
-    ("row", "Row", "Back", false),
     ("benchPress", "Bench press", "Chest", false),
     ("overheadPress", "Overhead press", "Shoulders", false),
     ("floorPress", "Dumbbell floor press", "Chest", true),

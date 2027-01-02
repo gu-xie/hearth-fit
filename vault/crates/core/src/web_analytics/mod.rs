@@ -311,7 +311,7 @@ impl Projection {
             } else {
                 effort::kind(w.subtype)
             };
-            let streams = cardio::load(db.conn(), w, max_hr, false)?;
+            let streams = cardio::load(db.conn(), w, max_hr, false, false)?;
             let duration = local.duration_ms.max(0);
             let (rating, method) = effort::rate(
                 w,
@@ -514,7 +514,16 @@ impl Projection {
                     .filter_map(|e| e.row["strain"].as_f64())
                     .sum();
                 let mut detail = match &entry.workout {
-                    Some(workout) => cardio::load(db.conn(), workout, self.max_hr, true)?.detail,
+                    Some(workout) => {
+                        cardio::load(
+                            db.conn(),
+                            workout,
+                            self.max_hr,
+                            true,
+                            self.canonical.is_some(),
+                        )?
+                        .detail
+                    }
                     None => entry.streams.detail.clone(),
                 };
                 if entry.row["kind"] == "strength" {
@@ -681,15 +690,29 @@ impl Projection {
                 _ => raw.parse()?,
             };
             ensure!((self.today - Duration::days(89)..=self.today).contains(&date));
-            let (revision, sleep) = crate::sleep_report::dashboard_sleep(
-                db,
-                date,
-                self.input.tz_offset_minutes,
-                self.goal as f64 / 60.,
-                now,
-                raw == "trends",
-            )?;
-            ensure!(self.canonical.is_some() || revision == self.revision);
+            let goal = self.goal as f64 / 60.;
+            let sleep = if let Some(history) = &self.canonical {
+                crate::sleep_report::canonical_sleep(
+                    db,
+                    &history.days,
+                    history.zone,
+                    date,
+                    goal,
+                    now,
+                    raw == "trends",
+                )?
+            } else {
+                let (revision, sleep) = crate::sleep_report::dashboard_sleep(
+                    db,
+                    date,
+                    self.input.tz_offset_minutes,
+                    goal,
+                    now,
+                    raw == "trends",
+                )?;
+                ensure!(revision == self.revision);
+                sleep
+            };
             for (key, value) in sleep {
                 report[key] = value;
             }

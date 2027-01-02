@@ -439,9 +439,7 @@ fn units_follow_selected_gym_without_exposing_preferences() -> Result<()> {
 fn canonical_web_wire() -> Result<()> {
     let db = Database::open_in_memory(&MasterKey::from_bytes([17; 32]))?;
     let conn = db.conn();
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS canonical_v1_meta(id INTEGER,revision INTEGER,reporting_time_zone TEXT);
-        CREATE TABLE IF NOT EXISTS canonical_v1_records(kind TEXT,id TEXT,data_json TEXT,revision INTEGER,valid_to INTEGER,PRIMARY KEY(kind,id,revision));
-        DELETE FROM canonical_v1_records;")?;
+    conn.execute_batch("DELETE FROM canonical_v1_records;")?;
     let mut cache = Cache::new("synthetic".into())
         .with_display_units(true)
         .with_canonical(true);
@@ -463,16 +461,10 @@ fn canonical_web_wire() -> Result<()> {
         let first = &pages[0]["response"];
         let zone = first["reporting_time_zone"].as_str().unwrap();
         let revision = first["revision"].as_i64().unwrap();
-        if conn.execute(
+        conn.execute(
             "UPDATE canonical_v1_meta SET revision=?1, reporting_time_zone=?2 WHERE id=1",
             params![revision, zone],
-        )? == 0
-        {
-            conn.execute(
-                "INSERT INTO canonical_v1_meta(id,revision,reporting_time_zone) VALUES(1,?1,?2)",
-                params![revision, zone],
-            )?;
-        }
+        )?;
         for page in pages.as_array().unwrap() {
             for row in page["response"]["records"].as_array().unwrap() {
                 let kind = row["kind"].as_str().unwrap();
@@ -486,6 +478,16 @@ fn canonical_web_wire() -> Result<()> {
         let mut report = cache.read(&db, now, 840, Some(&Selector::Overview {}), None)?;
         assert_eq!(report["vault_revision"], revision);
         assert_eq!(report["canonical"]["today"]["date"], report["through"]);
+        let sleep = cache.read(&db, now, 840, None, Some("latest"))?;
+        assert_eq!(sleep["vault_revision"], revision);
+        assert_eq!(sleep["sleep_date"], "2026-11-01");
+        assert_eq!(sleep["sleep_night"]["asleep_ms"], 28_800_000);
+        assert_eq!(sleep["sleep_night"]["start_zone_offset_sec"], -18_000);
+        assert_eq!(sleep["sleep_night"]["end_zone_offset_sec"], -21_600);
+        let trends = cache.read(&db, now, -720, None, Some("trends"))?;
+        let last = if operation == "snapshot" { 89 } else { 88 };
+        assert_eq!(trends["sleep_trends"][last]["wake"], 360);
+        assert_eq!(trends["sleep_trends"][last]["zone_changed"], true);
         // The browser replaces the initial previews with the complete pages.
         report["days"] = json!([]);
         report["workouts"] = json!([]);
@@ -546,5 +548,64 @@ fn canonical_web_wire() -> Result<()> {
     }
     let expected: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     assert_eq!(expected, serde_json::from_str::<Value>(&fixture)?);
+    Ok(())
+}
+
+#[test]
+fn canonical_publication_updates_daily_detail_and_zones_together() -> Result<()> {
+    let mut db = fixture()?;
+    db.conn().execute_batch(r#"
+        INSERT INTO training_preferences VALUES('global','reporting_time_zone','"America/Chicago"','vault','fixture',1,'now');
+        INSERT INTO raw_hr_samples(id,ecosystem,origin_record_id,device_id,sample_time,bpm,ingested_at)
+        VALUES ('cross','android','cross','other','2026-12-30T01:01:00Z',190,'now'),
+               ('end','android','end','other','2026-12-30T01:31:00Z',210,'now');
+    "#)?;
+    let mut cache = Cache::new("test".into())
+        .with_display_units(true)
+        .with_canonical(true);
+    assert!(cache.needs_publication(&db, NOW)?);
+    let revision = crate::canonical_v1::refresh(&mut db, NOW)?;
+    assert!(!cache.needs_publication(&db, NOW)?);
+    let read = Selector::Overview {};
+    let overview = cache.read(&db, NOW, 840, Some(&read), None)?;
+    assert_eq!(overview["vault_revision"], revision);
+    assert_eq!(overview["through"], "2026-12-30");
+    assert_eq!(cache.next_transition(), Some(NOW + 6 * 3_600_000));
+    let run = &overview["workouts"][0];
+    assert_eq!(run["date"], "2026-12-29");
+    assert_eq!(run["hr_sources"], json!(["Apple Health", "Health Connect"]));
+    assert_eq!(run["hr_samples"], 3);
+    assert_eq!(run["avg"], 169);
+    assert_eq!(run["peak"], 190);
+    let workout = Selector::Workout {
+        key: run["key"].as_str().unwrap().into(),
+    };
+    let detail = cache.read(&db, NOW + 600_000, -720, Some(&workout), None)?;
+    assert_eq!(&detail["workout"], run);
+    let cardio = &detail["cardio"];
+    assert_eq!(cardio["hr"].as_array().unwrap().len(), 3);
+    assert_eq!(cardio["hr"][1]["bpm"], 190.);
+    assert_eq!(
+        cardio["zones"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .sum::<f64>(),
+        1860.
+    );
+    let key = cache.projection.as_ref().unwrap().entries.as_ptr();
+    let same = cache.read(&db, NOW + 900_000, -720, Some(&read), None)?;
+    assert_eq!(cache.projection.as_ref().unwrap().entries.as_ptr(), key);
+    assert_eq!(same["vault_revision"], revision);
+    db.conn()
+        .execute("UPDATE raw_hr_samples SET bpm=130 WHERE id='cross'", [])?;
+    let edited = crate::canonical_v1::refresh(&mut db, NOW + 900_000)?;
+    assert!(edited > revision);
+    let latest = cache.read(&db, NOW + 900_000, 0, Some(&workout), None)?;
+    assert_eq!(latest["vault_revision"], edited);
+    assert_eq!(latest["workout"]["peak"], 172);
+    assert_eq!(latest["cardio"]["hr"][1]["bpm"], 130.);
+    assert!(cache.needs_publication(&db, NOW + 6 * 3_600_000)?);
     Ok(())
 }

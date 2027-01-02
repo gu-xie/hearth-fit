@@ -251,11 +251,19 @@ impl History {
             let logged = logged
                 .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
                 .map(|t| t.timestamp_millis());
-            let exercise = Exercise::lookup(
-                row["exercise"]
-                    .as_str()
-                    .context("missing canonical exercise")?,
-            );
+            // V1 also accepts generic exercise names outside the phone
+            // catalog. Keep a closed display vocabulary on the relay.
+            let exercise = match row["exercise"]
+                .as_str()
+                .context("missing canonical exercise")?
+            {
+                "Row" => Exercise {
+                    title: "Row",
+                    muscle: "Back",
+                    per_hand: false,
+                },
+                name => Exercise::lookup(name),
+            };
             let set = Set {
                 reps: row["reps"].as_i64().context("missing canonical reps")?,
                 load: row["weight_g"].as_i64().unwrap_or(0) as f64 / 1000.,
