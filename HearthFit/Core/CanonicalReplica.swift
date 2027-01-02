@@ -29,11 +29,7 @@ final class CanonicalReplica {
                     PRIMARY KEY(operation,cursor)) WITHOUT ROWID
                 """)
             for table in ["live", "staging"] {
-                try db.execute("""
-                    CREATE TABLE IF NOT EXISTS \(table)(
-                        kind TEXT, id TEXT, revision INTEGER NOT NULL, date TEXT, json TEXT,
-                        PRIMARY KEY(kind,id)) WITHOUT ROWID
-                    """)
+                try Self.createRows(db, table: table)
             }
             try db.execute("CREATE INDEX IF NOT EXISTS byDate ON live(kind,date)")
             try db.execute("""
@@ -54,6 +50,14 @@ final class CanonicalReplica {
                     PRIMARY KEY(ecosystem,native)) WITHOUT ROWID
                 """)
         }
+    }
+
+    private static func createRows(_ db: ReplicaDatabase, table: String) throws {
+        try db.execute("""
+            CREATE TABLE IF NOT EXISTS \(table)(
+                kind TEXT, id TEXT, revision INTEGER NOT NULL, date TEXT, json TEXT,
+                PRIMARY KEY(kind,id)) WITHOUT ROWID
+            """)
     }
 
     var request: ReplicaRequest {
@@ -103,7 +107,7 @@ final class CanonicalReplica {
                                    map: { $0.data(0) }).first == digest else { throw ReplicaFailure.stalePage }
                 return false
             }
-            try validate(page)
+            if !page.validatedWire { try validate(page) }
             let snapshot = sent.operation == .snapshot
             let lower = try db.query("SELECT revision FROM published") { $0.int(0) }.first ?? 0
             guard page.revision >= lower else { throw ReplicaFailure.invalidPage }
@@ -113,10 +117,18 @@ final class CanonicalReplica {
                 if !row.isNull(2) { last = (row.int(2), row.string(3), row.string(4)) }
                 return true
             }
+            // Only an already-published checkpoint can be a no-op. An empty
+            // terminal page of an active transfer still has to publish it.
+            if !snapshot, active.isEmpty, page.rows.isEmpty, page.changes == sent.cursor,
+               page.revision == lower,
+               try db.query("SELECT zone FROM published", map: { $0.string(0) }).first == page.zone {
+                try publishing()
+                return true
+            }
             if active.isEmpty { try db.execute("DELETE FROM receipts") }
             try db.execute("INSERT INTO receipts VALUES(?,?,?)", key + [.data(digest)])
             if let next = page.next {
-                guard try db.query("SELECT 1 FROM receipts WHERE cursor=?", [.text(next)], map: { $0.int(0) }).isEmpty
+                guard try db.query("SELECT 1 FROM receipts WHERE operation=? AND cursor=?", [.text(sent.operation.rawValue), .text(next)], map: { $0.int(0) }).isEmpty
                 else { throw ReplicaFailure.invalidPage }
             }
             let insert = try db.prepare("INSERT OR REPLACE INTO staging VALUES(?,?,?,?,?)")
@@ -129,9 +141,9 @@ final class CanonicalReplica {
                         throw ReplicaFailure.invalidPage
                     }
                 }
-                guard snapshot ? row.record != nil : row.revision > lower else { throw ReplicaFailure.invalidPage }
-                try insert.run([.text(kind), .text(row.id), .int(row.revision), .optional(row.record?.date),
-                                .optional(row.record?.json)])
+                guard snapshot ? row.json != nil : row.revision > lower else { throw ReplicaFailure.invalidPage }
+                try insert.run([.text(kind), .text(row.id), .int(row.revision), .optional(row.date),
+                                .optional(row.json)])
                 if !snapshot && row.kind == .workout {
                     try db.execute("INSERT INTO moves VALUES(?,?,?)", [.int(row.revision), .text(row.id), .optional(row.replacement)])
                 }
@@ -156,26 +168,31 @@ final class CanonicalReplica {
             // A replacement snapshot can legitimately repeat keys after 410,
             // but a given mutation revision always names the same value.
             let conflict = try db.query("""
-                SELECT 1 FROM staging s JOIN live l USING(kind,id)
+                SELECT 1 FROM live l JOIN staging s USING(kind,id)
                 WHERE s.revision < l.revision OR (s.revision = l.revision AND s.json IS NOT l.json)
                 LIMIT 1
                 """) { $0.int(0) }
             guard conflict.isEmpty else { throw ReplicaFailure.invalidPage }
-            try db.execute("DELETE FROM live")
+            // Publish the complete tree in place. DDL is transactional in
+            // SQLite, so readers and crash recovery still see one generation.
+            try db.execute("DROP TABLE live")
+            try db.execute("ALTER TABLE staging RENAME TO live")
+            try db.execute("CREATE INDEX byDate ON live(kind,date)")
+            try Self.createRows(db, table: "staging")
             try db.execute("DELETE FROM origins")
             try db.execute("DELETE FROM aliases")
         } else {
             try db.execute("DELETE FROM origins WHERE workout IN (SELECT id FROM staging WHERE kind='workout')")
             try db.execute("DELETE FROM live WHERE (kind,id) IN (SELECT kind,id FROM staging WHERE json IS NULL)")
+            try db.execute("INSERT OR REPLACE INTO live SELECT * FROM staging WHERE json IS NOT NULL")
         }
-        try db.execute("INSERT OR REPLACE INTO live SELECT * FROM staging WHERE json IS NOT NULL")
         try db.execute("""
             INSERT OR IGNORE INTO origins
             SELECT json_extract(s.value,'$.ecosystem'),
                    CASE WHEN json_extract(s.value,'$.origin_record_id') GLOB '????????-????-????-????-????????????'
                         THEN lower(json_extract(s.value,'$.origin_record_id'))
                         ELSE json_extract(s.value,'$.origin_record_id') END,r.id
-            FROM staging r,json_each(r.json,'$.sources') s WHERE r.kind='workout'
+            FROM \(snapshot ? "live" : "staging") r,json_each(r.json,'$.sources') s WHERE r.kind='workout'
             """)
         try db.execute("""
             DELETE FROM pending WHERE EXISTS (SELECT 1 FROM origins

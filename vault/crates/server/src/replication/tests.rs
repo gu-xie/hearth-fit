@@ -208,6 +208,7 @@ async fn encrypted_lan_to_relay_checkpoint_rejects_wrong_scope_and_repair() {
     let credential = relay_bearer(&sha256_hex(b"phone"));
     let unchanged = decrypt(&get_page(&relay, &url, &credential, 200).await, CHANGES);
     assert_eq!(unchanged["records"], json!([]));
+    assert_eq!(unchanged["changes_cursor"], snapshot["changes_cursor"]);
     assert_eq!(unchanged["revision"], snapshot["revision"]);
     state.set_paused(true);
     get_page(&relay, &url, &credential, 503).await;

@@ -214,10 +214,16 @@ class CanonicalReplicaDeviceTest {
             deliver(header + """"records":[$records],$cursor}""")
         }
         val full = bytes
+        fun writes() = db.db.query("SELECT total_changes()").use {
+            check(it.moveToFirst())
+            it.getLong(0)
+        }
+        val before = writes()
         db.pull {
             check(it.operation == "changes" && it.cursor == "end")
-            exchange("changes", header + """"records":[],"next_cursor":null,"changes_cursor":"noop"}""")
+            exchange("changes", header + """"records":[],"next_cursor":null,"changes_cursor":"end"}""")
         }
+        check(writes() == before)
         val delta = bytes - full
         check(delta * 100 < full)
         Log.i("ReplicaGate", "Encrypted response bytes snapshot=$full unchanged=$delta")

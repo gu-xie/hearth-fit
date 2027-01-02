@@ -46,6 +46,37 @@ private struct TestDatabase {
     func remove() { try? FileManager.default.removeItem(at: dir) }
 }
 
+@Test func canonicalReplicaWireAndGeneralDecoderAgree() throws {
+    // Exercise the exact compact order emitted by the server. The contract
+    // fixtures also have reordered names, escaped text and sleep stages.
+    let vectors = Vectors()
+    let pages = try vectors.pages(.snapshot)
+    let mutations = pages.flatMap { $0.1.rows }
+    let rows = mutations.compactMap { row -> String? in
+        guard row.kind == .workout, let data = row.json?.replacingOccurrences(of: "café", with: "cafe") else { return nil }
+        return #"{"revision":\#(row.revision),"kind":"workout","id":\#(CanonicalJSON.quote(row.id)),"data":\#(data),"replaced_by":null}"#
+    }
+    let wire = #"{"version":1,"revision":10,"reporting_time_zone":"UTC","records":[\#(rows.joined(separator: ","))],"next_cursor":null,"changes_cursor":"ten"}"#
+    let fast = try CanonicalPage(Data(wire.utf8))
+    #expect(fast.validatedWire)
+    #expect(!fast.rows.isEmpty)
+    let general = try CanonicalPage(Data((" " + wire).utf8))
+    #expect(!general.validatedWire)
+    #expect(fast.rows.map(\.id) == general.rows.map(\.id))
+    #expect(fast.rows.map(\.json) == general.rows.map(\.json))
+    #expect(fast.rows.map(\.date) == general.rows.map(\.date))
+    for invalid in [
+        wire.replacingOccurrences(of: #""version":1"#, with: #""version":1,"version":1"#),
+        wire.replacingOccurrences(of: #""active_ms":"#, with: #""active_ms":0,"active_ms":"#),
+        wire.replacingOccurrences(of: #""active_ms":"#, with: #""active_ms":-"#),
+        wire.replacingOccurrences(of: #""revision":10"#, with: #""revision":9007199254740992"#),
+        String(wire.dropLast()),
+    ] {
+        let page = try? CanonicalPage(Data(invalid.utf8))
+        #expect(page?.validatedWire != true)
+    }
+}
+
 @Test func canonicalReplicaFixtureReplay() throws {
     let vectors = Vectors(), storage = TestDatabase()
     defer { storage.remove() }
@@ -84,6 +115,29 @@ private struct TestDatabase {
     #expect(bytes.range(of: Data("SQLite format".utf8)) == nil)
     #expect(bytes.range(of: Data("health_connect".utf8)) == nil)
     #expect(throws: ReplicaFailure.self) { try ReplicaDatabase(file: storage.file, key: Data(repeating: 1, count: 32)) }
+}
+
+@Test func canonicalReplicaUnchangedReopenDoesNotWrite() throws {
+    let storage = TestDatabase()
+    defer { storage.remove() }
+    let original = try storage.open()
+    for (request, page) in try Vectors().pages(.snapshot) {
+        try original.apply(page, for: request)
+    }
+    original.db.close()
+    let replica = try storage.open()
+    let request = try replica.request
+    let bytes = try JSONSerialization.data(withJSONObject: [
+        "version": 1, "revision": 10, "reporting_time_zone": "America/Chicago",
+        "records": [], "next_cursor": NSNull(), "changes_cursor": try #require(request.cursor)
+    ] as [String: Any])
+    let page = try CanonicalPage(bytes)
+    var called = false
+    let done = try replica.apply(page, for: request) { called = true }
+    #expect(done && called)
+    let changes = try replica.db.query("SELECT total_changes()") { $0.int(0) }
+    #expect(changes == [0])
+    #expect(try replica.request == request)
 }
 
 @Test func canonicalReplicaAtomicFailure() throws {

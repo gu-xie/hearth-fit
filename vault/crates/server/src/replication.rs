@@ -292,6 +292,10 @@ fn page(
             },
         };
         page.next_cursor = Some(state.cursor_key.seal(device, cursor)?);
+    } else if since == Some(page.head.revision) {
+        // The caller already holds an authenticated checkpoint at this head.
+        // Resealing it with a new nonce would force a durable metadata write.
+        page.changes_cursor = token.map(str::to_owned);
     } else {
         page.changes_cursor = Some(
             state

@@ -27,6 +27,10 @@ val debugGeminiEndpointProp = (project.findProperty("hearth.debugGeminiEndpoint"
 android {
     namespace = "app.hearthfit.android"
     compileSdk = 35
+    ndkVersion = "27.0.12077973"
+    externalNativeBuild {
+        ndkBuild { path = file("src/main/jni/Android.mk") }
+    }
 
     defaultConfig {
         applicationId = "app.hearthfit.android"
