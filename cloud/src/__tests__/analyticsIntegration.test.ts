@@ -1,11 +1,8 @@
-import { buildSync } from "esbuild";
 import { chromium, type Page } from "playwright-core";
 import { expect, it } from "vitest";
-import { createApp } from "../app";
+import { browserRelay, origin } from "./analyticsBrowser";
 import { analyticsFixture } from "./analyticsFixture";
-import { createTestD1, linkPrimaryVault, makeEnv, makeOAuthClient, OWNER_IDENTITY, signInWeb } from "./testHelpers";
 
-const origin = "https://app.hearthfit.app";
 const snapshot = (page: Page) => page.evaluate(`new Promise(resolve => {
   const open = indexedDB.open("hearth-dashboard");
   open.onsuccess = () => {
@@ -22,21 +19,12 @@ const snapshot = (page: Page) => page.evaluate(`new Promise(resolve => {
 // Real Worker, CSP, session, D1, Durable Object, WebSocket and browser storage.
 // Only the Mac's responses are synthetic. Block all non-Worker requests.
 it("joins paged analytics, drills into routes and sleep, exports and restores just the last complete revision", async () => {
-  const script = buildSync({entryPoints:["src/index.ts"],bundle:true,write:false,format:"esm"}).outputFiles[0].text;
-  const fixture = await createTestD1(script);
   const browser = await chromium.launch({channel:"chrome",headless:true});
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  const fixture=await browserRelay(page);
   try {
-    const app = createApp({oauthClient:makeOAuthClient(OWNER_IDENTITY)});
-    const env = makeEnv(fixture.db);
-    const owner = await signInWeb(app,env);
-    const vault = await linkPrimaryVault(app,env,owner.sessionCookieValue!);
-    const {mf} = fixture;
-    const upgrade = await mf.dispatchFetch(origin+"/api/v1/vaults/self/web",{
-      headers:{authorization:"Bearer "+vault.vaultToken,Upgrade:"websocket","X-Analytics-Version":"2"},
-    });
-    expect(upgrade.headers.get("X-Analytics-Units")).toBe("1");
-    const mac = upgrade.webSocket!;
-    mac.accept();
+    const {mac,errors}=fixture;
+    await page.clock.install();
     const respond = analyticsFixture();
     let offline = false, changing = false, revision = 81, interleave = false;
     const requests:string[] = [];
@@ -54,30 +42,7 @@ it("joins paged analytics, drills into routes and sleep, exports and restores ju
       }
       mac.send(JSON.stringify({id:frame.id,state:offline?"paused":"online",report:offline?undefined:report}));
     });
-    const page = await browser.newPage({viewport:{width:1440,height:900}});
     page.setDefaultTimeout(6000);
-    const errors:string[] = [];
-    page.on("pageerror",error=>errors.push(error.name));
-    await page.clock.install();
-    await page.routeWebSocket("**/*", async client => {
-      const result = await mf.dispatchFetch(origin+"/api/v1/vaults/dashboard/events", {
-        headers:{Upgrade:"websocket",origin,cookie:owner.sessionCookieHeader!},
-      });
-      const watch = result.webSocket!;
-      watch.accept();
-      watch.addEventListener("message", event=>client.send(String(event.data)));
-      client.onClose(()=>{ if (watch.readyState===1) watch.close(); });
-    });
-    await page.route("**/*",async route=>{
-      const req = route.request(), url = new URL(req.url());
-      if (url.origin!==origin || url.search || (req.method()!=="GET" && url.pathname!=="/api/v1/auth/logout")) {
-        errors.push("unexpected request");
-        return route.abort();
-      }
-      const res = await mf.dispatchFetch(url.href,{method:req.method(),headers:{...req.headers(),cookie:owner.sessionCookieHeader!}});
-      await route.fulfill({status:res.status,headers:Object.fromEntries(res.headers),
-        body:res.body ? Buffer.from(await res.arrayBuffer()) : ""});
-    });
     const nav = async (name: RegExp)=>{
       if (page.viewportSize()!.width<980) await page.locator(".ov-top button").first().click();
       await page.getByRole("navigation",{name:"Analytics"}).getByRole("button",{name}).click();

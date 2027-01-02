@@ -4,13 +4,11 @@ import { chromium, type Page } from "playwright-core";
 import { expect, it } from "vitest";
 import expected from "../../../docs/sync/fixtures/canonical-v1/expected.json";
 import captures from "../../../vault/contracts/web-canonical-v1.json";
-import { isAnalyticsReport, parseSelector } from "../analyticsReport";
-import { createApp } from "../app";
+import { browserRelay, origin } from "./analyticsBrowser";
 import { TODAY_SLEEP_JS } from "../routes/todaySleep";
 import { CANONICAL_JS, TODAY_READINGS_JS } from "../analytics-v2/canonical";
 
 const wire={snapshot:captures.snapshot.wire,changes:captures.changes.wire};
-const origin="https://app.hearthfit.app";
 type Operation=keyof typeof wire;
 type Workout=typeof wire.snapshot.workouts.workouts[number];
 type Records<T>=T[keyof T];
@@ -161,25 +159,18 @@ it("renders the vault's canonical screen inputs across a merge, deletion and civ
   const dir=process.env.DASHBOARD_VIDEO;
   const viewport={width:1440,height:960};
   const context=await browser.newContext({viewport,timezoneId:"Pacific/Kiritimati",locale:"en-CA",recordVideo:dir?{dir,size:viewport}:undefined});
+  const page=await context.newPage();
+  const fixture=await browserRelay(page);
   try {
-    const app=createApp(), page=await context.newPage();
-    const errors:string[]=[];
-    page.on("pageerror",err=>errors.push(err.message));
+    const {mac,errors}=fixture;
     let operation:Operation="snapshot";
     const requests:string[]=[];
-    await page.route("**/*",async route=>{
-      const request=route.request(),url=new URL(request.url());
-      if (url.origin!==origin) return route.abort();
-      if (url.pathname!=="/api/v1/vaults/dashboard") {
-        const response=await app.request(url.href);
-        return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:Buffer.from(await response.arrayBuffer())});
-      }
-      const selector=parseSelector(request.headers()["x-dashboard-analytics"]??'{"kind":"overview"}')!;
-      const key=selector.kind==="workout"?selector.key:selector.kind;
+    mac.addEventListener("message",event=>{
+      const {id,analytics}=JSON.parse(String(event.data));
+      const key=analytics.kind==="workout"?analytics.key:analytics.kind;
       const report=(wire[operation] as Record<string,unknown>)[key];
-      expect(isAnalyticsReport(selector,report)).toBe(true);
       requests.push(key);
-      await route.fulfill({headers:{"X-Dashboard-Scope":"synthetic","X-Dashboard-Expires":"2099-01-01"},json:{state:"online",report}});
+      mac.send(JSON.stringify({id,state:"online",report}));
     });
     await page.clock.setFixedTime(wire.snapshot.overview.snapshot_at);
     await page.goto(origin);
@@ -189,7 +180,7 @@ it("renders the vault's canonical screen inputs across a merge, deletion and civ
     await capture(page,operation);
     operation="changes";
     await page.clock.setFixedTime(wire.changes.overview.snapshot_at);
-    await page.evaluate('window.dispatchEvent(new Event("online"))');
+    mac.send(JSON.stringify({type:"changed"}));
     await page.locator(".ov-compact").filter({hasText:"No sleep recorded last night"}).waitFor();
     await page.getByRole("navigation",{name:"Analytics"}).getByRole("button",{name:/^Overview/}).click();
     for (const key of ["sleep","readiness"]) expect(await page.locator(".ov-"+key+" strong").innerText()).toBe("–");
@@ -198,8 +189,10 @@ it("renders the vault's canonical screen inputs across a merge, deletion and civ
     await page.getByText("Apple Health 1 · Health Connect 1 · Hearth Fit 1",{exact:true}).waitFor();
     expect(requests.filter(k=>k==="daily")).toHaveLength(2);
     expect(errors).toEqual([]);
+    mac.close(1000);
   } finally {
     await context.close();
     await browser.close();
+    await fixture.dispose();
   }
 });
