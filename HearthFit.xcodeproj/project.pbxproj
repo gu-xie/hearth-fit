@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		E90000000000000000000001 /* PulseBridgeKit in Frameworks */ = {isa = PBXBuildFile; productRef = E90000000000000000000002 /* PulseBridgeKit */; };
+		E91000000000000000000001 /* SQLCipher in Frameworks */ = {isa = PBXBuildFile; productRef = E91000000000000000000002 /* SQLCipher */; };
 		E10000000000000000000001 /* RestTimerAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000005 /* RestTimerAttributes.swift */; };
 		E10000000000000000000002 /* RestTimerAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000005 /* RestTimerAttributes.swift */; };
 		E10000000000000000000003 /* HearthFitWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F10000000000000000000004 /* HearthFitWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -106,6 +107,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				E90000000000000000000001 /* PulseBridgeKit in Frameworks */,
+				E91000000000000000000001 /* SQLCipher in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -178,7 +180,7 @@
 				F20000000000000000000001 /* HearthFit */,
 			);
 			name = HearthFit;
-			packageProductDependencies = (E90000000000000000000002 /* PulseBridgeKit */,);
+			packageProductDependencies = (E90000000000000000000002 /* PulseBridgeKit */, E91000000000000000000002 /* SQLCipher */,);
 			productName = HearthFit;
 			productReference = F10000000000000000000002 /* HearthFit.app */;
 			productType = "com.apple.product-type.application";
@@ -233,7 +235,20 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		E91000000000000000000003 /* SQLCipher */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sqlcipher/SQLCipher.swift.git";
+			requirement = {kind = exactVersion; version = 4.22.0; };
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
+		E91000000000000000000002 /* SQLCipher */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E91000000000000000000003 /* SQLCipher */;
+			productName = SQLCipher;
+		};
 		E90000000000000000000002 /* PulseBridgeKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = E90000000000000000000003 /* PulseBridgeKit */;
@@ -272,7 +287,7 @@
 				Base,
 			);
 			mainGroup = F30000000000000000000001;
-			packageReferences = (E90000000000000000000003 /* PulseBridgeKit */,);
+			packageReferences = (E90000000000000000000003 /* PulseBridgeKit */, E91000000000000000000003 /* SQLCipher */,);
 			minimizedProjectReferenceProxies = 1;
 			preferredProjectObjectVersion = 77;
 			productRefGroup = F30000000000000000000002 /* Products */;
@@ -408,6 +423,7 @@
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				MARKETING_VERSION = 0.1.0;
+				GCC_PREPROCESSOR_DEFINITIONS = "$(inherited) SQLITE_HAS_CODEC=1";
 				PRODUCT_BUNDLE_IDENTIFIER = app.hearthfit.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -433,6 +449,7 @@
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				MARKETING_VERSION = 0.1.0;
+				GCC_PREPROCESSOR_DEFINITIONS = "$(inherited) SQLITE_HAS_CODEC=1";
 				PRODUCT_BUNDLE_IDENTIFIER = app.hearthfit.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
