@@ -178,10 +178,13 @@ def android_volume(device, port, evidence):
     with tempfile.TemporaryDirectory(dir=evidence) as tmp:
         for role in ("android_store", "android_model"):
             path = Path(tmp) / (role + ".body.gz")
+            size = int(subprocess.check_output(adb + ["stat", "-c", "%s", "files/" + path.name]))
             with path.open("xb") as out:
                 subprocess.run(adb + ["cat", "files/" + path.name], stdout=out, check=True)
+            # A disconnected adb exec-out can return success with no bytes.
+            # Check the device body itself before adding a valid gzip header.
+            require(path.stat().st_size == size > 0, "incomplete Android stream")
+            subprocess.run(["gzip", "-t", path], check=True)
             join_volume(evidence, role, path, header)
-            # Verify the complete transfer before removing the device copy.
-            subprocess.run(["gzip", "-t", evidence / (role + ".jsonl.gz")], check=True)
             subprocess.run(adb + ["rm", "files/" + path.name], check=True)
     return result
