@@ -10,7 +10,7 @@ struct WorkoutSummarySheet: View {
     let session: TrainingSession
 
     private var liveSession: TrainingSession {
-        store.log.history.first { $0.id == session.id } ?? session
+        store.displayLog.history.first { $0.id == session.id } ?? session
     }
 
     private var performedExercises: [Exercise] {

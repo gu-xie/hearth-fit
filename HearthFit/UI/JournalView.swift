@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct JournalView: View {
+    @Environment(HealthV5Store.self) private var health
     @Environment(CardioNavigation.self) private var cardio
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dynamicTypeSize) private var type
@@ -68,9 +69,8 @@ struct JournalView: View {
     }
 
     var body: some View {
-        let hasHistory = !store.log.history.isEmpty || !store.health.workouts.isEmpty
-        let journey = TrainingJourney(sessions: store.log.history, imports: store.health.workouts,
-                                      period: period, search: query, calendar: calendar)
+        let hasHistory = !store.displayLog.history.isEmpty || !store.displayWorkouts.isEmpty
+        let journey = store.journey(period, search: query, at: health.currentDate, calendar: calendar)
         let filteredEntries: [JournalWorkout] = {
             guard let selectedDay else { return journey.entries }
             return journey.entries.filter { calendar.isDate($0.start, inSameDayAs: selectedDay) }
@@ -166,6 +166,9 @@ struct JournalView: View {
                 handleLayoutChange(nowWide: wideWidth && nextType <= .xxLarge, activeSelection: activeSelection)
             }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .onAppear { ReplicaProbe.visible(store.pairedHistory?.projection, count: journey.entries.count) }
+        #endif
         .workoutStartPane()
         .blocksWorkoutStart(narrowSheetOpen || hasActiveEditor || focused)
         .sheet(item: narrowSheetBinding) { target in
@@ -266,7 +269,7 @@ struct JournalView: View {
         case .review(let target, let review, let defaultMuscles, let prefill):
             let isCardio: Bool = {
                 if case .imported(let id) = target,
-                   let workout = store.health.workouts.first(where: { $0.id == id }) {
+                   let workout = store.displayWorkout(id) {
                     return workout.activity.isCardio
                 }
                 return false
@@ -384,7 +387,7 @@ struct JournalView: View {
     private func wideDetailPane(for active: JournalSelection?, hasHistory: Bool) -> some View {
         switch active {
         case .session(let id):
-            if let session = store.log.history.first(where: { $0.id == id }) {
+            if let session = store.displayLog.history.first(where: { $0.id == id }) {
                 SessionDetailContent(
                     session: session,
                     linked: store.healthMatches.linked[id],
@@ -400,7 +403,7 @@ struct JournalView: View {
                 emptyDetailPlaceholder(hasHistory: hasHistory)
             }
         case .imported(let id):
-            if let workout = store.health.workouts.first(where: { $0.id == id }) {
+            if let workout = store.displayWorkout(id) {
                 HealthWorkoutDetailContent(
                     workout: workout,
                     inline: true,
@@ -525,7 +528,7 @@ private struct JournalDetail: View {
     var body: some View {
         switch target {
         case .session(let id):
-            if let session = store.log.history.first(where: { $0.id == id }) {
+            if let session = store.displayLog.history.first(where: { $0.id == id }) {
                 SessionDetail(
                     session: session,
                     linked: store.healthMatches.linked[id],
@@ -538,7 +541,7 @@ private struct JournalDetail: View {
                 Color.clear.onAppear { dismiss() }
             }
         case .imported(let id):
-            if let workout = store.health.workouts.first(where: { $0.id == id }) {
+            if let workout = store.displayWorkout(id) {
                 HealthWorkoutDetail(workout: workout, onOpenReview: onOpenReview)
             } else {
                 Color.clear.onAppear { dismiss() }
@@ -658,7 +661,7 @@ private struct HistoryCalendarCard: View {
                 }
                 HStack(spacing: 5) {
                     Circle().fill(Brand.success).frame(width: 6, height: 6)
-                    Text("Apple Health")
+                    Text("Imported")
                 }
                 Spacer()
             }
@@ -707,7 +710,7 @@ private struct JourneySummary: View {
                         }
                     }
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(label(bin.id)), \(bin.local) in Hearth Fit, \(bin.imported) from Apple Health")
+                    .accessibilityLabel("\(label(bin.id)), \(bin.local) in Hearth Fit, \(bin.imported) from other sources")
                 }
             }
             .frame(height: 66, alignment: .bottom)
@@ -818,7 +821,7 @@ private struct HealthSourceLabel: View {
     let workout: HealthWorkout
 
     var body: some View {
-        let source = ["Apple Health", workout.source, workout.averageLabel.map { "\($0) avg" }]
+        let source = [workout.canonicalID == nil ? "Apple Health" : nil, workout.source, workout.averageLabel.map { "\($0) avg" }]
             .compactMap { $0 }.joined(separator: " · ")
         Label(source, systemImage: "heart.fill")
             .foregroundStyle(Brand.success).font(.caption.weight(.medium))
@@ -831,7 +834,7 @@ private struct HealthWorkoutFacts: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Apple Health", systemImage: "heart.fill")
+            Label(workout.canonicalID == nil ? "Apple Health" : "Workout sources", systemImage: "heart.fill")
                 .font(.headline).foregroundStyle(Brand.success)
             if linked {
                 Text("This strength workout overlaps your logged sets. It counts once in Journal and recovery.")
@@ -845,6 +848,14 @@ private struct HealthWorkoutFacts: View {
             if let energy = workout.energyLabel {
                 field(workout.caloriesLabel ?? "Active energy", energy, id: "healthEnergy")
             }
+            if !linked, let sets = workout.canonicalSets, !sets.isEmpty {
+                ForEach(sets, id: \.id) { lift in
+                    let load = lift.weightG.map { (Double($0) / 1000).formatted() + " kg" }
+                    let reps = lift.reps.map { "\($0) reps" }
+                    LabeledContent(lift.exercise, value: [reps, load].compactMap { $0 }.joined(separator: " · "))
+                }
+            }
+            if let sources = workout.heartRateSources { field("Heart rate from", sources, id: "heartRateSources") }
             if let average = workout.averageLabel { field("Average heart rate", average, id: "healthAverageHR") }
             if let maximum = workout.maximumLabel { field("Peak heart rate", maximum, id: "healthMaximumHR") }
             if let score = workout.effortLabel { field("Effort from Health", score, id: "healthEffort") }
@@ -902,7 +913,7 @@ private struct HealthWorkoutDetailContent: View {
                 onOpenEditor: onOpenReview
             )
             HealthWorkoutFacts(workout: workout)
-            Text("The original workout stays in Apple Health. To change it, open Health or the recording app.")
+            Text("The original workout stays in its recording app.")
                 .font(.footnote).foregroundStyle(Brand.secondary)
         }
     }

@@ -8,6 +8,18 @@ final class WorkoutStore {
     private let file: LocalLog
     private let now: () -> Date
     let health: HealthSync
+    weak var pairedHistory: VaultHistoryStore?
+    var displayWorkouts: [HealthWorkout] { pairedHistory?.workouts ?? health.workouts }
+    func displayWorkout(_ id: UUID) -> HealthWorkout? {
+        let resolved = pairedHistory?.selection(id) ?? id
+        return displayWorkouts.first { $0.id == resolved }
+    }
+    var displayLog: TrainingLog {
+        guard let pairedHistory else { return log }
+        var copy = log
+        copy.replaceSyncedSessions(active: log.active, history: pairedHistory.sessions)
+        return copy
+    }
     let restActivity: RestActivityCoordinator
     let restAlerts: RestAlertCoordinator
     var logURL: URL { file.url }
@@ -290,6 +302,9 @@ final class WorkoutStore {
             syncRestActivity()
             if !isApplyingRemoteSync && !isApplyingFreshInstallDefaults {
                 onTrainingLogCommitted?(before, log)
+                if before.history != log.history {
+                    pairedHistory?.changedSessions(before.history, log.history)
+                }
             }
             return true
         } catch {
@@ -356,7 +371,7 @@ final class WorkoutStore {
     }
 
     var healthMatches: HealthMatches {
-        HealthMatches(sessions: log.history, imports: health.workouts)
+        HealthMatches(sessions: displayLog.history, imports: displayWorkouts)
     }
 
     /// Setup can offer the newest independent strength session. A linked
@@ -378,6 +393,10 @@ final class WorkoutStore {
     var fitnessReminder: Bool { health.available && log.health?.remindToTrack != false }
 
     var recoveryActivities: [HealthWorkout] {
+        if let pairedHistory {
+            return ReplicaSelection(pairedHistory.projection, screen: .muscles, through: now(),
+                                    sessions: pairedHistory.sessions, workouts: pairedHistory.workouts).workouts
+        }
         guard let settings = log.health, settings.importWorkouts, settings.useForRecovery,
               health.readingIssue == nil else { return [] }
         return health.workouts
@@ -458,7 +477,7 @@ final class WorkoutStore {
     }
 
     var strengthScores: StrengthScores {
-        StrengthAnalytics.scores(from: log.history, unit: log.gym?.unit ?? .lb)
+        StrengthAnalytics.scores(from: displayLog.history, unit: log.gym?.unit ?? .lb)
     }
 
     func recap(for session: TrainingSession) -> SessionRecap {

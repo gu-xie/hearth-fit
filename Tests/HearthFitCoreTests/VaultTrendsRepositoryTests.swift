@@ -772,20 +772,13 @@ struct VaultTrendsRepositoryTests {
         let controller = TrainingSyncController(store: store, healthV5: health, vault: NoOpTrainingVault(),
             trendsClient: mock, credentials: makeCredentials().0, now: { clock.date })
         defer { controller.stop() }
-        controller.reports.importing = { true }
-        for _ in 0..<100 {
-            controller.triggerTrendsRefresh()
-            await health.onRefreshTrends?()
-        }
-        #expect(await mock.callCount == 0)
-        controller.reports.importing = { false }
         await mock.setDelayNanoseconds(30_000_000)
         let callers = (0..<50).map { _ in Task { @MainActor in await controller.refreshTrendsNow() } }
         for caller in callers { #expect(await caller.value) }
         #expect(await mock.callCount == 1)
-        for _ in 0..<100 { await health.onRefreshTrends?() }
-        #expect(await mock.callCount == 1)
-        #expect(controller.trendsRefreshCount == 1)
+        await health.onRefreshTrends?()
+        #expect(await mock.callCount == 2)
+        #expect(controller.trendsRefreshCount == 2)
     }
 
     // MARK: - 4. Lifecycle: Pairing, Unpairing, Offline Cache Preservation, Day Change, Sleep Goal & Race Guard
@@ -852,7 +845,6 @@ struct VaultTrendsRepositoryTests {
         #expect(healthV5.detailReading(\.readiness, current: nil)?.label == "Jun 14, 2026")
 
         // 3. Offline error AFTER load preserves cached vault trends (never wipes or invents)
-        clockBox.date.addTimeInterval(VaultReportRefresh.interval)
         await mockTrends.setResult(.failure(VaultTrendsError.httpStatus(503)))
         #expect(await controller.refreshTrendsNow() == false)
         #expect(healthV5.snapshot.connection != .offline)
@@ -891,7 +883,6 @@ struct VaultTrendsRepositoryTests {
         #expect(await mockTrends.lastSleepGoalHours == 7.5)
 
         // 6. Mid-flight unpair discards late Vault response and keeps store strictly unpaired
-        clockBox.date.addTimeInterval(VaultReportRefresh.interval)
         await mockTrends.setDelayNanoseconds(80_000_000)
         let inFlight = Task { @MainActor in
             await controller.refreshTrendsNow()

@@ -6,12 +6,18 @@ import PackageDescription
 let package = Package(
     name: "HearthFitCore",
     platforms: [.iOS(.v17), .macOS(.v14)],
-    dependencies: [.package(path: "vault/bridges/ios/PulseBridgeKit")],
+    dependencies: [
+        .package(path: "vault/bridges/ios/PulseBridgeKit"),
+        .package(url: "https://github.com/sqlcipher/SQLCipher.swift.git", exact: "4.22.0")
+    ],
     targets: [
-        .target(name: "HearthFitCore", dependencies: ["PulseBridgeKit"], path: "HearthFit",
-                exclude: ["AppleHealthImport.swift", "Assets.xcassets", "CardioReport.bundle", "HearthFitApp.swift",
+        .target(name: "HearthFitCore", dependencies: [
+            "PulseBridgeKit", .product(name: "SQLCipher", package: "SQLCipher.swift")
+        ], path: "HearthFit",
+                exclude: ["SQLCipher-License.txt", "AppleHealthImport.swift", "Assets.xcassets", "CardioReport.bundle", "HearthFitApp.swift",
                           "Info.plist", "Live", "LiveActivity", "Motion", "PrivacyInfo.xcprivacy", "Recovery", "UI"],
-                sources: ["Core", "AppleHealthClient.swift"]),
+                sources: ["Core", "AppleHealthClient.swift"],
+                swiftSettings: [.unsafeFlags(["-Xcc", "-DSQLITE_HAS_CODEC=1"])]),
         .testTarget(name: "HearthFitCoreTests", dependencies: ["HearthFitCore"])
     ]
 )

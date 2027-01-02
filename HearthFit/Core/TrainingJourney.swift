@@ -40,7 +40,7 @@ enum JournalWorkout: Identifiable {
             return workout.review?.matches(term) == true
                 || workout.title.localizedCaseInsensitiveContains(term)
                 || workout.source.localizedCaseInsensitiveContains(term)
-                || "Apple Health".localizedCaseInsensitiveContains(term)
+                || (workout.canonicalID == nil && "Apple Health".localizedCaseInsensitiveContains(term))
         }
     }
 }
@@ -72,7 +72,7 @@ struct TrainingJourney {
     let importedCount: Int
 
     init(sessions: [TrainingSession], imports: [HealthWorkout], period: Period, search: String,
-         at date: Date = .now, calendar: Calendar = .current) {
+         at date: Date = .now, calendar: Calendar = .current, canonical: Bool = false) {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = HealthMatches(sessions: sessions, imports: imports)
         linked = matches.linked
@@ -88,7 +88,7 @@ struct TrainingJourney {
         let length: Int
         switch period {
         case .month: component = .day; length = 30
-        case .year: component = .month; length = 12
+        case .year: component = .month; length = canonical ? 13 : 12
         case .all:
             let oldest = all.last?.start ?? date
             let start = calendar.dateInterval(of: .month, for: oldest)?.start ?? oldest
@@ -107,7 +107,15 @@ struct TrainingJourney {
             Bucket(id: calendar.date(byAdding: component, value: -offset, to: end) ?? end)
         }
         let first = bins.first?.id ?? date
-        entries = period == .all ? all : all.filter { $0.start >= first }
+        if canonical {
+            let today = calendar.startOfDay(for: date)
+            let tomorrow = calendar.date(byAdding: .day, value: 1, to: today)!
+            let anniversary = calendar.date(byAdding: .year, value: -1, to: today)!
+            let lower = period == .year ? calendar.date(byAdding: .day, value: 1, to: anniversary)! : first
+            entries = all.filter { $0.start < tomorrow && (period == .all || $0.start >= lower) }
+        } else {
+            entries = period == .all ? all : all.filter { $0.start >= first }
+        }
         var work = 0
         var locals = 0
         var importsCount = 0
@@ -122,9 +130,15 @@ struct TrainingJourney {
                 locals += 1
                 work += session.workingSets.count
                 if bins.indices.contains(index) { bins[index].local += 1 }
-            case .imported:
-                importsCount += 1
-                if bins.indices.contains(index) { bins[index].imported += 1 }
+            case .imported(let workout):
+                work += workout.canonicalSets?.count ?? 0
+                if workout.canonicalTrainingID != nil {
+                    locals += 1
+                    if bins.indices.contains(index) { bins[index].local += 1 }
+                } else {
+                    importsCount += 1
+                    if bins.indices.contains(index) { bins[index].imported += 1 }
+                }
             }
         }
         buckets = bins
@@ -133,5 +147,21 @@ struct TrainingJourney {
         elapsed = interval
         localCount = locals
         importedCount = importsCount
+    }
+}
+
+extension WorkoutStore {
+    func journey(_ period: TrainingJourney.Period, search: String, at date: Date = .now,
+                 calendar: Calendar = .current) -> TrainingJourney {
+        let screen: ReplicaProjection.Screen = switch period {
+        case .month: .month
+        case .year: .year
+        case .all: .all
+        }
+        let selection = pairedHistory?.selection(screen, through: date)
+        return TrainingJourney(sessions: selection?.sessions ?? log.history, imports: selection?.workouts ?? displayWorkouts,
+                        period: period,
+                        search: search, at: date, calendar: pairedHistory?.projection?.calendar ?? calendar,
+                        canonical: pairedHistory != nil)
     }
 }

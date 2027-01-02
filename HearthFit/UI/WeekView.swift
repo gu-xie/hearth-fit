@@ -19,7 +19,7 @@ struct WeekView: View {
         TimelineView(.periodic(from: .now, by: 60)) { clock in
             let now = health.resolvedLiveDate(timelineDate: clock.date)
             let date = calendar.date(byAdding: .weekOfYear, value: offset, to: now) ?? now
-            let week = TrainingWeek(log: store.log, at: date, calendar: calendar)
+            let week = TrainingWeek(log: store.displayLog, at: date, calendar: calendar, rolling: store.pairedHistory != nil)
             content(week: week, summary: summary(at: date, now: now), now: now)
         }
         .workoutStartPane()
@@ -38,20 +38,30 @@ struct WeekView: View {
     private func summary(at date: Date, now: Date) -> WeekActivitySummary {
         let today = calendar.startOfDay(for: now)
         let start = calendar.date(byAdding: .day, value: -14, to: date) ?? date
-        let repo = health.trendsRepository as? VaultBackedHealthV5TrendsRepository
-        let records = (try? repo?.dailyReadings(from: start, through: today)) ?? [:]
-        var readings = records.mapValues {
-            WeekDayReadings(steps: $0.steps, sleepMinutes: $0.sleepMinutes, recovery: $0.readiness)
-        }
-        let state = health.snapshot
-        readings[today] = WeekDayReadings(
-            steps: records[today]?.steps ?? state.activityLoad.steps,
-            sleepMinutes: state.primarySleepSelection?.primary.asleepMinutes ?? records[today]?.sleepMinutes,
-            recovery: records[today]?.readiness ?? state.readiness.effectiveScore
-        )
-        for entry in health.sleepHistory.days {
-            if let day = VaultTrendsDateFormat.parseDay(entry.id, calendar: calendar), day >= start {
-                readings[day, default: WeekDayReadings()].sleepMinutes = entry.night?.minutes
+        var readings: [Date: WeekDayReadings] = [:]
+        if let history = store.pairedHistory {
+            for row in history.projection?.rows(.week, through: date) ?? [] {
+                guard let day = row.day,
+                      let key = VaultTrendsDateFormat.parseDay(day.date, calendar: calendar) else { continue }
+                readings[key] = WeekDayReadings(steps: day.steps, sleepMinutes: day.summary.sleepMinutes,
+                    recovery: day.readiness, canonicalLoad: day.strainMilli.map { Double($0) / 1000 })
+            }
+        } else {
+            let repo = health.trendsRepository as? VaultBackedHealthV5TrendsRepository
+            let records = (try? repo?.dailyReadings(from: start, through: today)) ?? [:]
+            readings = records.mapValues {
+                WeekDayReadings(steps: $0.steps, sleepMinutes: $0.sleepMinutes, recovery: $0.readiness)
+            }
+            let state = health.snapshot
+            readings[today] = WeekDayReadings(
+                steps: records[today]?.steps ?? state.activityLoad.steps,
+                sleepMinutes: state.primarySleepSelection?.primary.asleepMinutes ?? records[today]?.sleepMinutes,
+                recovery: records[today]?.readiness ?? state.readiness.effectiveScore
+            )
+            for entry in health.sleepHistory.days {
+                if let day = VaultTrendsDateFormat.parseDay(entry.id, calendar: calendar), day >= start {
+                    readings[day, default: WeekDayReadings()].sleepMinutes = entry.night?.minutes
+                }
             }
         }
         if let plan = store.log.dayPlanOverride, plan.kind == .cardio,
@@ -63,7 +73,8 @@ struct WeekView: View {
                 }
             }
         }
-        var imports = store.health.workouts
+        let selection = store.pairedHistory?.selection(.week, through: date)
+        var imports = selection?.workouts ?? store.displayWorkouts
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-week-activity-fixture") {
             let fixtures: [(Int, HealthWorkout.Activity, Int)] = [
@@ -79,9 +90,9 @@ struct WeekView: View {
             }
         }
         #endif
-        return WeekActivitySummary(at: date, now: now, sessions: store.log.history, active: store.log.active,
+        return WeekActivitySummary(at: date, now: now, sessions: selection?.sessions ?? store.log.history, active: store.log.active,
             imports: imports, readings: readings, nextSplit: store.upcomingDays.dropFirst().first ?? store.upcomingDays.first ?? .full,
-            unit: .resolve(healthSettings: store.log.health), calendar: calendar)
+            unit: .resolve(healthSettings: store.log.health), calendar: calendar, rolling: store.pairedHistory != nil)
     }
 
     private func content(week: TrainingWeek, summary: WeekActivitySummary, now: Date) -> some View {
@@ -320,7 +331,7 @@ struct WeekView: View {
     }
 
     private func dayDetail(_ day: TrainingDay) -> some View {
-        let sessions = store.log.history + [store.log.active].compactMap { $0 }
+        let sessions = store.displayLog.history + [store.log.active].compactMap { $0 }
         let sets = sessions.flatMap(\.workingSets).filter { calendar.isDate($0.loggedAt, inSameDayAs: day.date) }
         let counts = Dictionary(grouping: sets, by: \.exercise)
         return VStack(alignment: .leading, spacing: 8) {

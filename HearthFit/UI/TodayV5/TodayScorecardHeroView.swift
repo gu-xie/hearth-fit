@@ -64,7 +64,7 @@ enum TodayTimelineLiveAdapter {
 
         let stepsToday = today.steps
         let recovery = today.recovery
-        let window = healthV5.trendsRepository.window(for: .d90)
+        let paired = healthV5.usesCanonicalReplica
         var cards: [TodayPastFeedCardModel] = []
         let night = today.sleep?.night
         let asleep = night?.minutes
@@ -84,7 +84,7 @@ enum TodayTimelineLiveAdapter {
         var starts = [String: Date]()
         // The import feed below owns cardio visibility, local decisions and raw strain.
         let cardioIDs = store.health.cardioImportIDs
-        for item in snapshot.activityLoad.workouts {
+        for item in snapshot.activityLoad.workouts where !paired {
             let recording = snapshot.canonicalWorkouts.first { $0.id == item.id }
             if cardioIDs.contains(item.id.lowercased()) ||
                 recording?.recordings.contains(where: { cardioIDs.contains($0.id.lowercased()) }) == true { continue }
@@ -125,8 +125,8 @@ enum TodayTimelineLiveAdapter {
         // Include today's local Hearth Fit completed sessions / imported workouts if not already in activityLoad.
         let localSnapshot = TodayTimelineBuilder.build(
             now: liveDate,
-            sessions: store.log.history,
-            importedWorkouts: store.health.workouts,
+            sessions: store.displayLog.history,
+            importedWorkouts: store.displayWorkouts,
             sleepSessions: [],
             stepsToday: nil,
             sleepGoalMinutes: goalMinutes,
@@ -143,7 +143,7 @@ enum TodayTimelineLiveAdapter {
                                    source: item.sourceName, strain: roundedStrain, workoutID: item.importedWorkoutId?.uuidString))
                 continue
             }
-            let workout = item.importedWorkoutId.flatMap { id in store.health.workouts.first { $0.id == id } }
+            let workout = item.importedWorkoutId.flatMap { id in store.displayWorkouts.first { $0.id == id } }
             let isStrength = item.kind == .hearthFitSession || workout?.activity == .strength || workout?.activity == .core
             cards.append(TodayPastFeedCardModel(
                 id: item.id,
@@ -156,7 +156,7 @@ enum TodayTimelineLiveAdapter {
                 takeaway: workout?.averageHeartRate.map { "Average heart rate · \(Int($0.rounded())) bpm" },
                 segments: TodayPastFeedSegment.zones(workout?.heartRateZones),
                 hourlyBars: [],
-                mergeStatus: (isStrength && item.importedWorkoutId != nil)
+                mergeStatus: (isStrength && item.importedWorkoutId != nil && item.sessionId != nil)
                     ? .merged(summary: "Merged watch + Hearth Fit · 1 tap to review")
                     : .none,
                 detailTarget: .strain,
@@ -213,6 +213,7 @@ enum TodayTimelineLiveAdapter {
                     subtitle: today.band.badgeText
                 )
             }
+            if paired && night == nil { return .missing(cause: "No sleep recorded last night") }
             let cause = snapshot.readiness.missingReasonsText
                 ?? snapshot.readiness.firstWeekSubtitle
                 ?? (needsPerm ? "Health permission needed" : "Building baseline")
@@ -263,13 +264,15 @@ enum TodayTimelineLiveAdapter {
             return snapshot.rhr.unavailableReason
         }()
 
-        let priorLoad = window.activityLoad.points.last {
+        let priorLoad = paired ? nil : healthV5.trendsRepository.window(for: .d90).activityLoad.points.last {
             $0.value != nil && ($0.day ?? .distantFuture) < dayStart
         }
         return TodayTimelinePresentationBuilder.assemblePresentation(
             cards: cards,
             hasStepsSignal: (stepsToday ?? 0) > 0,
             historicalStrain: priorLoad.flatMap { point in point.value.map { ($0, point.label + (isOffline ? " · Cached" : " · Latest reading")) } },
+            useReplica: paired,
+            strainMilli: today.replicaDay?.strainMilli,
             wakeTime: snapshot.wakeTimeText,
             recoveryState: recoveryState,
             sleepState: sleepState,

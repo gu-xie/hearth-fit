@@ -42,10 +42,14 @@ jobs:
             -scheme HearthFit \
             -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/HearthFit" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             build
+
+      - name: Verify iOS database calls bind to SQLCipher
+        run: bash scripts/qa/ios-replica/check-linkage.sh "$RUNNER_TEMP/HearthFit/Build/Products/Debug-iphonesimulator/HearthFit.app"
 
   android:
     name: Android (Unit Tests & Debug APK)

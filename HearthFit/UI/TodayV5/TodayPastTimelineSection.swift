@@ -86,7 +86,7 @@ struct TodayPastTimelineSection: View {
             Button {
                 if card.kind == .cardioWorkout || card.kind == .lightActivity,
                    let id = card.workoutID.flatMap(UUID.init(uuidString:)),
-                   let workout = store.health.workouts.first(where: { $0.id == id && $0.activity.isCardio }) {
+                   let workout = store.displayWorkouts.first(where: { $0.id == id && $0.activity.isCardio }) {
                     navigation.open(workout, from: "today")
                 } else {
                     onSelectCard(card)

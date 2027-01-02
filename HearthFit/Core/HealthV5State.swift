@@ -367,6 +367,7 @@ struct HealthV5ReadinessInput: Equatable, Sendable {
     let justReachedBaseline: Bool
     let missingReasons: [HealthV5MissingReason]
     let reasonSummary: String?
+    let canonical: Bool
 
     init(
         finalScore: Int? = nil,
@@ -378,7 +379,8 @@ struct HealthV5ReadinessInput: Equatable, Sendable {
         recordedNights: Int = 0,
         justReachedBaseline: Bool = false,
         missingReasons: [HealthV5MissingReason] = [],
-        reasonSummary: String? = nil
+        reasonSummary: String? = nil,
+        canonical: Bool = false
     ) {
         self.finalScore = finalScore.flatMap { (0...100).contains($0) ? $0 : nil }
         self.hrvComponentScore = hrvComponentScore.flatMap { (0...100).contains($0) ? $0 : nil }
@@ -390,12 +392,13 @@ struct HealthV5ReadinessInput: Equatable, Sendable {
         self.justReachedBaseline = justReachedBaseline
         self.missingReasons = missingReasons
         self.reasonSummary = reasonSummary
+        self.canonical = canonical
     }
 
-    /// Strict no-partial-scoring invariant: returns nil whenever the vault did not supply
-    /// a valid finalScore, fewer than 7 nights exist, or any missing reason is present.
+    /// The canonical producer has already checked the per-device baseline.
+    /// A local night count cannot establish eligibility for a remote series.
     var effectiveScore: Int? {
-        guard missingReasons.isEmpty, recordedNights >= 7, let finalScore else {
+        guard missingReasons.isEmpty, canonical || recordedNights >= 7, let finalScore else {
             return nil
         }
         return finalScore
@@ -413,7 +416,7 @@ struct HealthV5ReadinessInput: Equatable, Sendable {
         if justReachedBaseline && recordedNights >= 7 {
             return "Baseline ready"
         }
-        guard recordedNights < 7 else { return nil }
+        guard recordedNights < 7, effectiveScore == nil else { return nil }
         let remaining = max(1, 7 - recordedNights)
         return remaining == 1 ? "Baseline in 1 night" : "Baseline in \(remaining) nights"
     }
@@ -727,16 +730,22 @@ struct HealthV5ActivityLoad: Equatable, Sendable {
     var workouts: [HealthV5WorkoutEffortItem]
     let steps: Int?
     let sevenDayAverage: Double?
+    let canonicalMilli: Int?
+    let authoritative: Bool
     let unavailableReason: String?
 
     init(
         workouts: [HealthV5WorkoutEffortItem] = [],
         steps: Int? = nil,
         sevenDayAverage: Double? = nil,
+        canonicalMilli: Int? = nil,
+        authoritative: Bool = false,
         unavailableReason: String? = nil
     ) {
         self.workouts = workouts
         self.steps = steps.flatMap { $0 >= 0 ? $0 : nil }
+        self.canonicalMilli = canonicalMilli
+        self.authoritative = authoritative
         self.sevenDayAverage = sevenDayAverage.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
         self.unavailableReason = unavailableReason
     }
@@ -763,6 +772,7 @@ struct HealthV5ActivityLoad: Equatable, Sendable {
     /// Exact raw additive daily activity load: sum(workout loads) + steps / 1,000.
     /// Never capped at 0-21 or rescaled.
     var totalLoad: Double? {
+        if authoritative { return canonicalMilli.map { Double($0) / 1000 } }
         guard let stepsLoad else { return nil }
         var sum = stepsLoad
         for workout in workouts {
@@ -1568,8 +1578,11 @@ final class HealthV5Store {
     var showingBedtimeSheet: Bool = false
     var toast: HealthV5Toast?
 
+    var usesCanonicalReplica = false
+    var replicaProjection: ReplicaProjection?
+
     var effectiveCalendar: Calendar {
-        fixedCalendar ?? .autoupdatingCurrent
+        replicaProjection?.calendar ?? fixedCalendar ?? .autoupdatingCurrent
     }
 
     var calendar: Calendar {
@@ -1753,7 +1766,7 @@ final class HealthV5Store {
     /// when the phone is unpaired (offline mode or waiting for vault approval). Never overwrites
     /// authoritative vault data once linked.
     func applyLocalHealthStore(_ localStore: LocalHealthStoreData, at date: Date? = nil) {
-        guard snapshot.connection != .linked else { return }
+        guard !usesCanonicalReplica, snapshot.connection != .linked else { return }
         guard localStore.totalObservationCount > 0 else { return }
         let targetDate = date ?? clock()
         let sleepGoalMins = snapshot.bedtime.sleepGoal.minutes

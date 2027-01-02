@@ -40,6 +40,7 @@ struct TodayHealth {
     let snapshot: HealthV5Snapshot
     let recovery: Int?
     let steps: Int?
+    let replicaDay: ReplicaDay?
 
     var band: HealthV5ReadinessBand {
         HealthV5ReadinessBand.from(vaultScore: recovery, recordedNights: snapshot.readiness.recordedNights,
@@ -55,12 +56,24 @@ struct TodayHealth {
 
 extension HealthV5Store {
     func todayHealth(at date: Date) -> TodayHealth {
-        let day = calendar.startOfDay(for: date)
-        let repository = trendsRepository as? VaultBackedHealthV5TrendsRepository
-        let daily = try? repository?.dailyReadings(from: day, through: day)[day]
-        let sleep = TodaySleep.select(sleepHistory.days.compactMap(\.night), now: date, calendar: calendar)
         var current = snapshot
         let goal = current.bedtime.sleepGoal
+        let replicaDay = replicaProjection?.today.date == VaultTrendsDateFormat.formatDay(date, calendar: calendar)
+            ? replicaProjection?.today : nil
+        let sleep: TodaySleep?
+        if usesCanonicalReplica {
+            // History can still contain a previous night after a deletion or day rollover.
+            if let projection = replicaProjection, let night = projection.lastNight(at: date),
+               let session = projection.today.sleepDetail(zone: projection.zone).mainSleep {
+                var item = SleepNight(session, goal: goal.minutes, zone: calendar.timeZone)
+                item.source = ReplicaSources.label(night.ecosystem)
+                sleep = TodaySleep.select([item], now: date, calendar: calendar)
+            } else {
+                sleep = nil
+            }
+        } else {
+            sleep = TodaySleep.select(sleepHistory.days.compactMap(\.night), now: date, calendar: calendar)
+        }
         current.wakeTimeText = sleep.map { TodaySleep.clock($0.wake) }
         current.bedtime = HealthV5BedtimeSummary(
             targetTimeText: sleep.map { TodaySleep.clock($0.bedtime(goal: goal.minutes)) },
@@ -68,13 +81,21 @@ extension HealthV5Store {
             unavailableReason: sleep == nil ? TodaySleep.missing : nil)
         // Snapshot sessions contain only clock minutes, never proof of a completed night.
         current.sleepSessions = []
-        if sleep == nil || readinessDay != currentDayKey(at: date) {
+        if sleep == nil || (!usesCanonicalReplica && readinessDay != currentDayKey(at: date)) {
             current.readiness = HealthV5ReadinessInput(recordedNights: snapshot.readiness.recordedNights,
                 missingReasons: sleep == nil && snapshot.connection != .notLinked ? [.sleep] : [],
                 reasonSummary: sleep == nil ? TodaySleep.missing : nil)
         }
+        if usesCanonicalReplica {
+            return TodayHealth(sleep: sleep, snapshot: current,
+                recovery: sleep == nil ? nil : replicaDay?.readiness,
+                steps: replicaDay?.steps, replicaDay: replicaDay)
+        }
+        let day = calendar.startOfDay(for: date)
+        let repository = trendsRepository as? VaultBackedHealthV5TrendsRepository
+        let daily = try? repository?.dailyReadings(from: day, through: day)[day]
         return TodayHealth(sleep: sleep, snapshot: current,
             recovery: sleep == nil ? nil : daily?.readiness ?? current.readiness.effectiveScore,
-            steps: daily?.steps ?? current.activityLoad.steps)
+            steps: daily?.steps ?? current.activityLoad.steps, replicaDay: nil)
     }
 }

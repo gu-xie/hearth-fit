@@ -20,7 +20,7 @@ struct CardioEntries: View {
     let origin: String
 
     var body: some View {
-        ForEach(store.health.workouts.filter { $0.activity.isCardio && Calendar.current.isDate($0.startedAt, inSameDayAs: date) }) { w in
+        ForEach(store.displayWorkouts.filter { $0.activity.isCardio && Calendar.current.isDate($0.startedAt, inSameDayAs: date) }) { w in
             Button {
                 navigation.open(w, from: origin)
             } label: {
@@ -109,17 +109,18 @@ private struct CardioScreen: View {
             recovery: records[today]?.readiness ?? state.readiness.effectiveScore
         )
         let rotation = store.upcomingDays
-        return WeekActivitySummary(at: now, now: now, sessions: store.log.history, active: store.log.active,
-                                   imports: store.health.workouts, readings: readings,
+        return WeekActivitySummary(at: now, now: now, sessions: store.displayLog.history, active: store.log.active,
+                                   imports: store.displayWorkouts, readings: readings,
                                    nextSplit: rotation.dropFirst().first ?? rotation.first ?? .full,
                                    calendar: calendar)
     }
 
     private func update() {
-        guard let data, let settings = store.log.health, settings.importWorkouts else { return }
-        let w = store.health.workouts.first { $0.id == workout.id } ?? workout
+        guard let data, let w = store.displayWorkout(workout.id) else { return }
+        let settings = store.log.health ?? HealthSettings()
+        guard w.canonicalID != nil || settings.importWorkouts else { return }
         let pair = store.health.reportPair(w, store: store)
-        let timeline = TodayTimelineBuilder.build(now: w.endedAt, sessions: store.log.history, importedWorkouts: store.health.workouts)
+        let timeline = TodayTimelineBuilder.build(now: w.startedAt, sessions: store.displayLog.history, importedWorkouts: store.displayWorkouts, calendar: calendar)
         let week = currentWeek()
         let snapshot = CardioReport(w, data: data, settings: settings, profile: store.log.strengthProfile,
                                     timeline: timeline, duplicate: pair.0, choice: pair.1, offline: offline,
@@ -143,6 +144,11 @@ private struct CardioScreen: View {
                 }
                 update()
             }
+            .onChange(of: store.pairedHistory?.projection?.revision) {
+                guard let updated = store.displayWorkout(workout.id) else { navigation.selection = nil; return }
+                if updated.id != workout.id { navigation.selection = updated }
+                update()
+            }
             .onChange(of: store.log.health?.includeMetrics) { navigation.selection = nil }
             .onChange(of: store.log.health?.importWorkouts) { navigation.selection = nil }
     }
@@ -154,7 +160,7 @@ private struct CardioScreen: View {
         case "back": navigation.selection = nil; return
         case "retry": refresh += 1; return
         case "route":
-            guard store.log.health?.includeMetrics == true else { return }
+            guard store.pairedHistory == nil, store.log.health?.includeMetrics == true else { return }
             Task {
                 do {
                     try await HKHealthStore().requestAuthorization(toShare: [], read: [HKSeriesType.workoutRoute()])
@@ -171,7 +177,7 @@ private struct CardioScreen: View {
             }
         case "rate":
             guard let n = Int(value), (1...10).contains(n) else { return }
-            var review = health.workouts.first { $0.id == workout.id }?.review ?? WorkoutReview()
+            var review = store.displayWorkout(workout.id)?.review ?? WorkoutReview()
             review.effort = n
             success = health.reviewWorkout(workout.id, review: review, in: store)
         case "max":

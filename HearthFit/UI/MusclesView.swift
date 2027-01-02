@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct MusclesView: View {
+    @Environment(HealthV5Store.self) private var health
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dynamicTypeSize) private var type
     @State private var showMap = false
@@ -11,13 +12,13 @@ struct MusclesView: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { clock in
-            let now = max(clock.date, .now)
-            let levels = store.log.recovery(at: now, including: store.recoveryActivities)
-            let matches = HealthMatches(sessions: store.log.history, imports: store.recoveryActivities)
+            let now = health.resolvedLiveDate(timelineDate: clock.date)
+            let levels = store.displayLog.recovery(at: now, including: store.recoveryActivities)
+            let matches = HealthMatches(sessions: store.displayLog.history, imports: store.recoveryActivities)
             let activities = matches.standalone
                 .filter { !$0.recoveryPoints(at: now).isEmpty }
             let imports = activities.count
-            let feelings = store.log.recentFeelings(at: now, including: store.recoveryActivities)
+            let feelings = store.displayLog.recentFeelings(at: now, including: store.recoveryActivities)
             let latest = latestActivity(at: now, including: activities, linked: matches.linked)
             let muscles = order.sorted(levels: levels, latest: latest)
             DuoSplitPane(spacing: 10, leadingFraction: 0.49) {
@@ -176,13 +177,13 @@ struct MusclesView: View {
         at date: Date, including activities: [HealthWorkout], linked: [UUID: HealthWorkout]
     ) -> [Muscle: Date] {
         var result: [Muscle: Date] = [:]
-        for session in store.log.history + [store.log.active].compactMap({ $0 }) {
+        for session in store.displayLog.history + [store.log.active].compactMap({ $0 }) {
             for set in session.workingSets where set.loggedAt <= date {
                 let muscle = set.exercise.muscle
                 result[muscle] = max(result[muscle] ?? .distantPast, set.loggedAt)
             }
         }
-        for session in store.log.history {
+        for session in store.displayLog.history {
             guard let review = session.review ?? linked[session.id]?.review, let end = session.finishedAt,
                 WorkoutReview.remaining(since: end, at: date) > 0
             else { continue }
@@ -298,8 +299,8 @@ struct MuscleHistory: View {
 
     private func history(at now: Date) -> some View {
         let activeOverride = store.log.activeRecoveryOverride(for: muscle, at: now)
-        let currentLevel = store.log.recovery(at: now, including: store.recoveryActivities)[muscle]
-        let sessions = ([store.log.active].compactMap { $0 } + store.log.history).filter { session in
+        let currentLevel = store.displayLog.recovery(at: now, including: store.recoveryActivities)[muscle]
+        let sessions = ([store.log.active].compactMap { $0 } + store.displayLog.history).filter { session in
             session.workingSets.contains { $0.exercise.muscle == muscle }
         }
         return NavigationStack {
@@ -326,7 +327,7 @@ struct MuscleHistory: View {
                         }
                         .fixedSize(horizontal: false, vertical: true)
                     }
-                    if let feeling = store.log.recentFeelings(at: now, including: store.recoveryActivities)[muscle] {
+                    if let feeling = store.displayLog.recentFeelings(at: now, including: store.recoveryActivities)[muscle] {
                         LabeledContent("Latest Journal check-in", value: feeling.rawValue)
                             .accessibilityIdentifier("muscle.feeling")
                             .accessibilityValue(feeling.rawValue)
@@ -400,7 +401,7 @@ struct MuscleHistory: View {
                     .foregroundStyle(Brand.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 }
-                let recent = HealthMatches(sessions: store.log.history, imports: store.recoveryActivities)
+                let recent = HealthMatches(sessions: store.displayLog.history, imports: store.recoveryActivities)
                     .standalone.filter { $0.recoveryPoints(at: now)[muscle] != nil }
                 if !recent.isEmpty {
                     Section {
