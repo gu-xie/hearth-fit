@@ -74,6 +74,9 @@ final class VaultHistoryStore {
             health.usesCanonicalReplica = true
         }
         do {
+            #if DEBUG && targetEnvironment(simulator)
+            ReplicaProbe.mark("before-open")
+            #endif
             let database = try CanonicalReplica(next.open())
             replica = ReplicaChannel(database)
             if let sync, let store {
@@ -82,6 +85,9 @@ final class VaultHistoryStore {
             }
             try publish(database, view: database.read(), offline: true)
             unavailable = false
+            #if DEBUG && targetEnvironment(simulator)
+            ReplicaProbe.mark("restored")
+            #endif
             let legacy = URL.applicationSupportDirectory.appending(path: "MergedHistory/v1.sealed")
             if FileManager.default.fileExists(atPath: legacy.path) { try FileManager.default.removeItem(at: legacy) }
         } catch { unavailable = true }
