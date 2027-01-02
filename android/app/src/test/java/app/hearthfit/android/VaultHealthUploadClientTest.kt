@@ -1,6 +1,7 @@
 package app.hearthfit.android
 
 import app.hearthfit.android.platform.HealthConnectVaultSyncBatch
+import app.hearthfit.android.platform.InvalidHealthRecords
 import app.hearthfit.android.platform.RawActivitySampleDto
 import app.hearthfit.android.platform.RawBodySampleDto
 import app.hearthfit.android.platform.RawDeletionTombstoneDto
@@ -20,6 +21,7 @@ import app.hearthfit.android.ui.health.isDeferredExcludedHealthType
 import app.hearthfit.android.ui.health.parseCanonicalHealthHrvResponse
 import app.hearthfit.android.ui.health.parseCanonicalHealthRhrResponse
 import app.hearthfit.android.ui.health.parseCanonicalHealthSleepResponse
+import app.hearthfit.android.ui.health.validRecords
 import app.hearthfit.android.ui.health.validateHealthUploadBatch
 import java.time.ZoneOffset
 import kotlinx.serialization.json.Json
@@ -281,8 +283,11 @@ class VaultHealthUploadClientTest {
             ),
         )
 
+        var excluded = 0
+        val supported = batch.validRecords { excluded += it }
+        assertEquals(1, excluded)
         val encoded = encodeCanonicalHealthIngestPayload(
-            batch = batch,
+            batch = supported,
             batchId = "batch-test-001",
             consentedRoutes = consentedRoutes,
             defaultZoneId = ZoneOffset.UTC,
@@ -365,6 +370,25 @@ class VaultHealthUploadClientTest {
         assertEquals(2, root["tombstones"]!!.jsonArray.size)
         assertEquals(1, root["workout_routes"]!!.jsonArray.size)
         assertTrue(root["workout_routes"]!!.jsonArray[0].jsonObject["consent_granted"]!!.jsonPrimitive.boolean)
+    }
+
+    @Test
+    fun malformedRowsCannotSilentlyDisappearInConversion() {
+        val time = "2027-01-01T07:00:00Z"
+        val batch = HealthConnectVaultSyncBatch(
+            capturedAtIso = time,
+            rawSleepSessions = listOf(RawSleepSessionDto(originRecordId = "sleep", deviceId = "test",
+                deviceKind = "watch", originatingApp = "fixture", startTimeIso = time, endTimeIso = time)),
+            rawHrvSamples = listOf(RawHrvSampleDto(originRecordId = "hrv", deviceId = "test",
+                deviceKind = "watch", originatingApp = "fixture", recordedAtIso = time, value = Double.NaN)),
+            rawRhrSamples = listOf(RawRhrSampleDto(originRecordId = "rhr", deviceId = "test",
+                deviceKind = "watch", originatingApp = "fixture", recordedAtIso = time, value = 0)),
+            tombstones = listOf(RawDeletionTombstoneDto(originRecordId = "", recordTypeKey = "sleep_session",
+                deletedAtIso = time)),
+        )
+        val error = runCatching { encodeCanonicalHealthIngestPayload(batch) }.exceptionOrNull()
+        assertEquals(4, (error as InvalidHealthRecords).count)
+        assertFalse(error.message!!.contains(time))
     }
 
     @Test

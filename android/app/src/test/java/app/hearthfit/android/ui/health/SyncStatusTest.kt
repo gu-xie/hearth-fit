@@ -12,6 +12,16 @@ import org.junit.rules.TemporaryFolder
 class SyncStatusTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun aHealthUploadFailureIsImmediateEvenAfterTrainingSuccess() {
+        val state = HistoryState(failedTypes = setOf("hrv_rmssd"), result = RefreshResult(1, 5),
+            receipts = mapOf("sleep_session" to app.hearthfit.android.platform.IngestCounts(invalid = 2)))
+        val status = syncStatus(state, 2, trainingSuccess = Instant.ofEpochMilli(2))
+        assertTrue(status.caution)
+        assertEquals("Health sync incomplete", status.title)
+        assertEquals(setOf("hrv_rmssd"), status.queuedTypes)
+        assertTrue(status.detail!!.contains("2"))
+    }
+
     @Test fun exactProgressAndBoundaries() {
         val run = SyncRun(0, 64, 100).acknowledged(9380, 0).acknowledged(3100, 10_000)
         assertEquals("12,480 records · 64% of windows · 310/s · about 1 min left", run.line(10_000, false))

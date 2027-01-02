@@ -18,9 +18,9 @@ import app.hearthfit.android.ui.health.PhoneE2eeKeyStore
 import app.hearthfit.android.ui.health.TrainingSyncTrigger
 import app.hearthfit.android.ui.health.VaultDebugLaunchConfig
 import app.hearthfit.android.ui.health.VaultHealthRepository
-import app.hearthfit.android.ui.health.VaultHealthUploadAck
 import app.hearthfit.android.ui.health.VaultHealthUploadClient
 import app.hearthfit.android.ui.health.VaultSyncCredentials
+import app.hearthfit.android.ui.health.VaultSyncRevokedException
 import app.hearthfit.android.ui.health.VaultSyncCredentialsStore
 import app.hearthfit.android.ui.onboarding.OnboardingV2Store
 import app.hearthfit.android.platform.DisabledRestActivityClient
@@ -28,6 +28,7 @@ import app.hearthfit.android.platform.FixtureHealthClient
 import app.hearthfit.android.platform.HealthConnectAdapter
 import app.hearthfit.android.platform.HealthConnectVaultSyncBatch
 import app.hearthfit.android.platform.ImportGate
+import app.hearthfit.android.platform.InvalidHealthRecords
 import app.hearthfit.android.platform.LocalHealthConnectStore
 import app.hearthfit.android.platform.LocalHealthSyncOutcome
 import app.hearthfit.android.platform.MorningNotificationScheduler
@@ -35,7 +36,6 @@ import app.hearthfit.android.platform.RestActivityAndroidClient
 import app.hearthfit.android.platform.RestAlertAndroidClient
 import app.hearthfit.android.platform.RestTimerBridge
 import app.hearthfit.android.platform.permittedHistory
-import app.hearthfit.android.platform.uploadParts
 import app.hearthfit.core.LocalLog
 import app.hearthfit.core.RestActivityClient
 import app.hearthfit.core.RestAlertClient
@@ -153,29 +153,32 @@ class HearthFitApplication : Application() {
 
     internal suspend fun syncPendingLocalHealthToVault(): Result<LocalHealthSyncOutcome>? {
         val creds = vaultCredentialsStore.loadOrNull()?.takeIf { it.isValid } ?: return null
-        val client = healthUploadClient ?: return null
-        return localHealthStore.syncPendingToVault(
-            vaultPubkeyHex = creds.vaultPublicKeyHex,
-            awaitScreen = imports::awaitScreen,
-            filter = ::permittedPending,
-            uploadBatch = { batch ->
-                uploadHealthParts(creds, client, batch).onFailure {
-                    history.pending(creds.vaultPublicKeyHex, batch.typeKeys(), it)
-                }
-            },
-        ).onSuccess { history.pending(creds.vaultPublicKeyHex, emptySet()) }
-    }
-
-    private fun HealthConnectVaultSyncBatch.typeKeys() = buildSet {
-        if (rawWorkouts.isNotEmpty()) add("exercise_session")
-        if (rawSleepSessions.isNotEmpty()) add("sleep_session")
-        if (rawHrvSamples.isNotEmpty()) add("hrv_rmssd")
-        if (rawRhrSamples.isNotEmpty()) add("resting_heart_rate")
-        if (rawHrSamples.isNotEmpty()) add("heart_rate")
-        rawVitalSamples.forEach { add(it.metric) }
-        rawBodySamples.forEach { add(if (it.metric.startsWith("blood_pressure_")) "blood_pressure" else it.metric) }
-        rawActivitySamples.forEach { add(it.metricType) }
-        tombstones.forEach { add(it.recordTypeKey) }
+        val key = creds.vaultPublicKeyHex
+        return try {
+            val client = healthUploadClient ?: return null
+            var invalid = 0
+            localHealthStore.syncPendingToVault(
+                vaultPubkeyHex = key,
+                awaitScreen = imports::awaitScreen,
+                filter = ::permittedPending,
+                onFailure = { type, error ->
+                    if (error is InvalidHealthRecords) invalid += error.count
+                    history.pending(key, setOf(type), error, invalid = invalid)
+                },
+                uploadBatch = { part ->
+                    check(vaultCredentialsStore.loadOrNull() == creds && localHealthStore.allowsUpload(key))
+                    client.uploadHealthBatch(part)
+                },
+            ).onSuccess { history.pending(key, emptySet(), outsideGrant = it.outsideGrant) }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (error is VaultSyncRevokedException && vaultCredentialsStore.loadOrNull() == creds) {
+                accountConnectionManager.handleRevokedByVault()
+            } else {
+                history.pending(key, setOf("health_connect"), error)
+            }
+            Result.failure(error)
+        }
     }
 
     private suspend fun permittedPending(batch: HealthConnectVaultSyncBatch) =
@@ -183,21 +186,6 @@ class HearthFitApplication : Application() {
             healthConnectAdapter.getGrantedPermissions(),
             healthConnectAdapter.detectFeatureSupport(),
         )
-
-    private suspend fun uploadHealthParts(
-        credentials: VaultSyncCredentials,
-        client: VaultHealthUploadClient,
-        batch: HealthConnectVaultSyncBatch,
-    ): Result<VaultHealthUploadAck> = runCatching {
-        var ack = VaultHealthUploadAck()
-        for (part in batch.uploadParts()) {
-            imports.awaitScreen()
-            check(vaultCredentialsStore.loadOrNull() == credentials &&
-                localHealthStore.allowsUpload(credentials.vaultPublicKeyHex))
-            ack = client.uploadHealthBatch(part).getOrThrow()
-        }
-        ack
-    }
 
     private var connectivityCallbackRegistered = false
 

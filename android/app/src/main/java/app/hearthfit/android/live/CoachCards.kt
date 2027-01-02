@@ -45,7 +45,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -116,8 +115,9 @@ internal fun CoachExerciseThumbnail(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val bitmap by produceState<Bitmap?>(initialValue = null, exercise) {
-        value = withContext(Dispatchers.IO) {
+    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(exercise) {
+        bitmap = withContext(Dispatchers.IO) {
             runCatching {
                 context.assets.open(MovementGuide.coverAssetPath(exercise)).use { stream ->
                     BitmapFactory.decodeStream(stream)

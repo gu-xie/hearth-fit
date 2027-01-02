@@ -36,7 +36,12 @@ internal class HealthRecordPages(private val legacy: File) : AutoCloseable {
                     if (legacy.length() > 0) migrate()
                     db.version = 1
                 }
-                check(db.version == 1)
+                if (db.version == 1) {
+                    db.execSQL("""CREATE TABLE receipts(vault TEXT, type TEXT, counts TEXT NOT NULL,
+                        PRIMARY KEY(vault,type))""")
+                    db.version = 2
+                }
+                check(db.version == 2)
             }
             if (legacy.exists()) legacy.delete()
         } catch (error: Throwable) {
@@ -67,6 +72,7 @@ internal class HealthRecordPages(private val legacy: File) : AutoCloseable {
     fun clear() = transaction {
         db.execSQL("DELETE FROM records")
         db.execSQL("DELETE FROM metadata")
+        db.execSQL("DELETE FROM receipts")
     }
 
     fun ingest(batch: HealthConnectVaultSyncBatch, cutoff: Long) {
@@ -122,6 +128,7 @@ internal class HealthRecordPages(private val legacy: File) : AutoCloseable {
     class Page {
         val versions = mutableMapOf<Pair<String, String>, Long>()
         var last = 0L
+        var lastTime = Long.MAX_VALUE
         val sleep = mutableMapOf<String, RawSleepSessionDto>()
         val hrv = mutableMapOf<String, RawHrvSampleDto>()
         val rhr = mutableMapOf<String, RawRhrSampleDto>()
@@ -156,17 +163,23 @@ internal class HealthRecordPages(private val legacy: File) : AutoCloseable {
         }
     }
 
-    fun pending(vault: String, after: Long): Page {
+    // Keyset pagination on the existing (kind,end,rowid) index. Never hold
+    // a DB cursor or transaction across an upload. Tombstones have no end.
+    fun pending(vault: String, kind: String, before: Long, seq: Long): Page {
         val page = Page()
-        db.rawQuery("""SELECT seq,kind,id,payload FROM records r WHERE seq>?
+        val boundary = if (kind == "tombstones") "seq < ?" else "(end,seq) < (?,?)"
+        val args = if (kind == "tombstones") arrayOf(kind, seq.toString(), vault)
+            else arrayOf(kind, before.toString(), seq.toString(), vault)
+        db.rawQuery("""SELECT seq,kind,id,payload,end FROM records r WHERE kind=? AND $boundary
             AND NOT EXISTS (SELECT 1 FROM sent WHERE seq=r.seq AND vault=?)
-            ORDER BY seq LIMIT 400""", arrayOf(after.toString(), vault)).use { cursor ->
+            ORDER BY end DESC, seq DESC LIMIT 400""", args).use { cursor ->
             var bytes = 0
             while (bytes < 512 * 1024 && cursor.moveToNext()) {
                 val kind = cursor.getString(1)
                 val id = cursor.getString(2)
                 val payload = cursor.getString(3)
                 page.last = cursor.getLong(0)
+                page.lastTime = cursor.getLong(4)
                 page.versions[kind to id] = page.last
                 page.decode(kind, id, payload)
                 bytes += payload.length
@@ -175,7 +188,16 @@ internal class HealthRecordPages(private val legacy: File) : AutoCloseable {
         return page
     }
 
-    fun acknowledge(vault: String, page: Page, sent: HealthConnectVaultSyncBatch) = transaction {
+    fun receipts(vault: String, type: String): IngestCounts =
+        db.rawQuery("SELECT counts FROM receipts WHERE vault=? AND type=?", arrayOf(vault, type)).use {
+            if (it.moveToNext()) json.decodeFromString<IngestCounts>(it.getString(0)) else IngestCounts()
+        }
+
+    fun acknowledge(
+        vault: String, page: Page, sent: HealthConnectVaultSyncBatch, type: String, receipt: IngestCounts,
+    ) = transaction {
+        val counts = receipts(vault, type) + receipt
+        db.execSQL("INSERT OR REPLACE INTO receipts VALUES(?,?,?)", arrayOf(vault, type, json.encodeToString(counts)))
         sent.rows { kind, id, _, _, _ ->
             db.execSQL("INSERT OR IGNORE INTO sent SELECT seq,? FROM records WHERE seq=?",
                 arrayOf(vault, page.versions.getValue(kind to id)))

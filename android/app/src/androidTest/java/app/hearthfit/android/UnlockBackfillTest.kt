@@ -15,6 +15,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.hearthfit.android.platform.*
 import app.hearthfit.android.ui.health.HistoryCache
+import app.hearthfit.android.ui.health.VaultHealthUploadAck
 import java.io.File
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
@@ -88,6 +89,7 @@ class UnlockBackfillTest {
                                 batch.rawHrvSamples.forEachIndexed { i, row ->
                                     check(row.originRecordId == (start + i).toString())
                                 }
+                                VaultHealthUploadAck(acceptedHrv = batch.rawHrvSamples.size)
                             },
                             progress = {},
                         ).run(HistoryCheckpoint(), historyTypes(
@@ -138,12 +140,14 @@ class UnlockBackfillTest {
             HistoryCursor(start.toEpochMilli(), end.toEpochMilli(), 0, 0, "test")
 
         override suspend fun read(type: HealthConnectReadTypeSpec, cursor: HistoryCursor, limited: Boolean): HistoryPage {
-            if (cursor.scanned) return HistoryPage(HealthConnectVaultSyncBatch(capturedAtIso = ""), cursor, false)
+            if (cursor.scanned || cursor.olderStartMs != null) {
+                return HistoryPage(HealthConnectVaultSyncBatch(capturedAtIso = ""), cursor, false)
+            }
             val start = cursor.page?.toInt() ?: 0
             val end = start + 1000
             val rows = List(1000) {
                 RawHrvSampleDto(originRecordId = (start + it).toString(), deviceId = "test",
-                    deviceKind = "test", originatingApp = "example.test", recordedAtIso = Instant.EPOCH.toString())
+                    deviceKind = "test", originatingApp = "example.test", recordedAtIso = Instant.EPOCH.toString(), value = 50.0)
             }
             return HistoryPage(HealthConnectVaultSyncBatch(capturedAtIso = "", rawHrvSamples = rows),
                 cursor.copy(page = end.toString(), scanned = end == 1_000_000), end < 1_000_000)

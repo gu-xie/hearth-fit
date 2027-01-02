@@ -72,6 +72,7 @@ import app.hearthfit.android.HearthFitApplication
 import app.hearthfit.android.live.LiveAccess
 import app.hearthfit.android.live.LiveCoachSheet
 import app.hearthfit.android.live.LiveSettingsSheet
+import app.hearthfit.android.platform.HealthConnectReadFailure
 import app.hearthfit.android.platform.HealthConnectReadSet
 import app.hearthfit.android.platform.HealthV5ReminderTime
 import app.hearthfit.android.platform.LocalHealthConnectSnapshot
@@ -578,22 +579,41 @@ internal fun RootView(
         app.imports.launchIncremental(scope) {
             val adapter = app.healthConnectAdapter
             if (adapter.sdkAvailability() != HealthConnectAvailability.Available) return@launchIncremental
-            val granted = runCatching { adapter.getGrantedPermissions() }.getOrDefault(emptySet())
+            val granted = try {
+                adapter.getGrantedPermissions()
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                app.history.importFailed()
+                return@launchIncremental
+            }
             if (granted.none { it in HealthConnectReadSet.ALL_26_READ_PERMISSIONS }) return@launchIncremental
 
             // Phase A: incremental read -> persist into LocalHealthConnectStore (so unpaired reads
             // power offline readiness and survive until pairing) -> E2EE Vault upload when paired & consented.
-            val syncResult = runCatching {
-                adapter.syncIncrementalToVaultPayload(now = Instant.now(clock), persist = app::persistHealthPage)
-            }.getOrNull()
-            if (syncResult != null) {
-                if (BuildConfig.DEBUG) {
-                    store.health.updateTypeSummaries(syncResult.summaries)
-                }
-                withContext(Dispatchers.Main.immediate) { localSleepRevision++ }
-                app.imports.awaitScreen()
-                val uploaded = runCatching { app.syncPendingLocalHealthToVault()?.getOrNull() }.getOrNull()
-                if ((uploaded?.uploadedRecordCount ?: 0) > 0) app.history.refresh()
+            val syncResult = try {
+                adapter.syncIncrementalToVaultPayload(
+                    now = Instant.now(clock),
+                    recentReady = {
+                        withContext(Dispatchers.Main.immediate) { localSleepRevision++ }
+                        app.history.refresh()
+                    },
+                    persist = app::persistHealthPage,
+                )
+            } catch (partial: HealthConnectReadFailure) {
+                partial.result
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                app.history.importFailed()
+                return@launchIncremental
+            }
+            store.health.updateTypeSummaries(syncResult.summaries)
+            app.history.recordImport(syncResult)
+            withContext(Dispatchers.Main.immediate) { localSleepRevision++ }
+            app.imports.awaitScreen()
+            // The uploader publishes failures immediately. Keep local readings
+            // available offline and only refresh merged history after success.
+            app.syncPendingLocalHealthToVault()?.onSuccess {
+                if (it.uploadedRecordCount > 0) app.history.refresh()
             }
 
             // Phase B: real-device Sleep, HRV (RMSSD), RHR, Steps snapshot (including local §11 readiness

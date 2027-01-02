@@ -1,7 +1,7 @@
 package app.hearthfit.android.platform
 
-import app.hearthfit.android.ui.health.CachedSleep
 import android.content.Context
+import app.hearthfit.android.ui.health.CachedSleep
 import app.hearthfit.android.ui.health.DEFAULT_SLEEP_GOAL
 import app.hearthfit.android.ui.health.HealthDay
 import app.hearthfit.android.ui.health.HrvKey
@@ -10,17 +10,20 @@ import app.hearthfit.android.ui.health.Night
 import app.hearthfit.android.ui.health.SleepRecord
 import app.hearthfit.android.ui.health.VaultHealthUploadAck
 import app.hearthfit.android.ui.health.VaultReadinessComponents
+import app.hearthfit.android.ui.health.VaultSyncRevokedException
 import app.hearthfit.android.ui.health.VaultTrendDay
+import app.hearthfit.android.ui.health.validRecords
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import kotlin.math.roundToInt
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 
 private const val LOCAL_HEALTH_STORE_SCHEMA_VERSION = 1
 private const val LOCAL_HEALTH_RETENTION_DAYS = 120L
@@ -108,6 +111,7 @@ internal data class LocalHealthConnectStoreData(
 internal data class LocalHealthSyncOutcome(
     val uploadedRecordCount: Int,
     val skippedDueToConsent: Boolean,
+    val outsideGrant: Int = 0,
 )
 
 /**
@@ -204,6 +208,7 @@ internal class LocalHealthConnectStore(
         now: Instant = Instant.now(),
         awaitScreen: suspend () -> Unit = {},
         filter: suspend (HealthConnectVaultSyncBatch) -> HealthConnectVaultSyncBatch = { it },
+        onFailure: (String, Exception) -> Unit = { _, _ -> },
         uploadBatch: suspend (HealthConnectVaultSyncBatch) -> Result<VaultHealthUploadAck>,
     ): Result<LocalHealthSyncOutcome> = uploads.withLock {
         if (!resolvePendingConsentForPairing(vaultPubkeyHex)) {
@@ -211,21 +216,47 @@ internal class LocalHealthConnectStore(
         }
         val key = vaultPubkeyHex.trim().lowercase()
         var uploaded = 0
-        var after = 0L
-        while (true) {
-            awaitScreen()
-            if (!allowsUpload(key)) break
-            val page = pages.pending(key, after)
-            if (page.last == 0L) break
-            after = page.last
-            val batch = filter(page.batch(now))
-            val count = batch.totalRecordCount + batch.tombstones.size
-            if (count == 0) continue
-            uploadBatch(batch).exceptionOrNull()?.let { return Result.failure(it) }
-            pages.acknowledge(key, page, batch)
-            uploaded += count
+        var excluded = 0
+        var failure: Exception? = null
+        for (kind in listOf("sleep", "hrv", "rhr", "tombstones", "workouts", "vitals", "body", "activity", "hr")) {
+            var before = Long.MAX_VALUE
+            var seq = Long.MAX_VALUE
+            while (true) {
+                awaitScreen()
+                if (!allowsUpload(key)) return Result.success(LocalHealthSyncOutcome(uploaded, true, excluded))
+                val page = pages.pending(key, kind, before, seq)
+                if (page.last == 0L) break
+                before = page.lastTime
+                seq = page.last
+                val permitted = filter(page.batch(now))
+                excluded += page.versions.size - permitted.totalRecordCount - permitted.tombstones.size
+                for ((type, rows) in permitted.byType()) {
+                    fun failed(error: Exception) {
+                        if (error is CancellationException || error is VaultSyncRevokedException) throw error
+                        if (failure == null) failure = error
+                        onFailure(type, error)
+                    }
+                    val batch = rows.validRecords { failed(InvalidHealthRecords(it)) }
+                    val size = batch.totalRecordCount + batch.tombstones.size
+                    if (size == 0) continue
+                    try {
+                        var receipt = IngestCounts()
+                        for (part in batch.uploadParts()) {
+                            awaitScreen()
+                            check(allowsUpload(key))
+                            receipt += uploadBatch(part).getOrThrow().verifiedFor(part)
+                        }
+                        // Commit versions only after every point in a split row has a receipt.
+                        pages.acknowledge(key, page, batch, type, receipt)
+                        uploaded += size
+                    } catch (error: Exception) {
+                        failed(error)
+                    }
+                }
+            }
         }
-        Result.success(LocalHealthSyncOutcome(uploaded, skippedDueToConsent = false))
+        failure?.let { return Result.failure(it) }
+        Result.success(LocalHealthSyncOutcome(uploaded, skippedDueToConsent = false, excluded))
     }
 
     fun sleepSessions() = LocalHealthConnectStoreData(sleep = pages.sleepSessions())
