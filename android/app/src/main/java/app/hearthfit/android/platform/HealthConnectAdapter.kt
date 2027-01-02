@@ -387,6 +387,7 @@ class HealthConnectAdapter(
     suspend fun syncIncrementalToVaultPayload(
         lookbackDays: Long = DEFAULT_LOOKBACK_DAYS,
         now: Instant = Instant.now(),
+        recentReady: suspend () -> Unit = {},
         persist: suspend (HealthConnectVaultSyncBatch) -> Unit,
     ): HealthConnectIncrementalSyncResult {
         val hc = requireClient()
@@ -403,6 +404,7 @@ class HealthConnectAdapter(
             awaitScreen = imports::awaitScreen,
         )
         return reader.syncIncremental(
+            recentReady = recentReady,
             persist = persist,
             grantedPermissions = granted,
             featureSupport = featureSupport,

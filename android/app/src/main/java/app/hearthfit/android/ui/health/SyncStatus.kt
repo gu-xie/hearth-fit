@@ -1,5 +1,6 @@
 package app.hearthfit.android.ui.health
 
+import app.hearthfit.android.platform.IngestCounts
 import java.time.Instant
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -99,6 +100,29 @@ internal fun syncStatus(
     latestEdit: Boolean = false,
     savedChoices: Set<String> = emptySet(),
 ): SyncStatus {
+    val failed = history.failedTypes + history.readErrors + (if (history.paused) history.queuedTypes else emptySet())
+    val totals = history.receipts.values.fold(IngestCounts()) { sum, row -> sum + row }
+    val invalid = maxOf(history.localInvalid.toLong(), totals.invalid, history.pendingInvalid.toLong())
+    val accounting = if (history.receipts.isEmpty() && history.outsideGrant == 0) null else
+        "Accepted ${totals.accepted} · Stale ${totals.stale} · Blocked by deletion ${totals.tombstoned}" +
+            " · Other workouts ignored ${totals.ignoredWorkouts} · Outside permission ${totals.outsideGrant}" +
+            " · Local only ${history.outsideGrant}"
+    if (failed.isNotEmpty() || invalid > 0) {
+        val detail = listOfNotNull(
+            when (failed.size) {
+                0 -> null
+                1 -> "Couldn’t sync one Health Connect type."
+                else -> "Couldn’t sync ${failed.size} Health Connect types."
+            },
+            when (invalid) {
+                0L -> null
+                1L -> "Skipped one invalid record."
+                else -> "Skipped $invalid invalid records."
+            },
+        ).joinToString(" ")
+        return SyncStatus("Health sync incomplete", detail, "Health sync incomplete", caution = true,
+            diagnostics = accounting, queuedTypes = failed)
+    }
     val success = listOfNotNull(history.successAtMs ?: history.syncedAtMs, trainingSuccess?.toEpochMilli()).maxOrNull()
     val failure = listOfNotNull(history.failure, trainingFailure)
         .filter { success == null || it.lastAttempt >= success }
@@ -137,6 +161,7 @@ internal fun syncStatus(
         failure?.takeIf { it.visible(now) }?.let { "${it.title} · Retries: ${it.retries}" },
         if (run == null) null else if (run.indexingSince != null) "Indexing" else "Health history",
         SyncCopy.latestEdit.takeIf { latestEdit },
+        accounting,
     ).joinToString("\n").ifEmpty { null }
     return shown.copy(
         title = result?.label ?: shown.title,

@@ -217,37 +217,26 @@ class HealthConnectV1PermissionsTest {
     }
 
     @Test
-    fun changeTokenStoreOneTimeCardioBackfillResetsCardioTokensOnceAndIsIdempotent() {
+    fun cardioReconciliationRetainsPendingChangesAndCompletesIndependently() {
         val dir = Files.createTempDirectory("hc-token-backfill-test").toFile()
         try {
-            val store = HealthConnectChangeTokenStore(File(dir, "tokens.json"))
-            store.save("exercise_session", "tok-ex-1")
-            store.save("active_calories", "tok-ac-1")
-            store.save("total_calories", "tok-tc-1")
-            store.save("heart_rate", "tok-hr-1")
-            store.save("distance", "tok-dist-1")
-            store.save("sleep_session", "tok-sleep-1")
-
-            assertEquals(0, store.cardioBackfillVersion())
-            assertTrue(store.prepareOneTimeCardioBackfillIfNeeded())
-
-            // Cardio tokens were cleared for one-time re-read; unrelated sleep token preserved.
-            assertEquals(null, store.load("exercise_session"))
-            assertEquals(null, store.load("active_calories"))
-            assertEquals(null, store.load("total_calories"))
-            assertEquals(null, store.load("heart_rate"))
-            assertEquals(null, store.load("distance"))
-            assertEquals("tok-sleep-1", store.load("sleep_session"))
-
-            // Save fresh tokens and stamp migration complete.
-            store.save("exercise_session", "tok-ex-2")
-            store.markCardioBackfillComplete()
-            assertEquals(HealthConnectChangeTokenStore.CURRENT_CARDIO_BACKFILL_VERSION, store.cardioBackfillVersion())
-
-            // Second sync is a no-op; tokens remain intact.
-            assertFalse(store.prepareOneTimeCardioBackfillIfNeeded())
-            assertEquals("tok-ex-2", store.load("exercise_session"))
-            assertEquals("tok-sleep-1", store.load("sleep_session"))
+            val file = File(dir, "tokens.json")
+            val store = HealthConnectChangeTokenStore(file)
+            for (key in listOf("exercise_session", "active_calories", "total_calories", "heart_rate", "distance")) {
+                store.save(key, "pending")
+                assertTrue(store.needsReconciliation(key, false))
+                assertEquals("pending", store.load(key))
+            }
+            store.finishSnapshot("exercise_session", "new", limited = false, invalid = 2)
+            val reopened = HealthConnectChangeTokenStore(file)
+            assertFalse(reopened.needsReconciliation("exercise_session", false))
+            assertEquals("new", reopened.load("exercise_session"))
+            assertEquals(mapOf("exercise_session" to 2), reopened.invalidCounts())
+            assertTrue(reopened.needsReconciliation("heart_rate", false))
+            assertEquals("pending", reopened.load("heart_rate"))
+            file.writeText("""{"__cardio_backfill_version":"1","heart_rate":"old"}""")
+            assertFalse(reopened.needsReconciliation("heart_rate", false))
+            assertTrue(reopened.needsReconciliation("sleep_session", false))
         } finally {
             dir.deleteRecursively()
         }

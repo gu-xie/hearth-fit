@@ -90,6 +90,43 @@ class LocalHealthConnectStoreTest {
     }
 
     @Test
+    fun failedPageAndShortReceiptStayPendingWhileOtherPagesCommit() = runBlocking {
+        val file = File(folder.root, "outbox.json")
+        val store = LocalHealthConnectStore(file)
+        val now = Instant.parse("2027-01-02T08:00:00Z")
+        val batch = makeBatchForDay(LocalDate.of(2027, 1, 1), 480, 42.0, 55)
+        val vault = "22".repeat(32)
+        store.ingest(batch.copy(rawHrvSamples = List(401) {
+            batch.rawHrvSamples.single().copy(originRecordId = "hrv-$it")
+        }), now)
+        store.grantPendingAccountVaultUploadConsent(vault)
+        val events = mutableListOf<String>()
+        val outcome = store.syncPendingToVault(vault, now, onFailure = { type, _ -> events.add("failed-$type") }) {
+            val key = it.byType().keys.single()
+            events.add(key)
+            when {
+                key == "sleep_session" -> Result.failure(java.io.IOException("synthetic"))
+                key == "hrv_rmssd" && it.rawHrvSamples.size == 400 -> Result.success(VaultHealthUploadAck())
+                key == "hrv_rmssd" -> Result.success(VaultHealthUploadAck(ignoredStale = 1))
+                key == "resting_heart_rate" -> Result.success(VaultHealthUploadAck(blockedTombstoned = 1))
+                else -> Result.success(VaultHealthUploadAck(acceptedActivity = 1))
+            }
+        }
+        assertTrue(outcome.exceptionOrNull() is java.io.IOException)
+        assertEquals(listOf("sleep_session", "failed-sleep_session", "hrv_rmssd", "failed-hrv_rmssd",
+            "hrv_rmssd", "resting_heart_rate", "steps"), events)
+        HealthRecordPages(file).use {
+            assertEquals(1L, it.receipts(vault, "hrv_rmssd").stale)
+            assertEquals(1L, it.receipts(vault, "resting_heart_rate").tombstoned)
+            assertEquals(0L, it.receipts(vault, "sleep_session").accepted)
+        }
+        val replay = LocalHealthConnectStore(file).syncPendingToVault(vault, now) {
+            Result.success(VaultHealthUploadAck(acceptedSleep = it.rawSleepSessions.size, acceptedHrv = it.rawHrvSamples.size))
+        }.getOrThrow()
+        assertEquals(401, replay.uploadedRecordCount)
+    }
+
+    @Test
     fun migrateLegacyRowsConsentAndAcknowledgementsAndReopen() = runBlocking {
         val file = File(folder.root, "upgrade.json")
         val day = LocalDate.of(2026, 6, 15)
@@ -108,7 +145,7 @@ class LocalHealthConnectStoreTest {
         val uploaded = store.syncPendingToVault(vault) {
             assertEquals(1, it.rawSleepSessions.size)
             assertTrue(it.rawHrvSamples.isEmpty())
-            Result.success(VaultHealthUploadAck())
+            Result.success(VaultHealthUploadAck(acceptedSleep = 1))
         }.getOrThrow()
         assertEquals(1, uploaded.uploadedRecordCount)
         assertFalse(file.exists())
@@ -147,15 +184,15 @@ class LocalHealthConnectStoreTest {
             page.copy(rawHrvSamples = page.rawHrvSamples.filter { it.originRecordId != "1" })
         }) {
             if (sizes.size == 1) {
-                store.ingest(batch.copy(rawHrvSamples = listOf(rows.first().copy(sourceRevision = 2))), now, vault)
+                store.ingest(batch.copy(rawHrvSamples = listOf(it.rawHrvSamples.first().copy(sourceRevision = 2))), now, vault)
             }
-            Result.success(VaultHealthUploadAck())
+            Result.success(VaultHealthUploadAck(acceptedHrv = it.rawHrvSamples.size))
         }.getOrThrow()
         assertTrue(sizes.size >= 3 && sizes.all { it in 1..400 })
         val remaining = mutableListOf<String>()
         val second = store.syncPendingToVault(vault, now) {
             remaining.addAll(it.rawHrvSamples.map { row -> row.originRecordId })
-            Result.success(VaultHealthUploadAck())
+            Result.success(VaultHealthUploadAck(acceptedHrv = it.rawHrvSamples.size))
         }.getOrThrow()
         assertEquals(1002, first.uploadedRecordCount + second.uploadedRecordCount)
         assertTrue("1" in remaining)
@@ -208,7 +245,9 @@ class LocalHealthConnectStoreTest {
         var uploadCalls = 0
         val uploader: suspend (HealthConnectVaultSyncBatch) -> Result<VaultHealthUploadAck> = { batch ->
             uploadCalls += 1
-            Result.success(VaultHealthUploadAck(acceptedSleep = batch.rawSleepSessions.size))
+            Result.success(VaultHealthUploadAck(acceptedSleep = batch.rawSleepSessions.size,
+                acceptedHrv = batch.rawHrvSamples.size, acceptedRhr = batch.rawRhrSamples.size,
+                acceptedActivity = batch.rawActivitySamples.size))
         }
 
         // 1. Offline consent: pairing MUST NOT auto-upload local health records.
@@ -239,12 +278,12 @@ class LocalHealthConnectStoreTest {
         val synced = store.syncPendingToVault(vaultKey, now = now, uploadBatch = uploader).getOrThrow()
         assertFalse(synced.skippedDueToConsent)
         assertEquals(4, synced.uploadedRecordCount)
-        assertEquals(1, uploadCalls)
+        assertEquals(4, uploadCalls)
         assertEquals(vaultKey, store.snapshotData().consent.consentedVaultPubkeyHex)
 
         // 4. Repeat sync is idempotent: 0 duplicate uploads!
         val repeat = store.syncPendingToVault(vaultKey, now = now, uploadBatch = uploader).getOrThrow()
         assertEquals(0, repeat.uploadedRecordCount)
-        assertEquals(1, uploadCalls)
+        assertEquals(4, uploadCalls)
     }
 }

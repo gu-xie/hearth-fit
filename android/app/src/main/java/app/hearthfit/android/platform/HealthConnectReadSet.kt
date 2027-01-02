@@ -42,10 +42,11 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.hearthfit.android.HearthFitApplication
+import app.hearthfit.android.ui.health.validRecords
+import app.hearthfit.android.ui.health.writeAtomicOwnerOnly
 import app.hearthfit.core.HealthConnectAvailability
 import app.hearthfit.core.HealthConnectTypeStatus
 import app.hearthfit.core.HealthConnectTypeSummary
-import app.hearthfit.core.classifyThrowable
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -58,7 +59,6 @@ import java.util.concurrent.TimeUnit
 import kotlin.reflect.KClass
 
 private const val HC_READSET_LOG_TAG = "HearthFitHealthConnect"
-private const val MAX_CHANGES_PAGES = 20
 
 /**
  * Runtime Health Connect feature-flag availability matrix.
@@ -317,10 +317,43 @@ class HealthConnectChangeTokenStore(
         readMapLocked()[typeKey]?.takeIf { it.isNotBlank() }
     }
 
-    fun save(typeKey: String, token: String) = synchronized(lock) {
+    fun trackedTypes(): Set<String> = synchronized(lock) { readMapLocked().keys }
+
+    fun save(typeKey: String, token: String, invalid: Int = 0) = synchronized(lock) {
         val current = readMapLocked().toMutableMap()
         current[typeKey] = token
+        if (invalid > 0) {
+            val key = "__invalid_$typeKey"
+            current[key] = ((current[key]?.toLongOrNull() ?: 0) + invalid).toString()
+        }
         writeMapLocked(current)
+    }
+
+    // Keep pre-upgrade change tokens (including deletion events). Completion of
+    // one type must not depend on a sibling's permission, provider or disk write.
+    fun needsReconciliation(typeKey: String, limited: Boolean): Boolean = synchronized(lock) {
+        val current = readMapLocked()
+        val marker = current["__snapshot_v1_$typeKey"]
+        when {
+            marker != null -> marker != limited.toString()
+            typeKey in nightTypes -> true
+            typeKey in CARDIO_BACKFILL_TYPE_KEYS -> (current[CARDIO_BACKFILL_VERSION_KEY]?.toIntOrNull() ?: 0) < 1
+            else -> false
+        }
+    }
+
+    fun finishSnapshot(typeKey: String, token: String, limited: Boolean, invalid: Int = 0) = synchronized(lock) {
+        val current = readMapLocked().toMutableMap()
+        current[typeKey] = token
+        current["__snapshot_v1_$typeKey"] = limited.toString()
+        current["__invalid_$typeKey"] = invalid.toString()
+        writeMapLocked(current)
+    }
+
+    fun invalidCounts(): Map<String, Int> = synchronized(lock) {
+        readMapLocked().filterKeys { it.startsWith("__invalid_") }
+            .mapKeys { it.key.removePrefix("__invalid_") }
+            .mapValues { it.value.toInt() }.filterValues { it > 0 }
     }
 
     fun clear(typeKey: String) = synchronized(lock) {
@@ -336,41 +369,7 @@ class HealthConnectChangeTokenStore(
         }
     }
 
-    fun cardioBackfillVersion(): Int = synchronized(lock) {
-        readMapLocked()[CARDIO_BACKFILL_VERSION_KEY]?.toIntOrNull() ?: 0
-    }
-
-    /**
-     * Clears incremental change tokens ONCE for workout/calories/HR/distance types when
-     * upgrading from a pre-backfill token store so already-imported Health Connect workouts
-     * are re-read on the next sync without manual re-import. Idempotent once stamped.
-     */
-    fun prepareOneTimeCardioBackfillIfNeeded(): Boolean = synchronized(lock) {
-        val current = readMapLocked().toMutableMap()
-        val version = current[CARDIO_BACKFILL_VERSION_KEY]?.toIntOrNull() ?: 0
-        if (version >= CURRENT_CARDIO_BACKFILL_VERSION) {
-            return@synchronized false
-        }
-        var changed = false
-        for (key in CARDIO_BACKFILL_TYPE_KEYS) {
-            if (current.remove(key) != null) {
-                changed = true
-            }
-        }
-        if (changed) {
-            writeMapLocked(current)
-        }
-        true
-    }
-
-    fun markCardioBackfillComplete() = synchronized(lock) {
-        val current = readMapLocked().toMutableMap()
-        current[CARDIO_BACKFILL_VERSION_KEY] = CURRENT_CARDIO_BACKFILL_VERSION.toString()
-        writeMapLocked(current)
-    }
-
-    companion object {
-        const val CURRENT_CARDIO_BACKFILL_VERSION: Int = 1
+    private companion object {
         private const val CARDIO_BACKFILL_VERSION_KEY: String = "__cardio_backfill_version"
         val CARDIO_BACKFILL_TYPE_KEYS: Set<String> = setOf(
             "exercise_session",
@@ -390,15 +389,20 @@ class HealthConnectChangeTokenStore(
 
     private fun writeMapLocked(tokens: Map<String, String>) {
         file.parentFile?.mkdirs()
-        file.writeText(json.encodeToString(tokens), Charsets.UTF_8)
+        writeAtomicOwnerOnly(file, json.encodeToString(tokens).encodeToByteArray())
     }
 }
+
+class HealthConnectReadFailure(val result: HealthConnectIncrementalSyncResult) :
+    Exception("Health Connect read failed for " +
+        result.summaries.filter { it.status == HealthConnectTypeStatus.ReadError }.joinToString { it.typeKey })
 
 data class HealthConnectIncrementalSyncResult(
     val summaries: List<HealthConnectTypeSummary>,
     val historyLimited: Boolean,
     val windowStart: Instant,
     val windowEnd: Instant,
+    val invalid: Map<String, Int> = emptyMap(),
 )
 
 /**
@@ -418,15 +422,18 @@ class HealthConnectIncrementalReader(
         override suspend fun begin(type: HealthConnectReadTypeSpec, start: Instant, end: Instant): HistoryCursor {
             val recordType = requireNotNull(type.recordClass)
             val changes = client.getChangesToken(ChangesTokenRequest(setOf(recordType)))
+            // Bound the snapshot *after* obtaining its token. A writer can add
+            // records while another type is opening or the device is locked.
+            val until = maxOf(end, Instant.now())
             val oldest = client.readRecords(
                 ReadRecordsRequest(
                     recordType = recordType,
-                    timeRangeFilter = TimeRangeFilter.between(start, end),
+                    timeRangeFilter = TimeRangeFilter.between(start, until),
                     pageSize = 1,
                 ),
             ).records.firstOrNull()
             val first = (oldest?.let { recordLocalDate(it, zoneId) } ?: end.atZone(zoneId).toLocalDate()).toEpochDay()
-            return HistoryCursor(start.toEpochMilli(), end.toEpochMilli(), first, first, changes, scanned = oldest == null)
+            return HistoryCursor(start.toEpochMilli(), until.toEpochMilli(), first, first, changes, scanned = oldest == null)
         }
 
         override suspend fun read(
@@ -442,6 +449,7 @@ class HealthConnectIncrementalReader(
             if (cursor.scanned) {
                 val delta = client.getChanges(cursor.changes)
                 if (delta.changesTokenExpired) return null
+                check(!delta.hasMore || delta.nextChangesToken != cursor.changes)
                 records = delta.changes.mapNotNull { change ->
                     when (change) {
                         is UpsertionChange -> change.record
@@ -453,7 +461,7 @@ class HealthConnectIncrementalReader(
                             ))
                             null
                         }
-                        else -> null
+                        else -> throw InvalidHealthRecords(1)
                     }
                 }
                 next = cursor.copy(changes = delta.nextChangesToken)
@@ -474,6 +482,7 @@ class HealthConnectIncrementalReader(
                     if (cursor.page != null) return null
                     throw error
                 }
+                check(page.pageToken == null || page.pageToken != cursor.page)
                 records = page.records
                 more = page.pageToken != null
                 val boundary = records.lastOrNull()?.let { recordLocalDate(it, zoneId)?.toEpochDay() }
@@ -492,9 +501,14 @@ class HealthConnectIncrementalReader(
             val hr = mutableListOf<RawHrSampleDto>()
             val workouts = mutableListOf<RawWorkoutDto>()
             val floor = if (limited) now.minus(Duration.ofDays(30)) else Instant.EPOCH
+            var outside = 0L
+            var invalid = 0L
             for (record in records) {
-                if (limited && (recordStart(record) ?: Instant.EPOCH) < floor) continue
-                appendCanonicalDto(record, sleep, hrv, rhr, vital, body, activity, hr, workouts)
+                if (limited && (recordStart(record) ?: Instant.EPOCH) < floor) {
+                    outside++
+                } else if (!appendCanonicalDto(record, sleep, hrv, rhr, vital, body, activity, hr, workouts)) {
+                    invalid++
+                }
             }
             val batch = HealthConnectVaultSyncBatch(
                 capturedAtIso = now.toString(),
@@ -509,7 +523,7 @@ class HealthConnectIncrementalReader(
                 rawWorkouts = workouts,
                 tombstones = deleted,
             )
-            return HistoryPage(batch, next, more)
+            return HistoryPage(batch, next, more, IngestCounts(invalid = invalid, outsideGrant = outside))
         }
     }
 
@@ -518,6 +532,7 @@ class HealthConnectIncrementalReader(
         featureSupport: HealthConnectFeatureSupport,
         requestedStart: Instant,
         now: Instant = Instant.now(),
+        recentReady: suspend () -> Unit = {},
         persist: suspend (HealthConnectVaultSyncBatch) -> Unit,
     ): HealthConnectIncrementalSyncResult {
         val hasHistory = HealthConnectReadSet.READ_HEALTH_DATA_HISTORY in grantedPermissions
@@ -532,11 +547,20 @@ class HealthConnectIncrementalReader(
             logInfo("health_connect_unavailable_features permissions=${unavailable.joinToString(",")}")
         }
 
-        val runningCardioBackfill = tokenStore.prepareOneTimeCardioBackfillIfNeeded()
-
         val summaries = mutableListOf<HealthConnectTypeSummary>()
 
-        for (spec in HealthConnectReadSet.SHIP_LIST_TYPES) {
+        val tracked = tokenStore.trackedTypes()
+        val ordered = HealthConnectReadSet.SHIP_LIST_TYPES.sortedBy {
+            when {
+                it.typeKey in nightTypes -> 0
+                it.typeKey in tracked -> 1
+                else -> 2
+            }
+        }
+        for ((index, spec) in ordered.withIndex()) {
+            if (index == nightTypes.size && summaries.any { it.recordCount > 0 }) {
+                recentReady()
+            }
             val summary = readSingleType(
                 spec = spec,
                 grantedPermissions = grantedPermissions,
@@ -549,22 +573,15 @@ class HealthConnectIncrementalReader(
             summaries.add(summary)
         }
 
-        if (runningCardioBackfill) {
-            val cardioHadReadError = summaries.any { summary ->
-                summary.typeKey in HealthConnectChangeTokenStore.CARDIO_BACKFILL_TYPE_KEYS &&
-                    summary.status == HealthConnectTypeStatus.ReadError
-            }
-            if (!cardioHadReadError) {
-                tokenStore.markCardioBackfillComplete()
-            }
-        }
-
         return HealthConnectIncrementalSyncResult(
             summaries = summaries,
             historyLimited = window.historyLimited,
             windowStart = window.effectiveStart,
             windowEnd = now,
-        )
+            invalid = tokenStore.invalidCounts().filterKeys { key -> summaries.any { it.typeKey == key && it.permissionGranted } },
+        ).also { result ->
+            if (summaries.any { it.status == HealthConnectTypeStatus.ReadError }) throw HealthConnectReadFailure(result)
+        }
     }
 
     /**
@@ -653,7 +670,7 @@ class HealthConnectIncrementalReader(
             val sources = LinkedHashSet<String>()
             var count = 0
 
-            suspend fun consume(records: List<Record>, deleted: List<RawDeletionTombstoneDto>) {
+            suspend fun consume(records: List<Record>, deleted: List<RawDeletionTombstoneDto>): Int {
                 count += records.size
                 for (record in records) {
                     val source = sourceLabelResolver(record.metadata.dataOrigin.packageName)
@@ -662,7 +679,8 @@ class HealthConnectIncrementalReader(
                     if (firstDate == null || date.isBefore(firstDate)) firstDate = date
                     if (lastDate == null || date.isAfter(lastDate)) lastDate = date
                 }
-                if (persist == null || (records.isEmpty() && deleted.isEmpty())) return
+                if (persist == null || (records.isEmpty() && deleted.isEmpty())) return 0
+                var invalid = 0
                 val sleep = mutableListOf<RawSleepSessionDto>()
                 val hrv = mutableListOf<RawHrvSampleDto>()
                 val rhr = mutableListOf<RawRhrSampleDto>()
@@ -671,32 +689,47 @@ class HealthConnectIncrementalReader(
                 val activity = mutableListOf<RawActivitySampleDto>()
                 val hr = mutableListOf<RawHrSampleDto>()
                 val workouts = mutableListOf<RawWorkoutDto>()
-                records.forEach { appendCanonicalDto(it, sleep, hrv, rhr, vital, body, activity, hr, workouts) }
-                persist(HealthConnectVaultSyncBatch(
+                records.forEach {
+                    if (!appendCanonicalDto(it, sleep, hrv, rhr, vital, body, activity, hr, workouts)) invalid++
+                }
+                val batch = HealthConnectVaultSyncBatch(
                     capturedAtIso = now.toString(), historyLimited = limited, rawSleepSessions = sleep,
                     rawHrvSamples = hrv, rawRhrSamples = rhr, rawVitalSamples = vital, rawBodySamples = body,
                     rawActivitySamples = activity, rawHrSamples = hr, rawWorkouts = workouts, tombstones = deleted,
-                ))
+                )
+                // Step cadence is a local-only derivative.
+                persist(if (spec.typeKey == "steps_cadence") batch else batch.validRecords { invalid += it })
+                return invalid
             }
 
             awaitScreen()
             val token = if (persist != null) tokenStore.load(spec.typeKey) else null
-            if (token == null || !readDeltaChanges(spec.typeKey, token, now, ::consume)) {
+            val drained = token != null && readDeltaChanges(spec.typeKey, token, now, ::consume)
+            if (!drained || tokenStore.needsReconciliation(spec.typeKey, limited)) {
                 // Capture before scanning to include edits made during the scan. On failure
                 // replay idempotently instead of advancing past a page that never committed.
-                val fresh = if (persist != null) client.getChangesToken(ChangesTokenRequest(setOf(recordClass))) else null
+                val fresh = when {
+                    persist == null -> null
+                    drained -> requireNotNull(tokenStore.load(spec.typeKey))
+                    else -> client.getChangesToken(ChangesTokenRequest(setOf(recordClass)))
+                }
+                val until = if (fresh != null) maxOf(now, Instant.now()) else now
+                var rejected = 0
                 var page: String? = null
                 do {
                     awaitScreen()
                     val result = client.readRecords(ReadRecordsRequest(
-                        recordType = recordClass, timeRangeFilter = TimeRangeFilter.between(windowStart, now),
-                        pageSize = pageSize(spec.typeKey), pageToken = page,
+                        recordType = recordClass, timeRangeFilter = TimeRangeFilter.between(windowStart, until),
+                        pageSize = pageSize(spec.typeKey), pageToken = page, ascendingOrder = false,
                     ))
-                    consume(result.records, emptyList())
+                    rejected += consume(result.records, emptyList())
                     check(result.pageToken == null || result.pageToken != page)
                     page = result.pageToken
                 } while (page != null)
-                if (fresh != null) tokenStore.save(spec.typeKey, fresh)
+                if (fresh != null) {
+                    tokenStore.finishSnapshot(spec.typeKey, fresh, limited, rejected)
+                    check(readDeltaChanges(spec.typeKey, fresh, now, ::consume))
+                }
             }
 
             HealthConnectTypeSummary(
@@ -713,8 +746,7 @@ class HealthConnectIncrementalReader(
             )
         } catch (e: CancellationException) {
             throw e
-        } catch (t: Throwable) {
-            val (_, detail) = classifyThrowable(t)
+        } catch (t: Exception) {
             logInfo("health_connect_type_error type=${spec.typeKey} error=${t::class.simpleName}")
             HealthConnectTypeSummary(
                 typeKey = spec.typeKey,
@@ -724,7 +756,7 @@ class HealthConnectIncrementalReader(
                 featureAvailable = true,
                 recordCount = 0,
                 status = HealthConnectTypeStatus.ReadError,
-                errorReason = detail,
+                errorReason = "Read error",
             )
         }
     }
@@ -739,10 +771,9 @@ class HealthConnectIncrementalReader(
         typeKey: String,
         initialToken: String,
         now: Instant,
-        consume: suspend (List<Record>, List<RawDeletionTombstoneDto>) -> Unit,
+        consume: suspend (List<Record>, List<RawDeletionTombstoneDto>) -> Int,
     ): Boolean {
         var token = initialToken
-        var pages = 0
         do {
             awaitScreen()
             val response = client.getChanges(token)
@@ -760,11 +791,12 @@ class HealthConnectIncrementalReader(
                     ))
                 }
             }
-            consume(upserted, deleted)
+            check(!response.hasMore || response.nextChangesToken != token)
+            check(upserted.size + deleted.size == response.changes.size)
+            val invalid = consume(upserted, deleted)
             token = response.nextChangesToken
-            tokenStore.save(typeKey, token)
-            pages++
-        } while (response.hasMore && pages < MAX_CHANGES_PAGES)
+            tokenStore.save(typeKey, token, invalid)
+        } while (response.hasMore)
         return true
     }
 
@@ -778,7 +810,9 @@ class HealthConnectIncrementalReader(
         activityDtos: MutableList<RawActivitySampleDto>,
         hrDtos: MutableList<RawHrSampleDto>,
         workoutDtos: MutableList<RawWorkoutDto>,
-    ) {
+    ): Boolean {
+        val before = sleepDtos.size + hrvDtos.size + rhrDtos.size + vitalDtos.size + bodyDtos.size +
+            activityDtos.size + hrDtos.size + workoutDtos.size
         val meta = record.metadata
         val appPkg = meta.dataOrigin.packageName
         val deviceId = deriveDeviceId(meta)
@@ -1088,7 +1122,7 @@ class HealthConnectIncrementalReader(
                         endTimeIso = record.endTime.toString(),
                         startZoneOffset = record.startZoneOffset?.id,
                         endZoneOffset = record.endZoneOffset?.id,
-                        value = record.count.takeIf { it > 0L }?.toDouble(),
+                        value = record.count.takeIf { it >= 0L }?.toDouble(),
                         unit = "count",
                         sourceRevision = rev,
                         recordingMethod = method,
@@ -1108,7 +1142,7 @@ class HealthConnectIncrementalReader(
                         endTimeIso = record.endTime.toString(),
                         startZoneOffset = record.startZoneOffset?.id,
                         endZoneOffset = record.endZoneOffset?.id,
-                        value = record.energy.inKilocalories.takeIf { it.isFinite() && it > 0.0 },
+                        value = record.energy.inKilocalories.takeIf { it.isFinite() && it >= 0.0 },
                         unit = "kcal",
                         sourceRevision = rev,
                         recordingMethod = method,
@@ -1128,7 +1162,7 @@ class HealthConnectIncrementalReader(
                         endTimeIso = record.endTime.toString(),
                         startZoneOffset = record.startZoneOffset?.id,
                         endZoneOffset = record.endZoneOffset?.id,
-                        value = record.energy.inKilocalories.takeIf { it.isFinite() && it > 0.0 },
+                        value = record.energy.inKilocalories.takeIf { it.isFinite() && it >= 0.0 },
                         unit = "kcal",
                         sourceRevision = rev,
                         recordingMethod = method,
@@ -1148,7 +1182,7 @@ class HealthConnectIncrementalReader(
                         endTimeIso = record.endTime.toString(),
                         startZoneOffset = record.startZoneOffset?.id,
                         endZoneOffset = record.endZoneOffset?.id,
-                        value = record.distance.inMeters.takeIf { it.isFinite() && it > 0.0 },
+                        value = record.distance.inMeters.takeIf { it.isFinite() && it >= 0.0 },
                         unit = "m",
                         sourceRevision = rev,
                         recordingMethod = method,
@@ -1168,7 +1202,7 @@ class HealthConnectIncrementalReader(
                         endTimeIso = record.endTime.toString(),
                         startZoneOffset = record.startZoneOffset?.id,
                         endZoneOffset = record.endZoneOffset?.id,
-                        value = record.elevation.inMeters.takeIf { it.isFinite() && it > 0.0 },
+                        value = record.elevation.inMeters.takeIf { it.isFinite() && it >= 0.0 },
                         unit = "m",
                         sourceRevision = rev,
                         recordingMethod = method,
@@ -1188,7 +1222,7 @@ class HealthConnectIncrementalReader(
                         endTimeIso = record.endTime.toString(),
                         startZoneOffset = record.startZoneOffset?.id,
                         endZoneOffset = record.endZoneOffset?.id,
-                        value = record.floors.takeIf { it.isFinite() && it > 0.0 },
+                        value = record.floors.takeIf { it.isFinite() && it >= 0.0 },
                         unit = "floors",
                         sourceRevision = rev,
                         recordingMethod = method,
@@ -1286,7 +1320,6 @@ class HealthConnectIncrementalReader(
 
             is HeartRateRecord -> {
                 val points = record.samples
-                    .filter { it.beatsPerMinute > 0L }
                     .map { RawHrPointDto(recordedAtIso = it.time.toString(), bpm = it.beatsPerMinute) }
                 if (points.isNotEmpty()) {
                     hrDtos.add(
@@ -1333,6 +1366,8 @@ class HealthConnectIncrementalReader(
                 )
             }
         }
+        return before < sleepDtos.size + hrvDtos.size + rhrDtos.size + vitalDtos.size + bodyDtos.size +
+            activityDtos.size + hrDtos.size + workoutDtos.size
     }
 
     private fun recordLocalDate(record: Record, zoneId: ZoneId): LocalDate? =
@@ -1435,10 +1470,16 @@ class HealthConnectBackgroundSyncWorker(
         val lock = app.imports.incremental
         if (!lock.tryLock()) return Result.retry()
         return try {
-            val result = adapter.syncIncrementalToVaultPayload(persist = app::persistHealthPage)
+            val result = try {
+                adapter.syncIncrementalToVaultPayload(persist = app::persistHealthPage)
+            } catch (partial: HealthConnectReadFailure) {
+                partial.result
+            }
             app.store.health.updateTypeSummaries(result.summaries)
-            app.syncPendingLocalHealthToVault()
-            Result.success()
+            app.history.recordImport(result)
+            app.syncPendingLocalHealthToVault()?.getOrThrow()
+            if (result.summaries.any { it.status == HealthConnectTypeStatus.ReadError }) Result.retry()
+            else Result.success()
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {

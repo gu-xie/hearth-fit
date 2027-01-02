@@ -1,5 +1,6 @@
 package app.hearthfit.android.platform
 
+import app.hearthfit.android.ui.health.VaultHealthUploadAck
 import java.io.IOException
 import java.time.Duration
 import java.time.Instant
@@ -75,10 +76,73 @@ class HealthHistorySyncTest {
                 assertTrue(points.size <= 400)
                 if (points.first().bpm == failAt) throw IOException("offline")
                 acknowledged.add(points.first().bpm)
+                VaultHealthUploadAck(acceptedHeartRate = points.size)
             },
             { reports.add(it) }, ZoneOffset.UTC,
             onWindow = { completed, total, key -> windows.add(Triple(completed, total, key)) },
         ).run(saved, types, limited, now)
+    }
+
+    @Test
+    fun invalidSiblingsAreCountedAndUnbalancedReceiptsOnlyBlockTheirOwnToken() = runBlocking {
+        val granted = setOf(HealthConnectReadSet.READ_HEART_RATE_VARIABILITY, HealthConnectReadSet.READ_RESTING_HEART_RATE)
+        val signals = historyTypes(granted, HealthConnectFeatureSupport(history = true))
+        val initial = HistoryCheckpoint(cursors = signals.associate {
+            it.typeKey to HistoryCursor(0, now.toEpochMilli(), 1, 1, "before", scanned = true, reconciled = true)
+        })
+        val events = mutableListOf<String>()
+        val hrv = RawHrvSampleDto(originRecordId = "valid", deviceId = "watch", deviceKind = "watch",
+            originatingApp = "fixture", recordedAtIso = now.toString(), value = 42.0)
+        val rhr = RawRhrSampleDto(originRecordId = "rest", deviceId = "watch", deviceKind = "watch",
+            originatingApp = "fixture", recordedAtIso = now.toString(), value = 50)
+        val fixture = object : HealthHistorySource {
+            override suspend fun begin(type: HealthConnectReadTypeSpec, start: Instant, end: Instant) = error("Unexpected scan")
+            override suspend fun read(type: HealthConnectReadTypeSpec, cursor: HistoryCursor, limited: Boolean): HistoryPage {
+                val empty = HealthConnectVaultSyncBatch(capturedAtIso = now.toString())
+                val batch = when {
+                    cursor.changes == "after" -> empty
+                    type.typeKey == "hrv_rmssd" -> empty.copy(rawHrvSamples = listOf(hrv))
+                    else -> empty.copy(rawRhrSamples = listOf(rhr, rhr.copy(value = null), rhr.copy(recordedAtIso = "bad"),
+                        rhr.copy(originRecordId = "stale"), rhr.copy(originRecordId = "deleted")))
+                }
+                return HistoryPage(batch, cursor.copy(changes = "after"), false)
+            }
+        }
+        var fail = true
+        val sync = HealthHistorySync(fixture, { true }, { saved = it }, { batch ->
+            if (batch.rawHrvSamples.isNotEmpty()) {
+                events.add("hrv")
+                if (fail) VaultHealthUploadAck(acceptedSleep = 1) else VaultHealthUploadAck(acceptedHrv = 1)
+            } else {
+                events.add("rhr")
+                assertEquals(3, batch.rawRhrSamples.size)
+                VaultHealthUploadAck(acceptedRhr = 1, ignoredStale = 1, blockedTombstoned = 1)
+            }
+        }, { reports.add(it) }, onFailure = { key, _ -> events.add("failed-$key") },
+            recentReady = { events.add("download") })
+        assertTrue(runCatching { sync.run(initial, signals, false, now) }.isFailure)
+        assertEquals(listOf("hrv", "failed-hrv_rmssd", "rhr"), events)
+        assertTrue(reports.none { it.finished })
+        assertEquals("before", saved.cursors.getValue("hrv_rmssd").changes)
+        assertEquals("after", saved.cursors.getValue("resting_heart_rate").changes)
+        assertEquals(IngestCounts(accepted = 1, stale = 1, tombstoned = 1, invalid = 2),
+            saved.cursors.getValue("resting_heart_rate").counts)
+        fail = false
+        sync.run(saved, signals, false, now)
+        assertEquals(listOf("hrv", "download"), events.takeLast(2))
+        assertTrue(reports.last().finished)
+    }
+
+    @Test
+    fun incompleteNegativeAndExcessReceiptsCannotCommit() {
+        val part = batch(60, 2)
+        for (ack in listOf(VaultHealthUploadAck(), VaultHealthUploadAck(acceptedHeartRate = 1),
+            VaultHealthUploadAck(acceptedHeartRate = 3), VaultHealthUploadAck(ignoredStale = -1, blockedTombstoned = 3),
+            VaultHealthUploadAck(acceptedHeartRate = 2, readOnlyHealth = false))) {
+            assertTrue(runCatching { ack.verifiedFor(part) }.isFailure)
+        }
+        assertEquals(IngestCounts(accepted = 1, stale = 1),
+            VaultHealthUploadAck(acceptedHeartRate = 1, ignoredStale = 1).verifiedFor(part))
     }
 
     @Test
@@ -97,6 +161,7 @@ class HealthHistorySyncTest {
                         locked = true
                         gate.setInteractive(false)
                     }
+                    VaultHealthUploadAck(acceptedHeartRate = part.rawHrSamples.sumOf { it.samples.size })
                 }, {}, ZoneOffset.UTC, gate::awaitScreen).run(HistoryCheckpoint(), types, false, now)
             }
             repeat(6) {
@@ -118,7 +183,7 @@ class HealthHistorySyncTest {
     fun cancellationWhileLockedDoesNotStartProviderRead() = runBlocking {
         val gate = ImportGate(false)
         val job = launch(start = CoroutineStart.UNDISPATCHED) {
-            HealthHistorySync(source, { true }, {}, {}, {}, awaitScreen = gate::awaitScreen)
+            HealthHistorySync(source, { true }, {}, { error("Locked") }, {}, awaitScreen = gate::awaitScreen)
                 .run(HistoryCheckpoint(), types, false, now)
         }
         job.cancel()

@@ -2,9 +2,10 @@ package app.hearthfit.android.ui.health
 
 import android.util.Log
 import app.hearthfit.android.BuildConfig
-import app.hearthfit.android.platform.HistoryProgress
 import app.hearthfit.android.platform.HEALTH_CONNECT_ECOSYSTEM
 import app.hearthfit.android.platform.HealthConnectVaultSyncBatch
+import app.hearthfit.android.platform.HistoryProgress
+import app.hearthfit.android.platform.InvalidHealthRecords
 import app.hearthfit.android.platform.RawActivitySampleDto
 import app.hearthfit.android.platform.RawBodySampleDto
 import app.hearthfit.android.platform.RawDeletionTombstoneDto
@@ -14,6 +15,7 @@ import app.hearthfit.android.platform.RawRhrSampleDto
 import app.hearthfit.android.platform.RawSleepSessionDto
 import app.hearthfit.android.platform.RawVitalSampleDto
 import app.hearthfit.android.platform.RawWorkoutDto
+import app.hearthfit.android.platform.verifiedFor
 import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
@@ -29,11 +31,12 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -132,6 +135,8 @@ internal data class VaultHealthUploadAck(
     @SerialName("accepted_activity") val acceptedActivity: Int = 0,
     @SerialName("ignored_stale") val ignoredStale: Int = 0,
     @SerialName("blocked_tombstoned") val blockedTombstoned: Int = 0,
+    @kotlinx.serialization.Transient val acceptedWorkouts: Int = 0,
+    @kotlinx.serialization.Transient val ignoredWorkouts: Int = 0,
 )
 
 // ---------------------------------------------------------------------------
@@ -522,6 +527,51 @@ internal fun validateHealthUploadBatch(
     }
 }
 
+/** Retain valid siblings on a malformed provider page. The caller must account
+ * for rejected items separately from the Vault receipt. */
+internal fun HealthConnectVaultSyncBatch.validRecords(
+    rejected: (Int) -> Unit,
+): HealthConnectVaultSyncBatch {
+    val zone = ZoneOffset.UTC
+    var invalidChildren = 0
+    val valid = copy(
+        rawSleepSessions = rawSleepSessions.map { row ->
+            val stages = row.stages.filter {
+                val start = parseInstantOrNull(it.startTimeIso)
+                val end = parseInstantOrNull(it.endTimeIso)
+                start != null && end != null && end.toEpochMilli() > start.toEpochMilli()
+            }
+            invalidChildren += row.stages.size - stages.size
+            if (stages.size == row.stages.size) row else row.copy(stages = stages)
+        }.filter { it.originRecordId.isNotBlank() && it.toCanonicalWire() != null },
+        rawHrvSamples = rawHrvSamples.filter { it.originRecordId.isNotBlank() && it.toCanonicalWire(zone) != null },
+        rawRhrSamples = rawRhrSamples.filter { it.originRecordId.isNotBlank() && it.toCanonicalWire(zone) != null },
+        rawVitalSamples = rawVitalSamples.filter { it.originRecordId.isNotBlank() && it.toCanonicalWire(zone) != null },
+        rawBodySamples = rawBodySamples.filter { it.originRecordId.isNotBlank() && it.toCanonicalWire(zone) != null },
+        rawActivitySamples = rawActivitySamples.filter { it.originRecordId.isNotBlank() && it.toCanonicalWire() != null },
+        rawWorkouts = rawWorkouts.filter {
+            it.originRecordId.isNotBlank() && (it.deleted ||
+                (parseInstantOrNull(it.startTimeIso) != null && parseInstantOrNull(it.endTimeIso) != null))
+        },
+        rawHrSamples = rawHrSamples.map { row ->
+            val samples = row.samples.filter { (row.deleted || it.bpm > 0) && parseInstantOrNull(it.recordedAtIso) != null }
+            invalidChildren += row.samples.size - samples.size
+            if (samples.size == row.samples.size) row else row.copy(samples = samples)
+        }.filter { it.originRecordId.isNotBlank() && (it.deleted || it.samples.isNotEmpty()) },
+        tombstones = tombstones.filter {
+            it.originRecordId.isNotBlank() && parseInstantOrNull(it.deletedAtIso) != null &&
+                (it.recordTypeKey in setOf("sleep_session", "sleep", "hrv_rmssd", "hrv", "resting_heart_rate",
+                    "rhr", "heart_rate", "exercise_session") ||
+                    normalizeVitalMetricForVault(it.recordTypeKey) != null ||
+                    normalizeBodyMetricForVault(it.recordTypeKey) != null ||
+                    normalizeActivityMetricForVault(it.recordTypeKey) != null)
+        },
+    )
+    val count = invalidChildren + totalRecordCount + tombstones.size - valid.totalRecordCount - valid.tombstones.size
+    if (count != 0) rejected(count)
+    return valid
+}
+
 /**
  * Serializes a validated [HealthConnectVaultSyncBatch] into canonical Vault ingest JSON
  * aligned 1:1 with `CanonicalHealthIngestRequest` (`a660cbd`).
@@ -535,20 +585,20 @@ internal fun encodeCanonicalHealthIngestPayload(
 ): String {
     validateHealthUploadBatch(batch, consentedRoutes)
 
-    val sleepList = batch.rawSleepSessions.mapNotNull { it.toCanonicalWire() }.toMutableList()
-    val hrvList = batch.rawHrvSamples.mapNotNull { it.toCanonicalWire(defaultZoneId) }.toMutableList()
-    val rhrList = batch.rawRhrSamples.mapNotNull { it.toCanonicalWire(defaultZoneId) }.toMutableList()
+    batch.validRecords { throw InvalidHealthRecords(it) }
+    val sleepList = batch.rawSleepSessions.map { requireNotNull(it.toCanonicalWire()) }.toMutableList()
+    val hrvList = batch.rawHrvSamples.map { requireNotNull(it.toCanonicalWire(defaultZoneId)) }.toMutableList()
+    val rhrList = batch.rawRhrSamples.map { requireNotNull(it.toCanonicalWire(defaultZoneId)) }.toMutableList()
     val hrList = batch.rawHrSamples.flatMap { it.toCanonicalWireList() }.toMutableList()
-    val vitalList = batch.rawVitalSamples.mapNotNull { it.toCanonicalWire(defaultZoneId) }.toMutableList()
-    val bodyList = batch.rawBodySamples.mapNotNull { it.toCanonicalWire(defaultZoneId) }.toMutableList()
-    val activityList = batch.rawActivitySamples.mapNotNull { it.toCanonicalWire() }.toMutableList()
+    val vitalList = batch.rawVitalSamples.map { requireNotNull(it.toCanonicalWire(defaultZoneId)) }.toMutableList()
+    val bodyList = batch.rawBodySamples.map { requireNotNull(it.toCanonicalWire(defaultZoneId)) }.toMutableList()
+    val activityList = batch.rawActivitySamples.map { requireNotNull(it.toCanonicalWire()) }.toMutableList()
 
     // Translate Health Connect DeletionChange tombstones into `is_deleted: true` canonical items
     // so Vault immediately records durable `health_sample_tombstones`.
     for (tomb in batch.tombstones) {
         val origin = tomb.originRecordId.trim()
-        if (origin.isEmpty()) continue
-        val deletedInstant = parseInstantOrNull(tomb.deletedAtIso) ?: Instant.EPOCH
+        val deletedInstant = requireNotNull(parseInstantOrNull(tomb.deletedAtIso))
         val deletedDate = deletedInstant.atZone(defaultZoneId).toLocalDate().toString()
         val deletedMs = deletedInstant.toEpochMilli()
         when (tomb.recordTypeKey.trim().lowercase(Locale.ROOT)) {
@@ -589,7 +639,7 @@ internal fun encodeCanonicalHealthIngestPayload(
                 ),
             )
             "respiratory_rate", "oxygen_saturation", "skin_temperature", "body_temperature", "vo2_max" -> {
-                val (metric, unit) = normalizeVitalMetricForVault(tomb.recordTypeKey) ?: continue
+                val (metric, unit) = requireNotNull(normalizeVitalMetricForVault(tomb.recordTypeKey))
                 vitalList.add(
                     CanonicalVitalIngestWire(
                         originRecordId = origin,
@@ -604,7 +654,7 @@ internal fun encodeCanonicalHealthIngestPayload(
                 )
             }
             "weight", "body_mass", "body_fat", "body_fat_percentage", "lean_body_mass", "blood_pressure" -> {
-                val (metric, unit) = normalizeBodyMetricForVault(tomb.recordTypeKey) ?: continue
+                val (metric, unit) = requireNotNull(normalizeBodyMetricForVault(tomb.recordTypeKey))
                 bodyList.add(
                     CanonicalBodyIngestWire(
                         originRecordId = origin,
@@ -622,7 +672,7 @@ internal fun encodeCanonicalHealthIngestPayload(
             "distance", "elevation_gained", "floors_climbed", "flights_climbed", "activity_intensity",
             "speed", "power", "cycling_cadence",
             -> {
-                val (metric, unit) = normalizeActivityMetricForVault(tomb.recordTypeKey) ?: continue
+                val (metric, unit) = requireNotNull(normalizeActivityMetricForVault(tomb.recordTypeKey))
                 activityList.add(
                     CanonicalActivityIngestWire(
                         originRecordId = origin,
@@ -634,6 +684,8 @@ internal fun encodeCanonicalHealthIngestPayload(
                     ),
                 )
             }
+            "exercise_session" -> Unit // Sent through the workout push endpoint.
+            else -> throw InvalidHealthRecords(1)
         }
     }
 
@@ -761,21 +813,34 @@ internal class VaultHealthUploadClient(
     ): Result<VaultHealthUploadAck> = withContext(Dispatchers.IO) {
         runCatching {
             validateHealthUploadBatch(batch, consentedRoutes)
+            var workouts = VaultHealthUploadAck()
             batch.workoutPush(batchId)?.let { payload ->
+                batch.validRecords { throw InvalidHealthRecords(it) }
                 val ack = postEncrypted(VAULT_WORKOUT_PUSH_PATH, payload)
-                require(vaultHealthUploadJson.parseToJsonElement(ack).jsonObject["batch_id"]?.jsonPrimitive?.content == batchId)
+                val push = vaultHealthUploadJson.parseToJsonElement(ack).jsonObject
+                require(push.getValue("batch_id").jsonPrimitive.content == batchId)
+                val accepted = push.getValue("accepted_workouts").jsonPrimitive.int
+                val deleted = push.getValue("processed_deletions").jsonPrimitive.int
+                val live = batch.rawWorkouts.count { !it.deleted }
+                require(accepted in 0..live && deleted == batch.rawWorkouts.size - live +
+                    batch.tombstones.count { it.recordTypeKey == "exercise_session" })
+                // Push reports a combined remainder for mirrors, stale revisions and deletion fences.
+                workouts = VaultHealthUploadAck(acceptedWorkouts = accepted + deleted, ignoredWorkouts = live - accepted)
             }
             val health = batch.copy(
                 rawWorkouts = emptyList(),
                 tombstones = batch.tombstones.filterNot { it.recordTypeKey == "exercise_session" },
             )
             if (health.totalRecordCount == 0 && health.tombstones.isEmpty() && consentedRoutes.isEmpty()) {
-                return@runCatching VaultHealthUploadAck()
+                return@runCatching workouts
             }
             val payload = encodeCanonicalHealthIngestPayload(health, batchId, consentedRoutes, zoneIdProvider())
             val ack = postEncrypted(VAULT_CANONICAL_HEALTH_PATH, payload)
-            require("vault_revision" in vaultHealthUploadJson.parseToJsonElement(ack).jsonObject)
-            vaultHealthUploadJson.decodeFromString<VaultHealthUploadAck>(ack).also { require(it.readOnlyHealth) }
+            val fields = vaultHealthUploadJson.parseToJsonElement(ack).jsonObject
+            require("vault_revision" in fields && "read_only_health" in fields)
+            vaultHealthUploadJson.decodeFromString<VaultHealthUploadAck>(ack).copy(
+                acceptedWorkouts = workouts.acceptedWorkouts, ignoredWorkouts = workouts.ignoredWorkouts,
+            ).also { it.verifiedFor(batch) }
         }
     }
 
@@ -1005,10 +1070,10 @@ private fun RawSleepSessionDto.toCanonicalWire(): CanonicalSleepIngestWire? {
     val startMs = startInstant.toEpochMilli()
     val endMs = endInstant.toEpochMilli()
     val asleepMs = asleepMinutes?.takeIf { it > 0 }?.toLong()?.times(60_000L) ?: (endMs - startMs)
-    val canonicalStages = stages.mapNotNull { st ->
-        val s = parseInstantOrNull(st.startTimeIso)?.toEpochMilli() ?: return@mapNotNull null
-        val e = parseInstantOrNull(st.endTimeIso)?.toEpochMilli() ?: return@mapNotNull null
-        if (e <= s) return@mapNotNull null
+    val canonicalStages = stages.map { st ->
+        val s = parseInstantOrNull(st.startTimeIso)?.toEpochMilli() ?: return null
+        val e = parseInstantOrNull(st.endTimeIso)?.toEpochMilli() ?: return null
+        if (e <= s) return null
         val normalized = normalizeSleepStageForVault(st.stage)
         CanonicalSleepStageWire(
             startMs = s,
@@ -1118,9 +1183,7 @@ private fun RawHrSampleDto.toCanonicalWireList(): List<CanonicalHeartRateIngestW
             ),
         )
     }
-    return samples.mapNotNull { pt ->
-        if (!deleted && pt.bpm <= 0L) return@mapNotNull null
-        if (parseInstantOrNull(pt.recordedAtIso) == null) return@mapNotNull null
+    return samples.map { pt ->
         CanonicalHeartRateIngestWire(
             originRecordId = originRecordId,
             deviceId = deviceId.takeIf(String::isNotBlank),
