@@ -3,6 +3,8 @@
 mod activity;
 mod days;
 mod workouts;
+#[cfg(any(test, feature = "analytics-v2"))]
+pub(crate) use workouts::Heart;
 
 use crate::{db::Database, dedupe_bridge};
 use anyhow::{ensure, Context, Result};
@@ -262,6 +264,17 @@ impl Dirty {
     }
 }
 
+pub(crate) fn sleep_due(conn: &Connection, wake: Option<i64>, now: i64) -> Result<bool> {
+    // The wall clock can also move backwards past an already selected wake.
+    Ok(wake.is_some_and(|w| w <= now)
+        || conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM canonical_v1_records WHERE kind='today' AND id='today'
+         AND valid_to IS NULL AND json_extract(data_json,'$.sleep.end_ms')>?1)",
+            [now],
+            |r| r.get::<_, bool>(0),
+        )?)
+}
+
 /// Advance the civil day or a pending completion before pinning a new pull.
 /// An ordinary pull with no changes does no projection or history scan.
 pub fn refresh(db: &mut Database, now_ms: i64) -> Result<i64> {
@@ -305,14 +318,7 @@ pub(crate) fn publish(tx: &Transaction<'_>, now: i64) -> Result<i64> {
         stored.parse::<Tz>()?
     };
     let today = local(zone, now)?.date_naive();
-    // The wall clock can also move backwards past an already selected wake.
-    let due = wake.is_some_and(|w| w <= now)
-        || tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM canonical_v1_records WHERE kind='today' AND id='today'
-         AND valid_to IS NULL AND json_extract(data_json,'$.sleep.end_ms')>?1)",
-            [now],
-            |r| r.get::<_, bool>(0),
-        )?;
+    let due = sleep_due(tx, wake, now)?;
     if !dirty.all && dirty.families.is_empty() && prior == Some(today) && !due {
         return Ok(previous);
     }

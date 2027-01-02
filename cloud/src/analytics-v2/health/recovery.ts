@@ -4,7 +4,7 @@ export const RECOVERY_JS = `
     const rows=history.filter(d=>inRange(d,s));
     const lookup=new Map(history.map(d=>[d.date,d]));
     const previous=(p,i)=>lookup.get(dateOf(Date.parse(p.date)-i*day));
-    const strain=d=>d.strain==null?null:Math.round(d.strain);
+    const strain=d=>m.canonical || d.strain==null ? d.strain : Math.round(d.strain);
     page.append(head("Recovery & Sleep · Side by Side",s.from+" – "+s.to+" · "+rows.length+" days",
       button((s.scatter?"Hide":"Show")+" Prior-Day Strain Scatter",()=>a.change({scatter:!s.scatter}),!!s.scatter)),
       node("aside","hv-info","Shown side by side. This does not show cause."));

@@ -22,7 +22,7 @@ const activity = w => w.split || title(w.activity);
 const method = w => ({review:"Review",auto_hr:"Auto (HR)",auto_no_hr:"Auto (no HR)",
   auto_sets:"Auto (sets)",default:"Default"})[w.effort_method] || "—";
 const day = date => new Date(date + "T12:00:00").toLocaleDateString("en-US", {year:"numeric",month:"short",day:"numeric"});
-const time = w => new Date(w.start).toLocaleTimeString("en-GB", {hour:"2-digit",minute:"2-digit"});
+const time = w => new Date(w.start).toLocaleTimeString("en-GB", {hour:"2-digit",minute:"2-digit",timeZone:w.timeZone});
 const tier = v => v == null ? "" : v <= 4 ? "easy" : v < 8 ? "mod" : "hard";
 const presence = (filter, value) => !filter || (filter === "has") === !!value;
 const columns = {
@@ -42,6 +42,10 @@ const columns = {
   sources:["Sources", w => w.sources.join(", ")],
   dup:["Duplicate", w => Number(w.possible_duplicate), w => w.possible_duplicate ? "Possible duplicate" : "—"]
 };
+function journalTotals(rows) {
+  return {workouts:rows.length,active_days:new Set(rows.map(w=>w.date)).size,
+    active_ms:rows.reduce((total,w)=>total+w.duration,0)};
+}
 function filterLog(rows, state, query = "") {
   const q = query.trim().toLowerCase();
   const {from,to,kind,activity,source,route,hr,effort,dup,sort,dir} = state;

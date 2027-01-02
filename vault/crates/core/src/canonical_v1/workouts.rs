@@ -30,7 +30,7 @@ fn ms(s: &str) -> Option<i64> {
 }
 
 #[derive(Default)]
-struct Heart {
+pub(crate) struct Heart {
     // Tie-break independent of insertion order, including stream vs raw data.
     points: BTreeMap<i64, (&'static str, String, f64)>,
 }
@@ -46,7 +46,33 @@ impl Heart {
         }
     }
 
-    fn collect(&mut self, conn: &Connection, c: &CanonicalWorkout) -> Result<()> {
+    pub(crate) fn stream(
+        &mut self,
+        c: &CanonicalWorkout,
+        key: &RecordKey,
+        start_ms: i64,
+        raw: &str,
+    ) {
+        for point in serde_json::from_str::<Vec<Value>>(raw).unwrap_or_default() {
+            let t = point["offset_sec"]
+                .as_f64()
+                .map(|s| start_ms.saturating_add((s * 1000.).round() as i64))
+                .or_else(|| point["t"].as_str().and_then(ms));
+            if let (Some(t), Some(bpm)) = (t, point["bpm"].as_f64()) {
+                self.add(c, t, key.ecosystem.as_str(), &key.origin_record_id, bpm);
+            }
+        }
+    }
+
+    #[cfg(any(test, feature = "analytics-v2"))]
+    pub(crate) fn series(&self, start: i64) -> Vec<(f64, f64)> {
+        self.points
+            .iter()
+            .map(|(&t, (_, _, bpm))| ((t - start) as f64 / 1000., *bpm))
+            .collect()
+    }
+
+    pub(crate) fn collect(&mut self, conn: &Connection, c: &CanonicalWorkout) -> Result<()> {
         let a = DateTime::from_timestamp_millis(c.start_ms)
             .unwrap()
             .date_naive()
@@ -79,7 +105,7 @@ impl Heart {
         Ok(())
     }
 
-    fn summary(&self, c: &CanonicalWorkout, max_hr: u16) -> (Value, [f64; 5]) {
+    pub(crate) fn summary(&self, c: &CanonicalWorkout, max_hr: u16) -> (Value, [f64; 5]) {
         let mut sources = BTreeSet::new();
         let mut zones = [0.; 5];
         let mut sum = 0.;
@@ -156,15 +182,7 @@ fn workout(
                 active = duration.saturating_mul(1000).min(c.duration_ms);
             }
             if let Some(raw) = raw {
-                for point in serde_json::from_str::<Vec<Value>>(&raw).unwrap_or_default() {
-                    let t = point["offset_sec"]
-                        .as_f64()
-                        .map(|s| record.start_ms.saturating_add((s * 1000.).round() as i64))
-                        .or_else(|| point["t"].as_str().and_then(ms));
-                    if let (Some(t), Some(bpm)) = (t, point["bpm"].as_f64()) {
-                        heart.add(c, t, key.ecosystem.as_str(), &key.origin_record_id, bpm);
-                    }
-                }
+                heart.stream(c, key, record.start_ms, &raw);
             }
         }
     }

@@ -1,6 +1,6 @@
 import { buildSync } from "esbuild";
 import { chromium, type Page } from "playwright-core";
-import { expect, it } from "vitest";
+import { expect, inject, it } from "vitest";
 import { createApp } from "../app";
 import { analyticsFixture } from "./analyticsFixture";
 import { syntheticDashboard } from "./syntheticDashboard";
@@ -21,7 +21,7 @@ const stored = (page: Page) => page.evaluate<number | undefined>(`new Promise(re
 it("restores a scoped snapshot, recovers on restart and clears on revoke and offline sign-out", async () => {
   const script = buildSync({entryPoints:["src/index.ts"],bundle:true,write:false,format:"esm"}).outputFiles[0].text;
   const fixture = await createTestD1(script);
-  const browser = await chromium.launch({channel:"chrome",headless:true});
+  const browser = await chromium.connect(inject("dashboardChrome"));
   const dir = process.env.DASHBOARD_VIDEO;
   const viewport = {width:1280,height:860};
   const context = await browser.newContext({viewport, recordVideo:dir ? {dir,size:viewport} : undefined});
@@ -51,6 +51,8 @@ it("restores a scoped snapshot, recovers on restart and clears on revoke and off
   const poll = () => page.evaluate('window.dispatchEvent(new Event("online"))');
   const banner = page.locator(".snapshot");
   try {
+    // This test drives connectivity changes explicitly. Never open a real socket.
+    await context.routeWebSocket("**/*", ws => ws.close());
     await context.route("**/*", async route => {
       const request = route.request();
       const url = new URL(request.url());
@@ -107,7 +109,7 @@ it("restores a scoped snapshot, recovers on restart and clears on revoke and off
     mac.close(1000,"test stop");
     await poll();
     await banner.getByText(/Last synced/).waitFor();
-    expect(await banner.textContent()).not.toContain("offline");
+    expect(await banner.textContent()).toContain("Mac vault offline");
     await page.clock.fastForward(240000);
     await banner.getByText(/Mac vault offline · showing data from .*4 min ago/).waitFor();
     expect(await page.locator(".sheet").count()).toBe(1);

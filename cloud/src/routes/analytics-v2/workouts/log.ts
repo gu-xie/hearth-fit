@@ -68,7 +68,11 @@ function mount(root,{workouts,readWorkout,state:initial={},onState,onExercise,to
     mass.textContent=state.wt.toUpperCase();
     filtered=filterLog(workouts,state,search.value);
     save.disabled=!filtered.length;
-    count.textContent=filtered.length.toLocaleString()+" canonical workouts in scope ("+total.toLocaleString()+" total in vault) · Read-only";
+    const totals=journalTotals(filtered);
+    count.dataset.activeMs=String(totals.active_ms);
+    count.dataset.activeDays=String(totals.active_days);
+    count.textContent=totals.workouts.toLocaleString()+" canonical workouts in scope ("+total.toLocaleString()+
+      " total in vault) · "+totals.active_days+" active days · "+elapsed(totals.active_ms)+" · Read-only";
     const last=Math.max(0,Math.ceil(filtered.length/pageSize)-1);
     page=Math.min(page,last);
     const index=filtered.findIndex(w=>w.key===state.wk);

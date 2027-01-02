@@ -1,3 +1,4 @@
+import { CANONICAL_JS } from "../canonical";
 import { DAY_KIND_JS } from "./dayKind";
 import { MODEL_JS } from "./model";
 import { CHARTS_JS } from "./charts";
@@ -7,6 +8,7 @@ export { OVERVIEW_CSS } from "./styles";
 
 // Embed in the external account script, alongside the other read-only views.
 export const OVERVIEW_JS = String.raw`
+${CANONICAL_JS}
 function mountAnalyticsOverview(root, report, slots={}) {
   let dispose=mountOverviewScreen(root,report,slots);
   function destroy() {
@@ -15,13 +17,16 @@ function mountAnalyticsOverview(root, report, slots={}) {
   }
   destroy.update=(nextReport,nextSlots=slots)=>{
     if (!dispose) return;
+    // Follow rolling presets across publication of a new day. Keep a
+    // historical or custom range fixed when history changes underneath it.
+    const preset=dispose.rollingPreset?.();
     dispose();
     slots=nextSlots;
-    dispose=mountOverviewScreen(root,nextReport,slots);
+    dispose=mountOverviewScreen(root,nextReport,slots,preset);
   };
   return destroy;
 }
-function mountOverviewScreen(root, report, slots) {
+function mountOverviewScreen(root, report, slots, rollingPreset) {
   const el=(tag,cls,...children)=>{
     const node=document.createElement(tag);
     node.className=cls;
@@ -61,7 +66,7 @@ function mountOverviewScreen(root, report, slots) {
     return destroy;
   }
   ${DAY_KIND_JS}
-  report=classifyHistory(report);
+  if (!report.canonical) report=classifyHistory(report);
   ${MODEL_JS}
   ${CHARTS_JS}
   ${DASHBOARD_VIEWS_JS}
@@ -72,6 +77,13 @@ function mountOverviewScreen(root, report, slots) {
   const dock=matchMedia("(min-width: 1220px)");
   const narrow=matchMedia("(max-width: 979px)");
   let state=read(), data, workspace, origin;
+  if (report.canonical && rollingPreset) {
+    state.from=last(presets[rollingPreset]);
+    state.to=today;
+  }
+  destroy.rollingPreset=()=>report.canonical && state.to===today &&
+    Object.keys(presets).find(name=>state.from===last(presets[name]) &&
+      (name==="All" || state.from>first));
   let collapsed=shortScreen.matches || state.view!=="overview";
   let showBrush=!mobile.matches;
   const link=(text,view)=>btn(text,()=>go({view}));
@@ -195,7 +207,7 @@ function mountOverviewScreen(root, report, slots) {
       main.append(banner);
       mountSlot(slots.banner,banner,context());
     }
-    if (workouts.length || days.some(d=>d.steps!=null)) main.append(ribbon());
+    if (report.canonical || workouts.length || days.some(d=>d.steps!=null)) main.append(ribbon());
     if (state.view!=="account") {
       const bar=scope();
       main.append(bar);
@@ -243,7 +255,7 @@ function mountOverviewScreen(root, report, slots) {
   listen(dock,"change",inspector);
   sync(false);
   render();
-  watchWakeDate(render,life.signal);
+  watchWakeDate(render,life.signal,report.canonical?.reporting_time_zone);
   return destroy;
 }
 `;
