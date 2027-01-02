@@ -11,6 +11,7 @@ export const DASHBOARD_JS = `
     let loading = false;
     let previous;
     let viewingSummaries = false;
+    const calendar = new AbortController();
     const destinations = ${JSON.stringify(analyticsViews)};
     function destination() {
       const key = new URLSearchParams(location.hash.slice(1)).get("view");
@@ -383,6 +384,7 @@ export const DASHBOARD_JS = `
     }
     function resume(event) { if (event.persisted) { stopped = false; load(); } }
     function upgrade(response) {
+      calendar.abort();
       clearView();
       if (authEvents) authEvents.onmessage = null;
       window.removeEventListener("pagehide", clearView);
@@ -395,6 +397,12 @@ export const DASHBOARD_JS = `
     window.addEventListener("pageshow", resume);
     window.addEventListener("online", load);
     window.addEventListener("hashchange", followDestination);
+    watchWakeDate(() => {
+      if (current && !stopped) {
+        previous = undefined;
+        render(current);
+      }
+    },calendar.signal);
     load();
   }
 `;

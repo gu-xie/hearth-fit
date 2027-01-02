@@ -11,17 +11,6 @@ enum TodayV5InspectorSelection: Hashable, Sendable {
 }
 
 enum TodayBedtimeFormatter {
-    /// Computes target bedtime from wake time minus global sleep goal so slider
-    /// edits update the bedtime token live across Day Rail and Bedtime Sheet.
-    static func targetTimeText(for bedtime: HealthV5BedtimeSummary) -> String {
-        guard bedtime.targetTimeText != nil else { return "—" }
-        guard let wakeMinutes = parseClockMinutes(bedtime.wakeTimeText) else {
-            return bedtime.targetTimeText ?? "—"
-        }
-        let targetMinutes = (wakeMinutes - bedtime.sleepGoal.minutes + 1440) % 1440
-        return formatClockLowercase(minutes: targetMinutes)
-    }
-
     static func splitClock(_ text: String?) -> (main: String, sub: String) {
         guard let text, !text.isEmpty, text != "—" else {
             return ("—", "Wake")
@@ -36,30 +25,6 @@ enum TodayBedtimeFormatter {
         }
         return (trimmed, "")
     }
-
-    private static func parseClockMinutes(_ text: String?) -> Int? {
-        guard let text else { return nil }
-        let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ")
-        guard parts.count == 2 else { return nil }
-        let hm = parts[0].split(separator: ":")
-        guard hm.count == 2, let rawHour = Int(hm[0]), let minute = Int(hm[1]),
-              (1...12).contains(rawHour), (0...59).contains(minute) else {
-            return nil
-        }
-        let meridiem = parts[1].uppercased()
-        var hour = rawHour % 12
-        if meridiem == "PM" { hour += 12 }
-        return hour * 60 + minute
-    }
-
-    private static func formatClockLowercase(minutes: Int) -> String {
-        let wrapped = ((minutes % 1440) + 1440) % 1440
-        let hour24 = wrapped / 60
-        let minute = wrapped % 60
-        let meridiem = hour24 >= 12 ? "pm" : "am"
-        let hour12 = (hour24 % 12 == 0) ? 12 : (hour24 % 12)
-        return String(format: "%d:%02d %@", hour12, minute, meridiem)
-    }
 }
 
 /// Chronological Health v5 Today Day Rail.
@@ -73,6 +38,7 @@ struct TodayDayRailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let gym: Gym
+    let snapshot: HealthV5Snapshot
     var wide: Bool = false
     var showTimelineFutureOnly: Bool = false
     var selectedInspector: TodayV5InspectorSelection? = nil
@@ -91,7 +57,7 @@ struct TodayDayRailView: View {
         client: UserNotificationMorningClient()
     )
 
-    private var snapshot: HealthV5Snapshot { healthV5.snapshot }
+
     private var isNarrowContainer: Bool {
         containerWidth < HealthV5Layout.narrowPhoneBreakpoint || dynamicTypeSize.isAccessibilitySize || wide
     }
@@ -112,7 +78,7 @@ struct TodayDayRailView: View {
     }
 
     private var displayBedtimeText: String {
-        TodayBedtimeFormatter.targetTimeText(for: snapshot.bedtime)
+        snapshot.bedtime.targetTimeText?.lowercased() ?? "–"
     }
 
     private var isFirstWeekBuilding: Bool {
@@ -141,7 +107,7 @@ struct TodayDayRailView: View {
     }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { context in
+        TimelineView(.everyMinute) { context in
             let liveDate = healthV5.resolvedLiveDate(timelineDate: context.date)
             let evening = isEvening(at: liveDate)
             let morning = isMorning(at: liveDate)
@@ -1506,7 +1472,7 @@ struct TodayDayRailView: View {
 
     private func bedtimeStop(isEvening: Bool) -> some View {
         let clock: (main: String, sub: String) = {
-            guard displayBedtimeText != "—" else { return ("—", "Bed") }
+            guard displayBedtimeText != "–" else { return ("–", "Bed") }
             return TodayBedtimeFormatter.splitClock(displayBedtimeText)
         }()
         let border = (wide && selectedInspector == .bedtime)

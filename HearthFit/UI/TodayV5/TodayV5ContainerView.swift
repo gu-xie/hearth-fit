@@ -45,10 +45,11 @@ struct TodayV5ContainerView: View {
                 WorkoutView(gym: gym, onBackToDayRail: { showingFullWorkout = false })
             } else {
                 GeometryReader { bounds in
-                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                    TimelineView(.everyMinute) { context in
                         let liveDate = healthV5.resolvedLiveDate(timelineDate: context.date)
+                        let today = healthV5.todayHealth(at: liveDate)
                         let presentation = TodayTimelineLiveAdapter.build(
-                            healthV5: healthV5,
+                            healthV5: healthV5, today: today,
                             store: store,
                             at: liveDate
                         )
@@ -65,27 +66,30 @@ struct TodayV5ContainerView: View {
                                     todayTopBar(liveDate: liveDate)
 
                                     TodayScorecardHeroView(
-                                        verdictHeadline: healthV5.snapshot.effectiveWakeHeadline(dayPlanOverride: store.activeDayPlanOverride),
-                                        verdictTone: heroVerdictTone,
-                                        reasonText: heroReasonLine(presentation: presentation),
-                                        baselineNights: healthV5.snapshot.readiness.recordedNights,
-                                        showBaselineDots: healthV5.snapshot.readinessBand == .building && healthV5.snapshot.readiness.effectiveScore == nil,
-                                        showBaselineReadyBar: healthV5.snapshot.readiness.justReachedBaseline && healthV5.snapshot.readiness.recordedNights >= 7,
-                                        primaryActionLabel: heroPrimaryActionLabel(at: liveDate),
-                                        whyButtonLabel: healthV5.snapshot.readinessWhyButtonLabel,
+                                        verdictHeadline: today.headline(dayPlanOverride: store.activeDayPlanOverride),
+                                        verdictTone: heroVerdictTone(today.band),
+                                        reasonText: heroReasonLine(presentation: presentation, today: today),
+                                        baselineNights: today.snapshot.readiness.recordedNights,
+                                        showBaselineDots: today.band == .building,
+                                        showBaselineReadyBar: today.snapshot.readiness.justReachedBaseline && today.snapshot.readiness.recordedNights >= 7,
+                                        primaryActionLabel: heroPrimaryActionLabel(at: liveDate, snap: today.snapshot),
+                                        whyButtonLabel: today.whyLabel,
                                         presentation: presentation,
                                         layoutMode: responsive.heroMode,
                                         isCollapsed: collapseState.isCollapsed,
                                         onPrimaryAction: { handleHeroPrimaryAction(at: liveDate) },
                                         onWhyAction: {
-                                            if healthV5.snapshot.canExplain(.readiness) {
+                                            if today.sleep != nil, today.recovery == today.snapshot.readiness.effectiveScore, today.snapshot.canExplain(.readiness) {
                                                 localWhyMetric = .readiness
                                             } else {
                                                 selectedCard = nil; selectedRingDetail = .recovery
                                             }
                                         },
                                         onSelectRing: { ring in
-                                            if ring == .sleep { healthV5.sleepDestination = SleepDestination(origin: "Today"); return }
+                                            if ring == .sleep, let night = today.sleep?.night {
+                                                healthV5.sleepDestination = SleepDestination(origin: "Today", day: night.date)
+                                                return
+                                            }
                                             selectedCard = nil; selectedRingDetail = ring
                                         },
                                         onJumpToNow: {
@@ -130,7 +134,7 @@ struct TodayV5ContainerView: View {
                                             .id("today.nowAnchor")
 
                                             TodayDayRailView(
-                                                gym: gym,
+                                                gym: gym, snapshot: today.snapshot,
                                                 wide: false,
                                                 showTimelineFutureOnly: true,
                                                 onOpenWhy: { metric in
@@ -313,8 +317,8 @@ struct TodayV5ContainerView: View {
         .padding(.bottom, 8)
     }
 
-    private var heroVerdictTone: TodayRingVisualTone {
-        switch healthV5.snapshot.readinessBand {
+    private func heroVerdictTone(_ band: HealthV5ReadinessBand) -> TodayRingVisualTone {
+        switch band {
         case .high: .high
         case .steady: .moderate
         case .lower: .low
@@ -322,14 +326,12 @@ struct TodayV5ContainerView: View {
         }
     }
 
-    private func heroReasonLine(presentation: TodayTimelinePresentation) -> String? {
-        let snap = healthV5.snapshot
-        if snap.readinessBand == .building && snap.readiness.effectiveScore == nil {
+    private func heroReasonLine(presentation: TodayTimelinePresentation, today: TodayHealth) -> String? {
+        let snap = today.snapshot
+        guard let night = today.sleep?.night else { return TodaySleep.missing }
+        if today.band == .building {
             let sub = snap.readiness.firstWeekSubtitle ?? "Building baseline"
-            if let sleep = snap.primarySleepSelection?.primary.formattedAsleep {
-                return "\(sub) · Slept \(sleep) last night"
-            }
-            return "\(sub) · Log workouts normally while we learn your range."
+            return "\(sub) · Slept \(HealthV5Copy.formatDuration(minutes: night.minutes)) last night"
         }
         if let summary = snap.readiness.reasonSummary, !summary.isEmpty {
             if let total = presentation.strainRingTotal, let target = presentation.strainTarget, target > 0 {
@@ -343,8 +345,7 @@ struct TodayV5ContainerView: View {
         return snap.readiness.missingReasonsText
     }
 
-    private func heroPrimaryActionLabel(at liveDate: Date) -> String? {
-        let snap = healthV5.snapshot
+    private func heroPrimaryActionLabel(at liveDate: Date, snap: HealthV5Snapshot) -> String? {
         if healthV5.effectiveDayMode(at: liveDate) == .evening {
             let tomorrowTitle = snap.railWorkout?.tomorrowPlan?.title ?? store.realTomorrowPlan?.title
             return tomorrowTitle.map { "Review tomorrow · \($0)" } ?? "Review tomorrow"
@@ -361,7 +362,7 @@ struct TodayV5ContainerView: View {
     }
 
     private func handleHeroPrimaryAction(at liveDate: Date) {
-        let snap = healthV5.snapshot
+        let snap = healthV5.todayHealth(at: liveDate).snapshot
         if healthV5.effectiveDayMode(at: liveDate) == .evening {
             showingTomorrowSheet = true
             return
@@ -517,11 +518,9 @@ struct TodayBedtimeSheetContent: View {
     var onDone: (() -> Void)? = nil
     var onOpenSleepInHealth: (() -> Void)? = nil
 
-    private var bedtime: HealthV5BedtimeSummary { healthV5.snapshot.bedtime }
-    private var displayTime: String { TodayBedtimeFormatter.targetTimeText(for: bedtime) }
     private var goalBinding: Binding<Double> {
         Binding(
-            get: { bedtime.sleepGoal.hours },
+            get: { healthV5.snapshot.bedtime.sleepGoal.hours },
             set: { newHours in
                 let roundedMinutes = Int((newHours * 2).rounded()) * 30
                 healthV5.setSleepGoal(minutes: roundedMinutes)
@@ -530,32 +529,39 @@ struct TodayBedtimeSheetContent: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        TimelineView(.everyMinute) { context in
+            content(healthV5.todayHealth(at: healthV5.resolvedLiveDate(timelineDate: context.date)))
+        }
+    }
+
+    private func content(_ today: TodayHealth) -> some View {
+        let bedtime = today.snapshot.bedtime
+        return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Bedtime from last night’s wake time")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(HealthV5Colors.secondary)
-                Text(displayTime)
+                Text(bedtime.targetTimeText?.lowercased() ?? "–")
                     .font(.largeTitle.weight(.bold).monospacedDigit())
                     .foregroundStyle(HealthV5Colors.bedtimeTokenFg)
                     .accessibilityIdentifier("today.bedtimeSheet.time")
-                Text(healthV5.snapshot.bedtimeSurfaceSubtitle)
+                Text(today.snapshot.bedtimeSurfaceSubtitle)
                     .font(.footnote)
                     .foregroundStyle(HealthV5Colors.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if let selection = healthV5.snapshot.primarySleepSelection {
+            if let sleep = today.sleep {
                 HealthV5ChamferCard(cut: 8, background: HealthV5Colors.raised, padding: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Overnight sleep")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(HealthV5Colors.secondary)
-                        Text(selection.reasonText)
+                        Text(sleep.night.headline)
                             .font(.caption)
                             .foregroundStyle(HealthV5Colors.text)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text("\(selection.primary.deviceName): \(selection.primary.windowText ?? selection.primary.formattedAsleep)")
+                        Text("\(sleep.night.source) · Wake \(TodaySleep.clock(sleep.wake))")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(HealthV5Colors.secondary)
                     }

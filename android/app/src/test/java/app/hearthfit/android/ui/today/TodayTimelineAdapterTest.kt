@@ -188,7 +188,7 @@ class TodayTimelineAdapterTest {
     }
 
     @Test
-    fun tappingRingOpensLatestCompletedReadingWhenTodayIsEmptyAndOffline() {
+    fun offlineHistoryStaysOutOfTodaySleepAndRecovery() {
         val store = tempWorkoutStore()
         val today = LocalDate.of(2026, 6, 16)
         val yesterday = today.minusDays(1)
@@ -215,17 +215,18 @@ class TodayTimelineAdapterTest {
         )
 
         val recDetail = presentation.detail(TodayRingKind.Recovery)
-        assertEquals(78, recDetail.recoveryScore)
-        assertTrue(recDetail.isCachedOrHistorical)
-        assertTrue(recDetail.readingTimestampLabel.contains("Yesterday"))
+        assertEquals(null, recDetail.recoveryScore)
+        assertEquals("No sleep recorded last night", recDetail.readingTimestampLabel)
+        assertTrue(presentation.pastFeedItems.none { it.kind == TodayPastFeedCardModel.Kind.Sleep })
 
         assertTrue(presentation.strainRing.isDashed)
         assertEquals("58", presentation.detail(TodayRingKind.Strain).strainTotalFormatted)
         assertTrue(presentation.detail(TodayRingKind.Strain).readingTimestampLabel.contains("Yesterday"))
 
         val sleepDetail = presentation.detail(TodayRingKind.Sleep)
-        assertEquals("Sleep · 7h 24m", sleepDetail.title)
-        assertTrue(sleepDetail.isCachedOrHistorical)
+        assertEquals("No sleep recorded last night", sleepDetail.readingTimestampLabel)
+        assertEquals(444, ui.latestSleepReading()?.value)
+        assertEquals(78, ui.latestReadinessReading()?.value)
     }
 
     @Test
@@ -236,10 +237,12 @@ class TodayTimelineAdapterTest {
             store = tempWorkoutStore(),
             time = timeAt(now),
         )
-        assertEquals("Day 1 of 7", presentation.recoveryRing.subtitle)
-        for (ring in listOf(presentation.recoveryRing, presentation.strainRing, presentation.sleepRing)) {
+        assertTrue(presentation.strainRing.isDashed)
+        assertEquals("—", presentation.strainRing.centerValue)
+        for (ring in listOf(presentation.recoveryRing, presentation.sleepRing)) {
             assertTrue(ring.isDashed)
-            assertEquals("—", ring.centerValue)
+            assertEquals("No sleep recorded last night", ring.subtitle)
+            assertEquals("–", ring.centerValue)
         }
     }
 

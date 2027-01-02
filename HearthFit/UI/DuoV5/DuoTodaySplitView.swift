@@ -102,13 +102,14 @@ struct DuoTodaySplitView: View {
         let usable = max(0, contentWidth - HealthV5Layout.duoDividerWidth)
         let leadingWidth = max(0, (usable * 0.46).rounded(.down))
 
-        return TimelineView(.periodic(from: .now, by: 60)) { context in
+        return TimelineView(.everyMinute) { context in
             let liveDate = healthV5.resolvedLiveDate(timelineDate: context.date)
             let effectiveDayMode = healthV5.effectiveDayMode(at: liveDate)
             let completed = hasCompletedWorkout(at: liveDate)
             let currentInspector = activeInspector(at: liveDate)
+            let today = healthV5.todayHealth(at: liveDate)
             let presentation = TodayTimelineLiveAdapter.build(
-                healthV5: healthV5,
+                healthV5: healthV5, today: today,
                 store: store,
                 at: liveDate
             )
@@ -138,14 +139,14 @@ struct DuoTodaySplitView: View {
                             .padding(.bottom, 8)
 
                             TodayScorecardHeroView(
-                                verdictHeadline: healthV5.snapshot.effectiveWakeHeadline(dayPlanOverride: store.activeDayPlanOverride),
-                                verdictTone: duoVerdictTone,
-                                reasonText: healthV5.snapshot.readiness.reasonSummary ?? healthV5.snapshot.readiness.firstWeekSubtitle,
-                                baselineNights: healthV5.snapshot.readiness.recordedNights,
-                                showBaselineDots: healthV5.snapshot.readinessBand == .building && healthV5.snapshot.readiness.effectiveScore == nil,
-                                showBaselineReadyBar: healthV5.snapshot.readiness.justReachedBaseline && healthV5.snapshot.readiness.recordedNights >= 7,
-                                primaryActionLabel: (healthV5.snapshot.railWorkout?.title ?? store.realPlanTitle).map { "Start \($0)" },
-                                whyButtonLabel: healthV5.snapshot.readinessWhyButtonLabel,
+                                verdictHeadline: today.headline(dayPlanOverride: store.activeDayPlanOverride),
+                                verdictTone: duoVerdictTone(today.band),
+                                reasonText: today.snapshot.readiness.reasonSummary ?? today.snapshot.readiness.firstWeekSubtitle,
+                                baselineNights: today.snapshot.readiness.recordedNights,
+                                showBaselineDots: today.band == .building,
+                                showBaselineReadyBar: today.snapshot.readiness.justReachedBaseline && today.snapshot.readiness.recordedNights >= 7,
+                                primaryActionLabel: (today.snapshot.railWorkout?.title ?? store.realPlanTitle).map { "Start \($0)" },
+                                whyButtonLabel: today.whyLabel,
                                 presentation: presentation,
                                 layoutMode: .stackedRingsAboveVerdict,
                                 isCollapsed: leftCollapseState.isCollapsed,
@@ -157,7 +158,10 @@ struct DuoTodaySplitView: View {
                                     selectedCard = nil; selectedRingDetail = .recovery
                                 },
                                 onSelectRing: { ring in
-                                    if ring == .sleep { healthV5.sleepDestination = SleepDestination(origin: "Today"); return }
+                                    if ring == .sleep, let night = today.sleep?.night {
+                                        healthV5.sleepDestination = SleepDestination(origin: "Today", day: night.date)
+                                        return
+                                    }
                                     withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
                                         selectedCard = nil; selectedRingDetail = ring
                                     }
@@ -310,7 +314,7 @@ struct DuoTodaySplitView: View {
                                 Divider().overlay(HealthV5Colors.separator)
 
                                 TodayDayRailView(
-                                    gym: gym,
+                                    gym: gym, snapshot: today.snapshot,
                                     wide: true,
                                     showTimelineFutureOnly: true,
                                     selectedInspector: currentInspector,
@@ -575,8 +579,8 @@ struct DuoTodaySplitView: View {
         .accessibilityIdentifier("duo.today.trailingHeader")
     }
 
-    private var duoVerdictTone: TodayRingVisualTone {
-        switch healthV5.snapshot.readinessBand {
+    private func duoVerdictTone(_ band: HealthV5ReadinessBand) -> TodayRingVisualTone {
+        switch band {
         case .high: .high
         case .steady: .moderate
         case .lower: .low

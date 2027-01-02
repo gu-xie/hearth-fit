@@ -127,6 +127,7 @@ internal class SleepNights(
     val other: Map<LocalDate, List<CanonicalSleepSessionDetail>> = emptyMap(),
     val syncedAt: Long? = null,
     val offline: Boolean = false,
+    val readiness: Map<LocalDate, Int> = emptyMap(),
 ) {
     val dates = nights.keys.sorted()
     val latest = dates.lastOrNull()?.let(nights::get)
@@ -151,6 +152,7 @@ internal class SleepNights(
 internal fun sleepNights(
     days: List<CanonicalSleepDayDetail>, today: LocalDate, now: Long, goal: Int,
     syncedAt: Long? = null, offline: Boolean = false,
+    readiness: Map<LocalDate, Int> = emptyMap(),
 ): SleepNights {
     val nights = mutableMapOf<LocalDate, SleepNight>()
     val other = mutableMapOf<LocalDate, List<CanonicalSleepSessionDetail>>()
@@ -159,7 +161,9 @@ internal fun sleepNights(
         val date = LocalDate.parse(day.date)
         if (date > today) continue
         val naps = day.naps.filter(::completed)
-        if (naps.isNotEmpty()) other[date] = naps
+        if (naps.isNotEmpty()) {
+            other[date] = (other[date].orEmpty() + naps).distinctBy { it.startMs to it.endMs }
+        }
         val main = day.mainSleep?.takeIf(::completed) ?: continue
         val source = main.sources.firstOrNull()
         val legacyAndroid = main.report == null && source in listOf("Health Connect", "Android wearable")
@@ -169,9 +173,11 @@ internal fun sleepNights(
         // Re-evaluate after a goal edit, even if rounding leaves the displayed percent unchanged.
         val headline = sleepHeadline(s.asleepDurationMs, goal, report.estimated,
             s.offsets(ZoneId.systemDefault()).second, report.timeline, report.asleepPercent.keys)
-        nights[date] = SleepNight(date, s.asleepDurationMs, s, report.copy(headline = headline), s.report == null)
+        val candidate = SleepNight(date, s.asleepDurationMs, s, report.copy(headline = headline), s.report == null)
+        val previous = nights[date]
+        if (previous == null || TodaySleep.priority.compare(candidate, previous) < 0) nights[date] = candidate
     }
-    return SleepNights(nights, other, syncedAt, offline)
+    return SleepNights(nights, other, syncedAt, offline, readiness)
 }
 
 // Older summaries contain minutes only. Don't manufacture bedtimes, stages or device names.

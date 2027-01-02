@@ -115,6 +115,7 @@ import app.hearthfit.android.ui.StartWorkoutClearance
 import app.hearthfit.android.ui.health.ActionChip
 import app.hearthfit.android.ui.health.ActionChipStyle
 import app.hearthfit.android.ui.health.BedtimeTokenPill
+import app.hearthfit.android.ui.health.forToday
 import app.hearthfit.android.ui.health.ChamferedPlate
 import app.hearthfit.android.ui.health.ColorBlindReadinessBadge
 import app.hearthfit.android.ui.health.DailyActivityLoadBar
@@ -227,17 +228,18 @@ internal fun TodayDayRail(
         TodayWorkoutControlsHelper.computeWorkoutStats(store, snapshot, gym)
     }
     val planTitle = TodayWorkoutControlsHelper.splitTitle(store, snapshot)
-    val readinessScore = healthUi.readinessScore
+    val time = rememberTodayTime(clock)
+    val today = remember(healthUi, time) { healthUi.forToday(time.instant, time.zone) }
+    val readinessScore = today.readinessScore
     val scoreDate = healthUi.scoreDate
     val canUseLighter = store.canUseLighterPlan(readinessScore, scoreDate)
     val canUndoLighter = store.canUndoLighterPlan
     val effectiveIsRestDay = healthUi.edgeDayMode == EdgeDayMode.RestDay || snapshot.dayPlanOverride == DayPlanKind.rest
     val isCardioDay = snapshot.dayPlanOverride == DayPlanKind.cardio
-    val wakeRationale = remember(healthUi, effectiveIsRestDay) {
-        buildWakeRationale(healthUi, effectiveIsRestDay)
+    val wakeRationale = remember(today, effectiveIsRestDay) {
+        buildWakeRationale(today, effectiveIsRestDay)
     }
 
-    val time = rememberTodayTime(clock)
     val mergeCard: (app.hearthfit.core.TodayPastFeedCardModel) -> Unit = { card ->
         healthUi.reviewWorkouts.firstOrNull { it.conflict == null && card.workoutId in it.ids }?.let { workout ->
             onCoreChange { it.mergeWorkout(workout.ids) }
@@ -246,7 +248,7 @@ internal fun TodayDayRail(
     }
     val imports by store.health.state.collectAsState()
     val timelinePresentation = remember(healthUi, snapshot.revision, time, imports) {
-        AndroidTodayTimelineAdapter.build(healthUi, store, time)
+        AndroidTodayTimelineAdapter.build(healthUi, store, time, today)
     }
     // Today's recorded activity affects the verdict, never the scheduled workout controls.
     val showRest = timelinePresentation.isRecordedRest ||
@@ -265,7 +267,8 @@ internal fun TodayDayRail(
     var selectedRingDetail by remember { mutableStateOf<TodayRingKind?>(null) }
     val selectRing: (TodayRingKind) -> Unit = { ring ->
         selectedCard = null
-        if (ring == TodayRingKind.Sleep && openSleep != null) openSleep(null)
+        val night = today.overnight?.night
+        if (ring == TodayRingKind.Sleep && openSleep != null && night != null) openSleep(night.date)
         else selectedRingDetail = ring
     }
     val selectCard: (app.hearthfit.core.TodayPastFeedCardModel) -> Unit = { card ->
@@ -295,7 +298,7 @@ internal fun TodayDayRail(
         }
     }
 
-    val heroVerdictTone = when (healthUi.readinessBand) {
+    val heroVerdictTone = when (today.readinessBand) {
         ReadinessBand.High -> TodayRingVisualTone.High
         ReadinessBand.Steady -> TodayRingVisualTone.Moderate
         ReadinessBand.Lower -> TodayRingVisualTone.Low
@@ -436,16 +439,16 @@ internal fun TodayDayRail(
 
     val eveningStops: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
         // 7. Bedtime Stop
-        val bedtimeText = healthUi.resolvedBedtimeLabel ?: "—"
-        val bedtimeRailLabel = healthUi.resolvedBedtimeLabel?.uppercase(Locale.US)?.replace(" ", "\n")
-            ?: "Tonight"
+        val bedtimeText = today.resolvedBedtimeLabel ?: "–"
+        val bedtimeRailLabel = today.resolvedBedtimeLabel?.uppercase(Locale.US)?.replace(" ", "\n")
+            ?: "–"
         DayRailStop(
             timeLabel = bedtimeRailLabel,
             isActive = healthUi.dayPhase == DayPhase.Evening,
             nodeColor = colors.dayRail.bedtimeTokenFg,
             accessibilityLabel = HealthV5Copy.bedtimeStopA11yLabel(
-                bedtimeText = healthUi.resolvedBedtimeLabel ?: "unavailable",
-                surfaceSubtitle = healthUi.bedtimeSurfaceSubtitle,
+                bedtimeText = today.resolvedBedtimeLabel ?: "unavailable",
+                surfaceSubtitle = today.bedtimeSurfaceSubtitle,
                 goalHoursLabel = healthUi.sleepGoalHoursLabel,
             ),
         ) {
@@ -505,7 +508,7 @@ internal fun TodayDayRail(
                     )
                 }
                 Text(
-                    text = healthUi.bedtimeSurfaceSubtitle,
+                    text = today.bedtimeSurfaceSubtitle,
                     style = HealthType.caption,
                     color = Brand.secondary,
                 )
@@ -1773,7 +1776,7 @@ internal fun TodayDayRail(
                         verdictTone = heroVerdictTone,
                         reasonText = heroReasonText,
                         baselineNights = healthUi.effectiveBaselineNights,
-                        showBaselineDots = healthUi.readinessBand == ReadinessBand.Building && readinessScore == null,
+                        showBaselineDots = today.readinessBand == ReadinessBand.Building && readinessScore == null,
                         showBaselineReadyBar = healthUi.firstWeek?.nightSevenJustArrived == true,
                         primaryActionLabel = heroPrimaryLinkLabel,
                         whyButtonLabel = if (canShowWakeWhy) {
@@ -1786,7 +1789,7 @@ internal fun TodayDayRail(
                         isCollapsed = collapseState.isCollapsed,
                         onPrimaryAction = handleHeroPrimaryAction,
                         onWhyAction = {
-                            if (canShowWakeWhy) {
+                            if (today.overnight?.night != null && readinessScore == healthUi.readinessScore && canShowWakeWhy) {
                                 onUiChange(healthUi.openWhy(WhyTopic.Readiness))
                             } else {
                                 selectedRingDetail = TodayRingKind.Recovery
@@ -1834,7 +1837,7 @@ internal fun TodayDayRail(
                             verdictTone = heroVerdictTone,
                             reasonText = heroReasonText,
                             baselineNights = healthUi.effectiveBaselineNights,
-                            showBaselineDots = healthUi.readinessBand == ReadinessBand.Building && readinessScore == null,
+                            showBaselineDots = today.readinessBand == ReadinessBand.Building && readinessScore == null,
                             showBaselineReadyBar = healthUi.firstWeek?.nightSevenJustArrived == true,
                             primaryActionLabel = heroPrimaryLinkLabel,
                             whyButtonLabel = if (canShowWakeWhy) {
@@ -2956,12 +2959,13 @@ private fun buildWakeRationale(
     healthUi: HealthV5UiState,
     isRestDay: Boolean,
 ): String {
+    val night = healthUi.overnight?.night ?: return app.hearthfit.core.MISSING_LAST_NIGHT
     val firstWeek = healthUi.firstWeek
     if (firstWeek != null && healthUi.readinessScore == null) {
         return when {
             firstWeek.recordedNights == 0 -> "${firstWeek.subtitle} · ${HealthV5Copy.FIRST_WEEK_WAITING_FIRST_NIGHT}"
             else -> {
-                val sleepPart = healthUi.core.day?.mainSleep?.asleepMinutes?.let {
+                val sleepPart = night.minutes.let {
                     " · Slept ${it / 60}h ${it % 60}m last night"
                 }.orEmpty()
                 "${firstWeek.subtitle}$sleepPart"
