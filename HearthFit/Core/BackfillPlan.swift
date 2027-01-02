@@ -117,7 +117,7 @@ struct BackfillRetry {
     private var unavailable = false
 
     var message: String? {
-        interrupted || unavailable ? "Relay unavailable, will retry" : nil
+        interrupted || unavailable ? SyncCopy.relay : nil
     }
 
     mutating func reportUnavailable(_ value: Bool) { unavailable = value }

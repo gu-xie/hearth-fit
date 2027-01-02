@@ -96,8 +96,114 @@ final class AppleHealthImport {
     private var retry = BackfillRetry()
     private var retryTask: Task<Void, Never>?
     private var waitingForVault: Bool { retry.interrupted }
-    var relayMessage: String? { retry.message }
-    var pendingMessage: String { relayMessage ?? "Sync pending" }
+    private(set) var run: SyncRun?
+    private var completedLanes = Set<BackfillLane>()
+    private var lastSuccess: Date?
+    private var outage: SyncOutage?
+    private var paused = false
+    private var result: (status: SyncStatus, until: Date)?
+    private var interruptedKinds = Set<AppleReadType>()
+    private var sendingKind: AppleReadType?
+    private var windowPace = WindowPace()
+    #if DEBUG && targetEnvironment(simulator)
+    private var fixtureTime: Date?
+    #endif
+
+    var refreshing: Bool { run?.manual == true }
+    var hasSource: Bool { enabled || localReadEnabled }
+    var failure: SyncOutage? {
+        [outage, trends.outage].compactMap { $0 }.min { $0.since < $1.since }
+    }
+    var keptLatestEdit: Bool { trends.keptLatestEdit }
+
+    func status(at date: Date, source: Bool = false) -> SyncStatus {
+        #if DEBUG && targetEnvironment(simulator)
+        let date = fixtureTime ?? date
+        #endif
+        if paused { return .paused }
+        if let failure, failure.visible(at: date) {
+            var status = SyncStatus.unavailable(failure.cause)
+            if refreshing && source { status.title = SyncCopy.refreshFailed }
+            return status
+        }
+        if source, let result, result.until > date { return result.status }
+        if let run {
+            return run.status(at: outage?.since ?? date, retrying: outage != nil)
+        }
+        if let start = trends.syncStarted, trends.outage == nil, date.timeIntervalSince(start) >= 3 {
+            return SyncRun(started: start).status(at: date)
+        }
+        let last = [lastSuccess, trends.lastSuccess].compactMap { $0 }.max()
+        let queued = !failed.isEmpty || (trends.isConfigured && trends.hasQueuedWork)
+            || healthV5?.snapshot.savedChoices.isEmpty == false
+        return .idle(last: last, queued: queued, now: trends.outage?.since ?? date)
+    }
+
+    func typeStatus(_ kind: AppleReadType, at date: Date) -> String {
+        if kind.sampleType == nil { return SyncCopy.unavailable }
+        if access.disabled.contains(kind) || denied.contains(kind) { return SyncCopy.permissionOff }
+        let active = running.keys.contains { $0.kind == kind } || sendingKind == kind
+        if paused || outage?.visible(at: date) == true {
+            if active || failed.contains(kind) || interruptedKinds.contains(kind) { return SyncCopy.waiting }
+        } else if outage != nil {
+            if interruptedKinds.contains(kind) { return SyncCopy.syncing }
+        } else if active { return SyncCopy.syncing }
+        else if failed.contains(kind) { return SyncCopy.waiting }
+        return (inventory[kind]?.count ?? 0) == 0 ? SyncCopy.noData : SyncCopy.upToDate
+    }
+
+    private func noteFailure(_ cause: SyncOutage.Cause) {
+        if outage == nil {
+            outage = SyncOutage(since: .now, cause: cause)
+            interruptedKinds = Set(running.keys.map(\.kind))
+            if let sendingKind { interruptedKinds.insert(sendingKind) }
+        } else { outage?.retry(cause) }
+        run?.indexing = false
+    }
+
+    private func retryIfNeeded(_ error: Error) {
+        if error is URLError { noteFailure(.relay) }
+        else if case BatchTransportError.busy = error { /* classified by transport */ }
+        else { return }
+        retry.interrupt()
+    }
+
+    func refreshVault() async {
+        guard enabled, !refreshing else { return }
+        #if DEBUG && targetEnvironment(simulator)
+        if fixtureTime != nil {
+            startRun(manual: true)
+            try? await Task.sleep(for: .seconds(2))
+            run = nil
+            sendingKind = nil
+            fixtureTime = nil
+            lastSuccess = .now
+            result = (.init(title: SyncCopy.refreshedEmpty, icon: "checkmark.circle", tone: .success),
+                      Date().addingTimeInterval(4))
+            return
+        }
+        #endif
+        result = nil
+        if run != nil { run?.manual = true }
+        else { startRun(manual: true) }
+        await refresh()
+    }
+
+    private func startRun(manual: Bool) {
+        completedLanes.removeAll()
+        windowPace = WindowPace()
+        run = SyncRun(started: .now, manual: manual)
+        updateWindows()
+    }
+
+    private func updateWindows() {
+        let kinds = AppleReadType.standard.filter { !access.disabled.contains($0) && !denied.contains($0) }
+        let lanes = BackfillLane.phases(kinds).flatMap(\.1)
+        let done = lanes.filter { completedLanes.contains($0) }.count
+        run?.windows = done
+        run?.total = lanes.count
+        run?.eta = windowPace.estimate(done: done, total: lanes.count, now: .now)
+    }
 
     private func batchTransport(_ credentials: SyncCredentials) -> AppleVaultTransport {
         let token = generation
@@ -105,6 +211,15 @@ final class AppleHealthImport {
         transport.onRelayStatus = { [weak self] unavailable in
             guard let self, token == generation, !Task.isCancelled else { return }
             retry.reportUnavailable(unavailable)
+            if !unavailable { outage = nil }
+        }
+        transport.onFailure = { [weak self] cause in
+            guard let self, token == generation, !Task.isCancelled else { return }
+            noteFailure(cause)
+        }
+        transport.onReceipt = { [weak self] count, accepted in
+            guard let self, token == generation, !Task.isCancelled else { return }
+            run?.acknowledge(count, accepted: accepted, at: .now)
         }
         return transport
     }
@@ -164,10 +279,15 @@ final class AppleHealthImport {
         self.history = VaultHistoryStore(reports: trends.reports)
         self.healthV5 = healthV5
         self.localPersistence = localPersistence
-        self.localHealthStore = localPersistence.load()
+        self.localHealthStore = ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"] == nil
+            ? localPersistence.load() : LocalHealthStoreData()
         trends.reports.importing = { [weak self] in
             guard let self else { return false }
             return self.refreshTask != nil || !self.running.isEmpty || self.retryTask != nil || self.waitingForVault
+        }
+        trends.onReconnect = { [weak self] in
+            guard let self, outage != nil else { return }
+            Task { await self.refresh() }
         }
         restore()
         if ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"] == nil,
@@ -250,6 +370,9 @@ final class AppleHealthImport {
         localReadEnabled = effectiveLocalEnabled
         enabled = effectiveVaultEnabled
         if let nextScope {
+            if enabled {
+                lastSuccess = UserDefaults.standard.object(forKey: "appleLastSync." + nextScope) as? Date
+            }
             let off = UserDefaults.standard.stringArray(forKey: "appleExcluded." + nextScope) ?? []
             access.disabled = Set(off.compactMap(AppleReadType.init(rawValue:)))
         }
@@ -362,7 +485,10 @@ final class AppleHealthImport {
     }
 
     private func stop() {
-        if enabled { cancelScheduledImport() }
+        if enabled {
+            cancelScheduledImport()
+            if let scope { UserDefaults.standard.removeObject(forKey: "appleLastSync." + scope) }
+        }
         finishProcessing(success: true)
         enabled = false
         localReadEnabled = false
@@ -375,6 +501,13 @@ final class AppleHealthImport {
         retryTask?.cancel()
         retryTask = nil
         retry = BackfillRetry()
+        run = nil
+        lastSuccess = nil
+        outage = nil
+        result = nil
+        paused = false
+        sendingKind = nil
+        interruptedKinds.removeAll()
         reportTask?.cancel()
         reportTask = nil
         lastReport = nil
@@ -410,6 +543,7 @@ final class AppleHealthImport {
 
     func leaveForeground() {
         routeConsent = false
+        if enabled && run != nil { paused = true }
         let wasForeground = foreground
         foreground = false
         retryTask?.cancel()
@@ -503,7 +637,7 @@ final class AppleHealthImport {
         if visible { refreshMergedHistory() }
     }
 
-    private func refreshHistory() {
+    func refreshHistory() {
         refreshSleep()
         if historyVisible { refreshMergedHistory() }
     }
@@ -519,6 +653,7 @@ final class AppleHealthImport {
 
     func refresh() async {
         foreground = UIApplication.shared.applicationState == .active
+        if foreground { paused = false }
         restore()
         if let pending = refreshTask {
             await pending.value
@@ -534,12 +669,25 @@ final class AppleHealthImport {
             return
         }
         let token = generation
+        if enabled && run == nil { startRun(manual: false) }
         let task = Task { await refreshStreams() }
         refreshTask = task
         await task.value
         if generation == token, refreshTask == task {
             refreshTask = nil
             if enabled {
+                if !task.isCancelled && !waitingForVault {
+                    if failed.isDisjoint(with: AppleReadType.standard) {
+                        lastSuccess = .now
+                        if let scope { UserDefaults.standard.set(lastSuccess, forKey: "appleLastSync." + scope) }
+                        outage = nil
+                        paused = false
+                        if let run, run.manual { result = (run.result, Date().addingTimeInterval(4)) }
+                    } else if refreshing {
+                        result = (.waiting, Date().addingTimeInterval(4))
+                    }
+                    run = nil
+                }
                 if !task.isCancelled, let delay = retry.nextDelay(), foreground {
                     retryTask = Task { [weak self] in
                         try? await Task.sleep(for: delay)
@@ -598,16 +746,25 @@ final class AppleHealthImport {
                !failed.contains(.heartRate), ledgers[.heartRate]?.progress(for: .heartRate)?.finished == true,
                localHealthStore.consent.allowsUpload(toVaultPubkeyHex: credentials.vaultPubkeyHex) {
                 do {
+                    let token = generation
+                    defer { if generation == token { run?.indexing = false } }
                     for attempt in 0...60 {
                         try Task.checkCancellation()
                         guard enabled, pairedScope() == activeScope, scope == activeScope,
                               !access.disabled.contains(.heartRate) else { return }
                         let result = try await batchTransport(credentials).perform(
                             path: "/api/v1/sync/canonical/health", body: Data(#"{"batch_id":"finish-bulk-v1"}"#.utf8))
+                        guard generation == token, !Task.isCancelled else { return }
                         let object = try JSONSerialization.jsonObject(with: result) as? [String: Any]
                         guard object?["read_only_health"] as? Bool == true else { throw AppleImportError.rejected }
                         if object?["index_pending"] as? Bool != true { break }
-                        guard attempt < 60 else { throw AppleImportError.interrupted }
+                        // Enter the final state only on explicit confirmation from the vault,
+                        // after every participating window and the local queue have drained.
+                        run?.indexing = failed.isDisjoint(with: AppleReadType.standard)
+                        guard attempt < 60 else {
+                            noteFailure(.vault)
+                            throw BatchTransportError.busy
+                        }
                         try await Task.sleep(for: .seconds(3))
                     }
                     guard !Task.isCancelled, scope == activeScope, var ledger = ledgers[.heartRate] else { return }
@@ -618,7 +775,7 @@ final class AppleHealthImport {
                     ledgers[.heartRate] = ledger
                 } catch {
                     if !Task.isCancelled && scope == activeScope {
-                        if case BatchTransportError.busy = error { retry.interrupt() }
+                        retryIfNeeded(error)
                         failed.insert(.heartRate)
                     }
                 }
@@ -707,6 +864,8 @@ final class AppleHealthImport {
                     let limit = BackfillLane.pageSize(kind)
                     let items = Array(records.prefix(limit))
                     let deletions = Array(removed.prefix(limit - items.count))
+                    sendingKind = kind
+                    defer { if generation == token { sendingKind = nil } }
                     cursor = try await cursor.sending(items, removed: deletions, kind: kind,
                                                        sourceRevision: 1, using: batchTransport(credentials))
                     guard token == generation, !Task.isCancelled else { return }
@@ -722,7 +881,7 @@ final class AppleHealthImport {
             } catch {
                 if token == generation, !Task.isCancelled {
                     failed.insert(kind)
-                    if case BatchTransportError.busy = error { retry.interrupt(); return }
+                    retryIfNeeded(error)
                 }
                 return
             }
@@ -774,14 +933,19 @@ final class AppleHealthImport {
                 failedLanes.remove(lane)
                 if !failedLanes.contains(where: { $0.kind == kind }) { failed.remove(kind) }
                 denied.remove(kind)
+                if window != .all {
+                    completedLanes.insert(lane)
+                    updateWindows()
+                }
             } catch SyncClientError.deviceRevoked {
                 if generation == token { history.onRevoked?() }
             } catch {
                 guard generation == token, !Task.isCancelled else { return }
                 if (error as? HKError)?.code == .errorAuthorizationDenied {
                     denied.insert(kind)
+                    updateWindows()
                 } else {
-                    if case BatchTransportError.busy = error, window != .all { retry.interrupt() }
+                    if window != .all { retryIfNeeded(error) }
                     failedLanes.insert(lane)
                     failed.insert(kind)
                 }
@@ -941,6 +1105,59 @@ final class AppleHealthImport {
 // Exercise the actual status view, page sender and protected checkpoint
 // across process death. No HealthKit reads, stored credentials or network.
 extension AppleHealthImport {
+    func configureFixture(_ state: String, health: HealthV5Store) {
+        let now = Date()
+        fixtureTime = now
+        enabled = true
+        lastSuccess = now
+        let review = state.hasPrefix("review")
+        health.snapshot = HealthV5DebugFixtures.snapshot(for: review ? .edgeAlerts3 : .normal)
+        if state == "review-offline" {
+            let item = VaultConflict(conflictId: "sample", entityId: "match", acceptedValue: "pair",
+                incomingValue: "keep_separate", acceptedByDeviceId: "one", incomingByDeviceId: "two", status: "open",
+                acceptedName: "iPhone", incomingName: "Pixel")
+            health.applyVaultSyncConflicts([item])
+            health.snapshot.savedChoices = [item.id]
+        }
+        for (kind, count) in [(AppleReadType.workout, 1204), (.sleepAnalysis, 842), (.heartRate, 48920),
+                              (.heartRateVariabilitySDNN, 2115), (.stepCount, 3650)] {
+            var entry = AppleInventory()
+            for _ in 0..<count { entry.include(start: now, end: now, source: "Sample") }
+            inventory[kind] = entry
+        }
+        denied = [.restingHeartRate]
+        switch state {
+        case "syncing", "syncing-early", "transient", "finishing", "refresh-progress", "preparing":
+            let early = state == "syncing-early"
+            run = SyncRun(started: now.addingTimeInterval(early ? -4 : -45), manual: state == "refresh-progress")
+            if state != "preparing" {
+                run?.acknowledge(9380, accepted: 9380, at: now.addingTimeInterval(-20))
+                run?.acknowledge(3100, accepted: 3100, at: now)
+                run?.windows = state == "finishing" ? 99 : early ? 4 : 64
+                run?.total = 100
+                run?.eta = early ? nil : 60
+                run?.indexing = state == "finishing"
+            }
+            sendingKind = .workout
+            if state == "transient" { noteFailure(.relay) }
+        case "background": paused = true
+        case "waiting": failed = [.workout, .sleepAnalysis]
+        case "last-synced": lastSuccess = now.addingTimeInterval(-7200)
+        case "vault", "relay", "details":
+            outage = SyncOutage(since: now.addingTimeInterval(-901), cause: state == "vault" ? .vault : .relay, retries: 7)
+            failed = [.workout, .sleepAnalysis, .heartRate]
+        case "partial-permission": denied.formUnion([.activeEnergyBurned, .distanceCycling])
+        case "refresh-failed":
+            run = SyncRun(started: now, manual: true)
+            outage = SyncOutage(since: now.addingTimeInterval(-901), cause: .relay)
+        case "refresh-done", "refresh-done-empty":
+            var finished = SyncRun(started: now, manual: true)
+            finished.acknowledge(36, accepted: state == "refresh-done" ? 36 : 0, at: now)
+            result = (finished.result, now.addingTimeInterval(4))
+        default: break
+        }
+    }
+
     func exerciseRelayRecovery(_ id: UUID) async {
         let file = URL.applicationSupportDirectory.appending(path: "relay-test-" + id.uuidString)
         let vault = E2EECrypto.generateKeypair()
@@ -961,6 +1178,8 @@ extension AppleHealthImport {
             }
             guard cursor.anchor == Data([1]), cursor.history?.completed == 7 else { return }
             progress = ledger.progress(for: .stepCount)
+            run = SyncRun(started: .now)
+            run?.acknowledge(7, accepted: 7, at: .now)
             let failures = RelayFixtureFaults()
             var transport = batchTransport(credentials)
             transport.send = { request in

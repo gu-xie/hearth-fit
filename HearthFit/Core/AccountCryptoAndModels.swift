@@ -106,8 +106,8 @@ enum AccountAuthError: LocalizedError, Equatable, Sendable {
             "Sign-in is currently unavailable because the account allowlist is not configured."
         case .oauthUnconfigured:
             "Google sign-in is not configured on the account service."
-        case .oauthFailed(let reason):
-            "Google sign-in could not be completed (\(reason))."
+        case .oauthFailed:
+            "Google sign-in could not be completed. Try again."
         case .sessionExpired:
             "Your Google account session expired. Sign in again to manage your vault."
         case .noVaultLinked:
@@ -118,10 +118,8 @@ enum AccountAuthError: LocalizedError, Equatable, Sendable {
             "This device ID is already active with a different key."
         case .deviceNotFound:
             "Device was not found on this account."
-        case .serverError(_, _, let message):
-            message
-        case .unreachable(let detail):
-            detail.isEmpty ? "Can't reach the Hearth Fit account service." : detail
+        case .serverError, .unreachable:
+            "Can't reach the Hearth Fit account service."
         case .invalidResponse:
             "Received an unexpected response from the account service."
         }

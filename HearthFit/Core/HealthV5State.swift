@@ -1322,6 +1322,7 @@ struct HealthV5Snapshot: Equatable, Sendable {
     var canonicalWorkouts: [HealthV5CanonicalWorkout]
     var replicaTriageItems: [HealthV5ReplicaTriageItem] = []
     var vaultSyncConflicts: [VaultConflict] = []
+    var savedChoices = Set<String>()
     var syncedTriageDecisions: [String: TriageDecisionEntry] = [:]
     var trainingSyncError: String? = nil
     var alerts: [HealthV5AlertItem]

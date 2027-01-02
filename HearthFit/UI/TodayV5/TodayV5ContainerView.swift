@@ -62,11 +62,7 @@ struct TodayV5ContainerView: View {
                         ZStack(alignment: .bottom) {
                             ScrollViewReader { scrollProxy in
                                 VStack(spacing: 0) {
-                                    todayTopBar(liveDate: liveDate, nowTime: nowTime)
-
-                                    if healthV5.snapshot.connection == .offline {
-                                        offlineStatusBanner
-                                    }
+                                    todayTopBar(liveDate: liveDate)
 
                                     TodayScorecardHeroView(
                                         verdictHeadline: healthV5.snapshot.effectiveWakeHeadline(dayPlanOverride: store.activeDayPlanOverride),
@@ -291,9 +287,9 @@ struct TodayV5ContainerView: View {
         }
     }
 
-    // MARK: - Top Bar, Offline Banner & Hero Helpers
+    // MARK: - Top Bar & Hero Helpers
 
-    private func todayTopBar(liveDate: Date, nowTime: String) -> some View {
+    private func todayTopBar(liveDate: Date) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("Today")
                 .font(.title2.weight(.heavy))
@@ -310,35 +306,11 @@ struct TodayV5ContainerView: View {
 
             Spacer(minLength: 4)
 
-            Text(healthV5.snapshot.connection == .offline ? "Cached" : nowTime)
-                .font(.caption2.weight(.semibold).monospacedDigit())
-                .foregroundStyle(HealthV5Colors.secondary)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(HealthV5Colors.surface, in: Capsule())
-                .overlay(Capsule().stroke(HealthV5Colors.separator, lineWidth: 1))
-                .accessibilityIdentifier("today.headerChip")
+            SyncChip()
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, 8)
-    }
-
-    private var offlineStatusBanner: some View {
-        HStack(spacing: 8) {
-            Text("Offline · \(healthV5.snapshot.statusLabel)")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(HealthV5Colors.caution)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(HealthV5Colors.cautionSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(HealthV5Colors.cautionBorder, lineWidth: 1))
-        .padding(.horizontal, 14)
-        .padding(.bottom, 8)
-        .accessibilityIdentifier("today.banner.offline")
     }
 
     private var heroVerdictTone: TodayRingVisualTone {

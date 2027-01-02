@@ -241,7 +241,7 @@ final class DuoHealthV5UITests: XCTestCase {
 
         XCTAssertTrue(emptyApp.scrollViews["duo.health.leading"].waitForExistence(timeout: 6))
         XCTAssertTrue(emptyApp.scrollViews["duo.health.trailing"].waitForExistence(timeout: 6))
-        XCTAssertTrue(emptyApp.staticTexts["healthv5.status.notLinked"].waitForExistence(timeout: 4))
+        XCTAssertFalse(emptyApp.buttons["sync.chip"].exists)
         for whyID in [
             "healthv5.why.readiness",
             "healthv5.why.sleep",
@@ -271,7 +271,7 @@ final class DuoHealthV5UITests: XCTestCase {
         XCTAssertFalse(buildingApp.buttons["Why —?"].exists)
         buildingApp.terminate()
 
-        // 3. Conflict state: Health tab shows "!" badge and defaults trailing pane to Review Queue
+        // 3. Conflict state: Header shows real choices and defaults the trailing pane to Review
         let conflictApp = launchApp(extraArgs: [
             "-healthv5-skip-setup",
             "-healthv5-tab", "health",
@@ -279,11 +279,11 @@ final class DuoHealthV5UITests: XCTestCase {
         ])
         let wideTabs = conflictApp.otherElements["wideTabs"]
         XCTAssertTrue(wideTabs.waitForExistence(timeout: 6))
-        XCTAssertEqual(wideTabs.buttons["Health"].value as? String, "!")
+        XCTAssertEqual(conflictApp.buttons["sync.chip"].label, "1 to review")
         XCTAssertTrue(conflictApp.scrollViews["duo.health.leading"].waitForExistence(timeout: 4))
         XCTAssertTrue(conflictApp.scrollViews["duo.health.trailing"].waitForExistence(timeout: 4))
-        XCTAssertTrue(conflictApp.buttons["healthv5.triage.conflict.keepLocal"].waitForExistence(timeout: 4))
-        XCTAssertTrue(conflictApp.buttons["healthv5.triage.conflict.keepRemote"].exists)
+        XCTAssertTrue(conflictApp.buttons["sync.merge"].waitForExistence(timeout: 4))
+        XCTAssertTrue(conflictApp.buttons["sync.keepSeparate"].exists)
 
         // Switching trailing inspector via leading pane rows works live
         let sleepRow = conflictApp.buttons["healthv5.open.sleep"]

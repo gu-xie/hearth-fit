@@ -2291,3 +2291,35 @@ struct TrainingSyncEndToEndTests {
         #expect(freshStore.log.weeklyGoal[.push] == 14)
     }
 }
+
+extension TrainingSyncEndToEndTests {
+    @Test func offlineChoiceSurvivesRelaunchAndStaysWithItsVault() async throws {
+        let paths = makeIsolatedPaths()
+        let today = Self.fixedDate()
+        let store = makeConfiguredStore(file: paths.logFile, clock: { today })
+        let health = HealthV5Store()
+        let key = E2EECrypto.generateKeypair()
+        let credentials = SyncCredentials(baseURL: URL(string: "https://vault.example")!,
+            deviceId: "phone", deviceToken: "fixture", vaultPubkeyHex: E2EECrypto.hexEncode(key.publicKey.rawRepresentation),
+            devicePrivateKey: E2EECrypto.generateKeypair())
+        let vault = DeviceScopedVaultTransport(vault: FullInMemoryTrainingVault(), deviceId: "phone")
+        let inbox = VaultConflictInbox(credentials: credentials) { _ in throw URLError(.cannotFindHost) }
+        let conflict = VaultConflict(conflictId: "match", entityId: "example", acceptedValue: "pair",
+            incomingValue: "keep_separate", acceptedByDeviceId: "left", incomingByDeviceId: "right", status: "open")
+        await inbox.updateCachedConflicts([conflict])
+        let controller = TrainingSyncController(store: store, healthV5: health, vault: vault,
+            conflictInbox: inbox, credentials: credentials, queueStore: paths.queueStore, now: { today })
+        health.applyVaultSyncConflicts([conflict])
+        #expect(await controller.resolveConflict(conflict, choice: .applyIncoming) == false)
+        #expect(controller.outage?.since == today)
+        #expect(health.snapshot.reviewCount == 0)
+        #expect(health.snapshot.savedChoices == ["match"])
+        controller.stop()
+        let resumed = TrainingSyncCoordinator(store: store, vault: vault, queueStore: paths.queueStore,
+            vaultFingerprint: "phone|" + credentials.vaultPubkeyHex)
+        #expect(resumed.pendingChoices["match"] == .applyIncoming)
+        let other = TrainingSyncCoordinator(store: store, vault: vault, queueStore: paths.queueStore,
+            vaultFingerprint: "other")
+        #expect(other.pendingChoices.isEmpty)
+    }
+}

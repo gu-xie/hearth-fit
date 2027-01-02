@@ -640,7 +640,7 @@ struct OnboardingV2VaultConnectionScreen: View {
         case .awaitingApproval(let pending):
             return pending.vaultOnline
                 ? ("Connecting…", Brand.accent)
-                : ("Mac offline", Brand.caution)
+                : (SyncCopy.vault, Brand.caution)
         case .discoveringVault, .signingIn:
             return ("Finding vault…", Brand.accent)
         case .noVaultLinked:
@@ -665,9 +665,9 @@ struct OnboardingV2VaultConnectionScreen: View {
             if let statusMessage { return statusMessage }
             return pending.vaultOnline
                 ? "Setting up end-to-end encrypted sync. Your history will appear automatically."
-                : "Your Mac vault is offline. Open Hearth Fit Vault on your Mac and this phone will reconnect automatically."
+                : SyncCopy.vaultDetail
         case .noVaultLinked:
-            return "Waiting for your Mac vault. Set it up at app.hearthfit.app with the same Google account."
+            return "Waiting for your Mac vault. Open Hearth Fit Vault on your Mac and use the same Google account."
         case .approvalDenied:
             return "The Mac declined the connection. No data was sent."
         case .approvalExpired:
@@ -792,16 +792,6 @@ struct OnboardingV2HealthScreen: View {
 
     @State private var showTypesList = false
 
-    private var bodyCopy: String {
-        let base = "Choose which Apple Health data Hearth Fit can read, including sleep, heart rate and workouts. Hearth Fit never writes to Apple Health. GPS workout routes require separate permission each time you send them."
-        switch path {
-        case .google:
-            return "\(base) Once connected, this phone syncs the full available history of each type you allow to your Mac vault with end-to-end encryption."
-        case .offline:
-            return "\(base) Data stays on this phone. Nothing is sent to a vault."
-        }
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             OnboardingV2TopBar(stepPill: stepPill, onBack: onBack)
@@ -810,7 +800,7 @@ struct OnboardingV2HealthScreen: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("Let Hearth Fit read your health data.")
+                    Text(SyncCopy.firstRunTitle)
                         .font(.title2.weight(.bold))
                         .tracking(-0.4)
                         .foregroundStyle(Brand.text)
@@ -818,11 +808,18 @@ struct OnboardingV2HealthScreen: View {
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("onboarding.health.headline")
 
-                    Text(bodyCopy)
+                    Text(SyncCopy.firstRunBody)
                         .font(.subheadline)
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("onboarding.health.body")
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label(SyncCopy.readOnly, systemImage: "lock")
+                        Label(SyncCopy.changePermissions, systemImage: "shield")
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(Brand.secondary)
 
                     DisclosureGroup(isExpanded: $showTypesList) {
                         VStack(alignment: .leading, spacing: 8) {
@@ -842,6 +839,9 @@ struct OnboardingV2HealthScreen: View {
                             }
                             Rule()
                                 .padding(.vertical, 4)
+                            Text(path == .google
+                                 ? "Once connected, this phone syncs the full available history of each type you allow to your Mac vault with end-to-end encryption."
+                                 : "Data stays on this phone. Nothing is sent to a vault.")
                             Text("GPS workout routes are excluded here and require separate foreground consent.")
                                 .font(.caption)
                                 .foregroundStyle(Brand.secondary)
@@ -849,7 +849,7 @@ struct OnboardingV2HealthScreen: View {
                         }
                         .padding(.top, 10)
                     } label: {
-                        Text("View all 33 read-only Apple Health types")
+                        Text(SyncCopy.dataByType)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Brand.accent)
                     }
@@ -875,7 +875,7 @@ struct OnboardingV2HealthScreen: View {
                             .tint(Brand.onAccent)
                             .frame(maxWidth: .infinity)
                     } else {
-                        Text("Continue")
+                        Text(SyncCopy.continueAction)
                             .frame(maxWidth: .infinity)
                     }
                 }
@@ -884,7 +884,7 @@ struct OnboardingV2HealthScreen: View {
                 .accessibilityIdentifier("onboarding.health.continue")
 
                 Button(action: onNotNow) {
-                    Text("Not now")
+                    Text(SyncCopy.notNow)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Brand.text)
                         .frame(maxWidth: .infinity, minHeight: 46)
@@ -925,7 +925,7 @@ private struct OnboardingV2TopBar: View {
                 }
                 .foregroundStyle(Brand.text)
                 .padding(.horizontal, 12)
-                .frame(minHeight: 38)
+                .frame(minHeight: 44)
                 .background(Brand.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -951,24 +951,24 @@ private struct OnboardingV2TopBar: View {
     }
 }
 
-private extension AppleReadType {
+extension AppleReadType {
     var onboardingDisplayTitle: String {
         switch self {
-        case .workout: "Workouts"
-        case .heartRate: "Heart rate"
-        case .activeEnergyBurned: "Active energy"
+        case .workout: SyncCopy.workouts
+        case .heartRate: SyncCopy.heartRate
+        case .activeEnergyBurned: SyncCopy.activeEnergy
         case .workoutEffortScore: "Workout effort"
         case .estimatedWorkoutEffortScore: "Estimated workout effort"
-        case .sleepAnalysis: "Sleep stages & duration"
+        case .sleepAnalysis: SyncCopy.sleep
         case .heartRateVariabilitySDNN: "HRV (SDNN)"
         case .heartRateVariabilityRMSSD: "HRV (RMSSD)"
-        case .restingHeartRate: "Resting heart rate"
+        case .restingHeartRate: SyncCopy.restingHeartRate
         case .respiratoryRate: "Respiratory rate"
         case .oxygenSaturation: "Blood oxygen"
         case .appleSleepingWristTemperature: "Wrist temperature"
         case .bodyTemperature: "Body temperature"
         case .vo2Max: "VO2 max"
-        case .stepCount: "Steps"
+        case .stepCount: SyncCopy.steps
         case .basalEnergyBurned: "Resting energy"
         case .distanceWalkingRunning: "Walking & running distance"
         case .distanceCycling: "Cycling distance"
@@ -995,7 +995,7 @@ private extension AppleReadType {
         case .sleepAnalysis: "Sleep"
         case .heartRate, .heartRateVariabilitySDNN, .heartRateVariabilityRMSSD, .restingHeartRate, .heartRateRecoveryOneMinute, .vo2Max: "Heart"
         case .respiratoryRate, .oxygenSaturation, .appleSleepingWristTemperature, .bodyTemperature: "Vitals"
-        case .workout, .activeEnergyBurned, .workoutEffortScore, .estimatedWorkoutEffortScore, .runningSpeed, .cyclingSpeed, .runningPower, .cyclingPower, .cyclingCadence, .route: "Workouts"
+        case .workout, .activeEnergyBurned, .workoutEffortScore, .estimatedWorkoutEffortScore, .runningSpeed, .cyclingSpeed, .runningPower, .cyclingPower, .cyclingCadence, .route: SyncCopy.workouts
         case .stepCount, .basalEnergyBurned, .distanceWalkingRunning, .distanceCycling, .distanceSwimming, .flightsClimbed, .appleExerciseTime: "Activity"
         case .bodyMass, .bodyFatPercentage, .leanBodyMass, .bloodPressureSystolic, .bloodPressureDiastolic: "Body"
         }

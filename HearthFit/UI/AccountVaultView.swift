@@ -339,7 +339,7 @@ struct AccountVaultView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Brand.text)
                         .accessibilityIdentifier("account.noVaultLinked")
-                    Text("Set it up at app.hearthfit.app with the same Google account. This phone will connect automatically.")
+                    Text("Open Hearth Fit Vault on your Mac and use the same Google account. This phone will connect automatically.")
                         .font(.footnote)
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -363,7 +363,7 @@ struct AccountVaultView: View {
                             .font(.subheadline.weight(.semibold))
                         Text(pending.vaultOnline
                             ? "Setting up end-to-end encrypted sync."
-                            : "Your Mac is offline. Keep Hearth Fit Vault open on your Mac to connect automatically.")
+                            : SyncCopy.vaultDetail)
                             .font(.footnote)
                             .foregroundStyle(Brand.secondary)
                             .fixedSize(horizontal: false, vertical: true)

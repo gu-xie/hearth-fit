@@ -95,7 +95,7 @@ private struct HealthV5DetailContainer<Content: View>: View {
                                     .font(.subheadline.weight(.semibold))
                             }
                             .foregroundStyle(HealthV5Colors.accent)
-                            .frame(minHeight: 36)
+                            .frame(minHeight: 44)
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("healthv5.detail.back")
@@ -1264,538 +1264,104 @@ struct HealthReviewQueueView: View {
 
     private var snapshot: HealthV5Snapshot { healthV5.snapshot }
 
-    private var conflictWorkouts: [HealthV5CanonicalWorkout] {
-        snapshot.canonicalWorkouts.filter { $0.conflict != nil }
-    }
-
-    private var replicaTriageItems: [HealthV5ReplicaTriageItem] {
-        snapshot.replicaTriageItems
-    }
-
-    private var vaultSyncConflicts: [VaultConflict] {
-        snapshot.vaultSyncConflicts
-    }
-
-    private var pendingDuplicates: [HealthV5CanonicalWorkout] {
-        snapshot.canonicalWorkouts.filter { $0.decision == .pending && $0.conflict == nil }
-    }
-
-    private var staleAlerts: [(id: String, sourceName: String, summary: String)] {
-        snapshot.alerts.compactMap { alert in
-            if case .staleSync(let id, let sourceName, let summary) = alert {
-                return (id, sourceName, summary)
-            }
-            return nil
-        }
-    }
-
-    private var settledWorkouts: [HealthV5CanonicalWorkout] {
-        snapshot.canonicalWorkouts.filter { $0.decision != .pending && $0.conflict == nil }
-    }
+    @Environment(TrainingSyncController.self) private var sync
 
     var body: some View {
-        HealthV5DetailContainer(
-            title: "Review queue",
-            subtitle: "Workout matches and source choices",
-            whyMetric: nil,
-            wide: wide,
-            onDismiss: onDismiss
-        ) {
-            HealthV5ChamferCard(borderColor: HealthV5Colors.accentBorder, background: HealthV5Colors.surface, padding: 12) {
-                Text("Nothing is deleted: Original recordings stay saved. Changes here stay in sync with Today.")
-                    .font(.caption)
-                    .foregroundStyle(HealthV5Colors.text)
-                    .fixedSize(horizontal: false, vertical: true)
+        HealthV5DetailContainer(title: SyncCopy.review, subtitle: SyncCopy.reviewSubtitle,
+                                whyMetric: nil, wide: wide, onDismiss: onDismiss) {
+            Label(SyncCopy.reviewInfo, systemImage: "shield")
+                .font(.footnote).foregroundStyle(HealthV5Colors.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12).background(HealthV5Colors.neutralSubtle, in: RoundedRectangle(cornerRadius: 10))
+            if sync.queuedReview && snapshot.savedChoices.isEmpty {
+                saved
+            } else if snapshot.reviewWorkouts.isEmpty && snapshot.reviewConflicts.isEmpty {
+                Text(SyncCopy.nothingToReview).font(.subheadline).foregroundStyle(HealthV5Colors.secondary)
             }
-
-            // Ambiguous duplicate recordings
-            ForEach(conflictWorkouts) { workout in
-                if let conflict = workout.conflict {
-                    conflictCard(workout: workout, conflict: conflict)
-                }
-            }
-
-            // Unresolved matches between source recordings
-            if !vaultSyncConflicts.isEmpty {
-                Text("Workout matches (\(vaultSyncConflicts.count))")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(HealthV5Colors.secondary)
-
-                ForEach(vaultSyncConflicts) { conflict in
-                    vaultSyncConflictCard(conflict: conflict)
-                }
-            }
-
-            // Private iCloud replica mismatches (same-revision conflict; Mac vault remains authoritative)
-            if !replicaTriageItems.isEmpty {
-                Text("Private replica (\(snapshot.openReplicaTriageItems.count))")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(HealthV5Colors.secondary)
-
-                ForEach(replicaTriageItems) { item in
-                    replicaTriageCard(item: item)
-                }
-            }
-
-            // Pending duplicate workouts
-            Text("Needs review (\(pendingDuplicates.count))")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(HealthV5Colors.secondary)
-
-            if pendingDuplicates.isEmpty {
-                HealthV5ChamferCard(borderColor: HealthV5Colors.separator, background: HealthV5Colors.surface) {
-                    Text("No overlapping workouts waiting for review.")
-                        .font(.caption)
-                        .foregroundStyle(HealthV5Colors.secondary)
-                }
-            } else {
-                ForEach(pendingDuplicates) { workout in
-                    duplicateCard(workout: workout)
-                }
-            }
-
-            // Stale sync notices
-            if !staleAlerts.isEmpty {
-                Text("Sync notices (\(staleAlerts.count))")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(HealthV5Colors.secondary)
-
-                ForEach(staleAlerts, id: \.id) { stale in
-                    HealthV5ChamferCard(borderColor: HealthV5Colors.cautionBorder, background: HealthV5Colors.surface) {
-                        HealthV5AdaptiveRow(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("\(stale.sourceName) sync is out of date")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(HealthV5Colors.text)
-                                Text(stale.summary)
-                                    .font(.caption)
-                                    .foregroundStyle(HealthV5Colors.secondary)
-                            }
-                        } trailing: {
-                            HealthV5CompactActionButton(title: "Clear", emphasis: .secondary) {
-                                healthV5.dismissStaleAlert(id: stale.id)
-                            }
-                        }
+            ForEach(snapshot.reviewConflicts) { conflict in
+                if let merge = conflict.mergeChoice {
+                    card(a: conflict.acceptedDevice, b: conflict.incomingDevice,
+                         queued: snapshot.savedChoices.contains(conflict.id)) {
+                        recording(conflict.acceptedDevice, merge == .keepAccepted ? SyncCopy.merge : SyncCopy.keepSeparate)
+                        recording(conflict.incomingDevice, merge == .applyIncoming ? SyncCopy.merge : SyncCopy.keepSeparate)
+                    } choose: { combine in
+                        let other: VaultChoice = merge == .keepAccepted ? .applyIncoming : .keepAccepted
+                        Task { await healthV5.resolveVaultSyncConflict(conflict, choice: combine ? merge : other) }
                     }
                 }
             }
-
-            // Combined & resolved workouts
-            if !settledWorkouts.isEmpty {
-                Text("Combined & resolved")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(HealthV5Colors.secondary)
-
-                ForEach(settledWorkouts) { workout in
-                    HealthV5ChamferCard(borderColor: HealthV5Colors.separator, background: HealthV5Colors.surface) {
-                        HealthV5AdaptiveRow(spacing: 10) {
-                            Button {
-                                onSelectRoute?(.workout(workout.id))
-                            } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(workout.title)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(HealthV5Colors.text)
-                                    Text(settledSubtitle(for: workout))
-                                        .font(.caption)
-                                        .foregroundStyle(HealthV5Colors.secondary)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        } trailing: {
-                            if workout.canUndo {
-                                Button("Undo") {
-                                    healthV5.undoCanonicalWorkout(id: workout.id)
-                                }
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(HealthV5Colors.accent)
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("healthv5.triage.undo.\(workout.id)")
-                            } else {
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(HealthV5Colors.control)
-                            }
-                        }
+            ForEach(snapshot.reviewWorkouts) { workout in
+                let a = device(workout.conflict?.localDeviceName ?? workout.recordings[0].sourceName)
+                let b = device(workout.conflict?.remoteDeviceName ?? workout.recordings[1].sourceName)
+                card(a: a, b: b, queued: false) {
+                    ForEach(Array(workout.recordings.enumerated()), id: \.offset) { index, rec in
+                        recording(index == 0 ? a : index == 1 ? b : device(rec.sourceName),
+                                  rec.windowSummary + " · " + rec.durationSummary)
                     }
-                }
-            }
-        }
-    }
-
-    private func vaultSyncConflictCard(conflict: VaultConflict) -> some View {
-        let cols = Array(
-            repeating: GridItem(.flexible(), spacing: 8),
-            count: dynamicTypeSize.isAccessibilitySize ? 1 : 2
-        )
-
-        return HealthV5ChamferCard(
-            borderColor: HealthV5Colors.dangerBorder,
-            background: HealthV5Colors.surface
-        ) {
-            VStack(alignment: .leading, spacing: 10) {
-                HealthV5AdaptiveRow(spacing: 8) {
-                    Text("Possible duplicate workout")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(HealthV5Colors.danger)
-                } trailing: {
-                    HealthV5StatusTag(text: "Needs review", tone: .danger)
-                }
-
-                Text(conflict.displayTitle)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(HealthV5Colors.text)
-
-                Text("These recordings may describe the same workout. Should they count as one?")
-                    .font(.caption)
-                    .foregroundStyle(HealthV5Colors.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                LazyVGrid(columns: cols, spacing: 8) {
-                    conflictChoiceBox(
-                        device: conflict.acceptedDevice,
-                        choice: conflict.acceptedLabel,
-                        selected: false
-                    )
-                    conflictChoiceBox(
-                        device: conflict.incomingDevice,
-                        choice: conflict.incomingLabel,
-                        selected: false
-                    )
-                }
-
-                WrapLayout(spacing: 8, lineSpacing: 8) {
-                    HealthV5CompactActionButton(
-                        title: "Keep \(conflict.acceptedLabel)",
-                        emphasis: .primary
-                    ) {
-                        Task {
-                            _ = await healthV5.resolveVaultSyncConflict(conflict, choice: .keepAccepted)
-                        }
-                    }
-                    .disabled(healthV5.vaultConflictActionBusy)
-                    .accessibilityIdentifier("healthv5.triage.vaultConflict.keepAccepted.\(conflict.conflictId)")
-
-                    HealthV5CompactActionButton(
-                        title: "Use \(conflict.incomingLabel)",
-                        emphasis: .secondary,
-                        minHeight: 44
-                    ) {
-                        Task {
-                            _ = await healthV5.resolveVaultSyncConflict(conflict, choice: .applyIncoming)
-                        }
-                    }
-                    .disabled(healthV5.vaultConflictActionBusy)
-                    .accessibilityIdentifier("healthv5.triage.vaultConflict.applyIncoming.\(conflict.conflictId)")
-                }
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("healthv5.triage.vaultConflict.\(conflict.conflictId)")
-    }
-
-    private func replicaTriageCard(item: HealthV5ReplicaTriageItem) -> some View {
-        let cols = Array(
-            repeating: GridItem(.flexible(), spacing: 8),
-            count: dynamicTypeSize.isAccessibilitySize ? 1 : 2
-        )
-
-        return HealthV5ChamferCard(
-            borderColor: item.isResolved ? HealthV5Colors.successBorder : HealthV5Colors.dangerBorder,
-            background: HealthV5Colors.surface
-        ) {
-            VStack(alignment: .leading, spacing: 10) {
-                HealthV5AdaptiveRow(spacing: 8) {
-                    Text("Private replica mismatch")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(item.isResolved ? HealthV5Colors.success : HealthV5Colors.danger)
-                } trailing: {
-                    HealthV5StatusTag(
-                        text: item.isResolved ? "Aligned to vault" : "Vault confirmation",
-                        tone: item.isResolved ? .success : .danger
-                    )
-                }
-
-                Text("\(item.entityLabel) · Revision \(item.revision)")
-                    .font(.subheadline.weight(.bold).monospacedDigit())
-                    .foregroundStyle(HealthV5Colors.text)
-
-                Text("Your stored private iCloud copy differs from your Mac vault at revision \(item.revision). Nothing was overwritten and the replica cursor stayed unchanged. Your Mac vault remains authoritative.")
-                    .font(.caption)
-                    .foregroundStyle(HealthV5Colors.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                LazyVGrid(columns: cols, spacing: 8) {
-                    replicaCopyBox(
-                        title: "iCloud copy",
-                        value: item.iCloudCopy,
-                        highlighted: false,
-                        identifier: "healthv5.triage.replica.icloud.\(item.id)"
-                    )
-                    replicaCopyBox(
-                        title: "Mac vault copy",
-                        value: item.macVaultCopy,
-                        highlighted: item.isResolved,
-                        identifier: "healthv5.triage.replica.vault.\(item.id)"
-                    )
-                }
-
-                if let note = healthV5.replicaStatusNote, !item.isResolved {
-                    Text(note)
-                        .font(.caption)
-                        .foregroundStyle(HealthV5Colors.caution)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if item.isResolved {
-                    Text("Aligned to authoritative Mac vault · Local log unchanged.")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(HealthV5Colors.success)
-                } else {
-                    WrapLayout(spacing: 8, lineSpacing: 8) {
-                        HealthV5CompactActionButton(
-                            title: "Use Mac vault copy",
-                            emphasis: .primary
-                        ) {
-                            Task { await healthV5.confirmAuthoritativeVaultForReplica(itemID: item.id) }
-                        }
-                        .disabled(healthV5.replicaActionBusy)
-                        .accessibilityIdentifier("healthv5.triage.replica.useVault.\(item.id)")
-
-                        HealthV5CompactActionButton(
-                            title: "Recheck vault",
-                            emphasis: .secondary,
-                            minHeight: 44
-                        ) {
-                            Task { await healthV5.recheckReplicaTriageItem(itemID: item.id) }
-                        }
-                        .disabled(healthV5.replicaActionBusy)
-                        .accessibilityIdentifier("healthv5.triage.replica.recheck.\(item.id)")
-                    }
-                }
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(
-            HealthV5Accessibility.replicaTriageItemLabel(
-                entityLabel: item.entityLabel,
-                revision: item.revision,
-                isResolved: item.isResolved
-            )
-        )
-        .accessibilityIdentifier("healthv5.triage.replica.\(item.id)")
-    }
-
-    private func replicaCopyBox(
-        title: String,
-        value: String,
-        highlighted: Bool,
-        identifier: String
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(highlighted ? HealthV5Colors.success : HealthV5Colors.secondary)
-            Text(value)
-                .font(.caption)
-                .foregroundStyle(HealthV5Colors.text)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(10)
-        .background(
-            highlighted ? HealthV5Colors.successSubtle : HealthV5Colors.raised,
-            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(highlighted ? HealthV5Colors.successBorder : HealthV5Colors.separator, lineWidth: 1)
-        )
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier(identifier)
-    }
-
-    private func conflictCard(workout: HealthV5CanonicalWorkout, conflict: HealthV5OfflineConflict) -> some View {
-        let cols = Array(
-            repeating: GridItem(.flexible(), spacing: 8),
-            count: dynamicTypeSize.isAccessibilitySize ? 1 : 2
-        )
-
-        return HealthV5ChamferCard(
-            borderColor: conflict.isResolved ? HealthV5Colors.successBorder : HealthV5Colors.dangerBorder,
-            background: HealthV5Colors.surface
-        ) {
-            VStack(alignment: .leading, spacing: 10) {
-                HealthV5AdaptiveRow(spacing: 8) {
-                    Text("Possible duplicate workout")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(conflict.isResolved ? HealthV5Colors.success : HealthV5Colors.danger)
-                } trailing: {
-                    HealthV5StatusTag(
-                        text: conflict.isResolved ? "Resolved" : "Needs review",
-                        tone: conflict.isResolved ? .success : .danger
-                    )
-                }
-
-                Text(workout.title)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(HealthV5Colors.text)
-
-                Text("These recordings may describe the same workout. Should they count as one?")
-                    .font(.caption)
-                    .foregroundStyle(HealthV5Colors.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                LazyVGrid(columns: cols, spacing: 8) {
-                    conflictChoiceBox(
-                        device: conflict.localDeviceName,
-                        choice: conflict.localChoiceLabel,
-                        selected: conflict.isResolved && workout.decision == conflict.localDecision
-                    )
-                    conflictChoiceBox(
-                        device: conflict.remoteDeviceName,
-                        choice: conflict.remoteChoiceLabel,
-                        selected: conflict.isResolved && workout.decision == conflict.remoteDecision
-                    )
-                }
-
-                if workout.recordings.count > 1 {
-                    HealthV5RichnessDisclosure(
-                        recordings: workout.recordings,
-                        identifier: "healthv5.triage.conflict.why.\(workout.id)"
-                    )
-                }
-
-                if conflict.isResolved {
-                    HealthV5AdaptiveRow(spacing: 8) {
-                        let chosen = workout.decision == conflict.localDecision
-                            ? "\(conflict.localDeviceName) (\(conflict.localChoiceLabel))"
-                            : "\(conflict.remoteDeviceName) (\(conflict.remoteChoiceLabel))"
-                        Text("Using \(chosen) · Originals saved.")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(HealthV5Colors.success)
-                    } trailing: {
-                        Button("Undo") {
-                            healthV5.undoCanonicalWorkout(id: workout.id)
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(HealthV5Colors.accent)
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("healthv5.triage.conflict.undo")
-                    }
-                } else {
-                    WrapLayout(spacing: 8, lineSpacing: 8) {
-                        HealthV5CompactActionButton(
-                            title: "Use \(conflict.localDeviceName) (\(conflict.localChoiceLabel))",
-                            emphasis: .primary
-                        ) {
-                            healthV5.resolveOfflineConflict(workoutID: workout.id, keepLocal: true)
-                        }
-                        .accessibilityIdentifier("healthv5.triage.conflict.keepLocal")
-
-                        HealthV5CompactActionButton(
-                            title: "Use \(conflict.remoteDeviceName) (\(conflict.remoteChoiceLabel))",
-                            emphasis: .secondary,
-                            minHeight: 44
-                        ) {
-                            healthV5.resolveOfflineConflict(workoutID: workout.id, keepLocal: false)
-                        }
-                        .accessibilityIdentifier("healthv5.triage.conflict.keepRemote")
-                    }
-                }
-            }
-        }
-    }
-
-    private func conflictChoiceBox(device: String, choice: String, selected: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(device)
-                .font(.caption)
-                .foregroundStyle(HealthV5Colors.secondary)
-            Text(choice)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(HealthV5Colors.text)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(
-            selected ? HealthV5Colors.successSubtle : HealthV5Colors.raised,
-            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(selected ? HealthV5Colors.successBorder : HealthV5Colors.separator, lineWidth: 1)
-        )
-    }
-
-    private func duplicateCard(workout: HealthV5CanonicalWorkout) -> some View {
-        let cols = Array(
-            repeating: GridItem(.flexible(), spacing: 8),
-            count: dynamicTypeSize.isAccessibilitySize ? 1 : 2
-        )
-
-        return HealthV5ChamferCard(borderColor: HealthV5Colors.cautionBorder, background: HealthV5Colors.surface) {
-            VStack(alignment: .leading, spacing: 10) {
-                HealthV5AdaptiveRow(spacing: 8) {
-                    Text(workout.title)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(HealthV5Colors.text)
-                } trailing: {
-                    HealthV5StatusTag(text: "Possible duplicate", tone: .caution)
-                }
-
-                LazyVGrid(columns: cols, spacing: 8) {
-                    ForEach(workout.recordings) { rec in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(rec.sourceName)
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(HealthV5Colors.text)
-                            Text("\(rec.windowSummary) · \(rec.durationSummary)")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(HealthV5Colors.secondary)
-                            Text(rec.metricsNote)
-                                .font(.caption2)
-                                .foregroundStyle(HealthV5Colors.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                        .background(HealthV5Colors.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                }
-
-                if workout.recordings.count > 1 {
-                    HealthV5RichnessDisclosure(
-                        recordings: workout.recordings,
-                        identifier: "healthv5.triage.why.\(workout.id)"
-                    )
-                }
-
-                WrapLayout(spacing: 8, lineSpacing: 8) {
-                    HealthV5CompactActionButton(title: "Merge duplicate", emphasis: .primary) {
+                } choose: { combine in
+                    if let conflict = workout.conflict {
+                        let localMerge = conflict.localDecision != .separate
+                        healthV5.resolveOfflineConflict(workoutID: workout.id, keepLocal: combine == localMerge)
+                    } else if combine {
                         healthV5.mergeCanonicalWorkout(id: workout.id)
-                    }
-                    .accessibilityIdentifier("healthv5.triage.merge.\(workout.id)")
-
-                    HealthV5CompactActionButton(title: "Keep separate", emphasis: .secondary, minHeight: 44) {
+                    } else {
                         healthV5.keepSeparateCanonicalWorkout(id: workout.id)
                     }
-                    .accessibilityIdentifier("healthv5.triage.separate.\(workout.id)")
                 }
             }
         }
     }
 
-    private func settledSubtitle(for workout: HealthV5CanonicalWorkout) -> String {
-        switch workout.decision {
-        case .merged:
-            let main = workout.primaryRecording?.sourceName ?? "Primary recording"
-            return "Merged · Main source: \(main)"
-        case .separate:
-            return "Kept as \(workout.recordings.count) separate entries"
-        case .pending:
-            return "Pending review"
+    private func device(_ name: String) -> String {
+        VaultConflict.deviceName(name) ?? SyncCopy.otherDevice
+    }
+
+    private var saved: some View {
+        Label(SyncCopy.choiceSaved, systemImage: "clock")
+            .foregroundStyle(HealthV5Colors.secondary).font(.footnote)
+            .frame(minHeight: 44)
+    }
+
+    private func recording(_ name: String, _ detail: String) -> some View {
+        Text(name + " · " + detail)
+            .font(.footnote).monospacedDigit()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8).background(HealthV5Colors.raised, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func card<Rows: View>(a: String, b: String, queued: Bool, @ViewBuilder rows: () -> Rows,
+                                  choose: @escaping (Bool) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(SyncCopy.duplicate).font(.headline)
+            Text(SyncCopy.duplicateBody(deviceA: a, deviceB: b))
+                .font(.footnote).foregroundStyle(HealthV5Colors.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            rows()
+            if queued {
+                saved
+            } else {
+                let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+                layout {
+                    ForEach([true, false], id: \.self) { merge in
+                        Button { choose(merge) } label: {
+                            Text(merge ? SyncCopy.merge : SyncCopy.keepSeparate)
+                                .font(.subheadline.weight(.semibold))
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .foregroundStyle(merge ? HealthV5Colors.onAccent : HealthV5Colors.text)
+                                .background(merge ? HealthV5Colors.accent : HealthV5Colors.raised,
+                                            in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier(merge ? "sync.merge" : "sync.keepSeparate")
+                    }
+                }.disabled(healthV5.vaultConflictActionBusy)
+            }
         }
+        .foregroundStyle(HealthV5Colors.text)
+        .padding(16)
+        .background(HealthV5Colors.surface, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(HealthV5Colors.separator))
     }
 }
