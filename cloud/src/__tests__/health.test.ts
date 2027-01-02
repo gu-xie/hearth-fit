@@ -8,11 +8,12 @@ const origin = "https://app.hearthfit.app";
 let dom: JSDOM;
 afterEach(() => dom?.window.close());
 
-async function visit(data: unknown) {
+async function visit(data: unknown, now?: number) {
   const app = createApp();
   const asset = async (path: string) => (await app.request(origin + path)).text();
   dom = new JSDOM(await asset("/"), { runScripts: "outside-only", url: origin });
   const { window } = dom;
+  if (now !== undefined) window.Date.now = () => now;
   const { document } = window;
   const root = document.querySelector("#app")!;
   const timers: Array<() => void> = [];
@@ -73,7 +74,7 @@ describe("read-only Health, Trends and Workouts", () => {
     expect(root.querySelector("h1")?.textContent).toBe("Health");
   });
 
-  it.each(["readiness", "resting", "hrv"])("opens the latest dated %s reading across a missing today", async metric => {
+  it.each(["resting", "hrv"])("opens the latest dated %s reading across a missing today", async metric => {
     const data = syntheticDashboard();
     Object.assign(data.report.days.at(-1)!, { [metric]: metric === "hrv" ? [] : null });
     const { root, click, calls } = await visit(data);
@@ -89,6 +90,45 @@ describe("read-only Health, Trends and Workouts", () => {
     expect(dom.window.localStorage.length).toBe(0);
     expect(dom.window.sessionStorage.length).toBe(0);
     expect(dom.window.document.cookie).toBe("");
+  });
+
+  it("keeps an older score in Trends without using it on Today", async () => {
+    const data = syntheticDashboard();
+    const date = "2026-10-15";
+    Object.assign(data.report.days.at(-1)!, { date, sleep:null, readiness:99 });
+    const {root,click,poll} = await visit(data,new Date(2026,9,15,16).getTime());
+    for (const key of ["readiness","sleep"]) {
+      expect(root.querySelector("."+key+" .big")?.textContent).toBe("–");
+      expect(root.querySelector("."+key)?.textContent).toContain("No sleep recorded last night");
+    }
+    click(".tile.readiness");
+    expect(root.querySelector(".plot")?.textContent).toContain("Latest");
+    click("nav button");
+    Object.assign(data.report.days.at(-1)!, { sleep:440, readiness:82 });
+    await poll(data);
+    expect(root.querySelector(".sleep .big")?.textContent).toBe("7h 20m");
+    expect(root.querySelector(".readiness .big")?.textContent).toBe("82");
+  });
+
+  it("expires Tonight at midnight while keeping the dated night open", async () => {
+    const {data,selected} = syntheticSleep();
+    const wake = new Date(2026,9,15,7,10);
+    const shift = wake.getTime() - selected.sleep_night.end_ms;
+    for (const interval of [selected.sleep_night,...selected.sleep_night.stages,...selected.sleep_naps]) {
+      interval.start_ms += shift;
+      interval.end_ms += shift;
+    }
+    const {root,click,next} = await visit(data,wake.getTime());
+    next({...data,report:selected});
+    click(".tile.sleep");
+    const bedtime = () => root.querySelector(".bedtime");
+    await vi.waitFor(()=>expect(bedtime()?.textContent).toBe("11:10 PM"));
+    expect(bedtime()?.parentElement?.textContent).toContain("7:10 AM");
+    dom.window.Date.now = () => new Date(wake.getFullYear(),wake.getMonth(),wake.getDate()+1).getTime();
+    dom.window.document.dispatchEvent(new dom.window.Event("visibilitychange"));
+    expect(bedtime()?.textContent).toBe("–");
+    expect(bedtime()?.parentElement?.textContent).toContain("No sleep recorded last night");
+    expect(root.querySelector(".goal > strong")?.textContent).toBe("92");
   });
 
   it("retains the current night on network loss and pause", async () => {
@@ -127,7 +167,7 @@ describe("read-only Health, Trends and Workouts", () => {
     const { root, click } = await visit(data);
     expect(root.querySelector(".steps .big")?.textContent).toBe("0");
     expect(root.querySelector(".strain .big")?.textContent).toBe("—");
-    expect(root.querySelector(".sleep")?.textContent).toContain("No completed sleep");
+    expect(root.querySelector(".sleep")?.textContent).toContain("No sleep recorded last night");
     click(".tile.hrv");
     const plots = root.querySelectorAll(".plot");
     expect(plots).toHaveLength(2);

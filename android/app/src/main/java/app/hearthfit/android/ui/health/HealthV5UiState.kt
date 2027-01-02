@@ -242,6 +242,7 @@ internal data class HealthV5UiState(
     val vaultConnected: Boolean = false,
     val lastSyncedLabel: String? = null,
     val sleepNights: SleepNights? = null,
+    val overnight: TodaySleep? = null,
     val skinTemperatureSupported: Boolean = true,
     val healthConnectDiagnostics: HealthConnectDiagnostics = HealthConnectDiagnostics(),
 ) {
@@ -357,7 +358,7 @@ internal data class HealthV5UiState(
         }
     }
 
-    val readinessScore: Int? get() = core.metrics?.readiness
+    val readinessScore: Int? get() = if (overnight != null) overnight.recovery else core.metrics?.readiness
     val readinessText: String get() = core.readinessText
     val readinessMissingReason: String?
         get() = if (readinessScore == null) emptyReadinessReason() else null
@@ -385,6 +386,7 @@ internal data class HealthV5UiState(
 
     val resolvedBedtimeLabel: String?
         get() = when {
+            overnight != null -> HealthV5Copy.computeBedtimeLabel(overnight.wake, core.goalMinutes)
             core.missingPermission -> null
             bedtimeTimeLabel != null -> bedtimeTimeLabel
             travelNotice != null -> travelNotice.bedtimeLabel(wakeMinuteOfDay, core.goalMinutes)
@@ -392,8 +394,9 @@ internal data class HealthV5UiState(
         }
 
     val bedtimeSurfaceSubtitle: String
-        get() = HealthV5Copy.bedtimeSurfaceSubtitle(
-            missingPermission = core.missingPermission,
+        get() = if (overnight != null && overnight.night == null) app.hearthfit.core.MISSING_LAST_NIGHT
+        else HealthV5Copy.bedtimeSurfaceSubtitle(
+            missingPermission = overnight == null && core.missingPermission,
             hasWakeTime = wakeTimeLabel != null || resolvedBedtimeLabel != null,
             isTraveling = travelNotice != null || edgeDayMode == EdgeDayMode.Travel,
         )
@@ -1305,7 +1308,7 @@ internal data class HealthV5UiState(
         val mergedDay = mergeLocalHealthDay(
             existing = core.day,
             local = snapshot.todayDay,
-            applyTodayReadings = snapshot.referenceDate == scoreDate || core.day == null,
+            applyTodayReadings = snapshot.referenceDate == scoreDate,
         )
 
         val mergedTrendPoints = mergeLocalTrendPoints(
@@ -1417,11 +1420,8 @@ private fun mergeLocalHealthDay(
     local: HealthDay?,
     applyTodayReadings: Boolean,
 ): HealthDay? {
-    if (local == null) return existing
-    if (existing == null) {
-        return local
-    }
-    if (!applyTodayReadings) return existing
+    if (!applyTodayReadings || local == null) return existing
+    if (existing == null) return local
 
     // Keep HRV methods strictly separated (RMSSD never merges into SDNN);
     // authoritative Vault values win for any identical (deviceId, method) key.

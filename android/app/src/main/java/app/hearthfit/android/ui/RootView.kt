@@ -93,7 +93,6 @@ import app.hearthfit.android.ui.health.HealthLayout
 import app.hearthfit.android.ui.health.HealthPage
 import app.hearthfit.android.ui.health.HealthSession
 import app.hearthfit.android.ui.health.HealthType
-import app.hearthfit.android.ui.health.HealthV5Copy
 import app.hearthfit.android.ui.health.HealthV5FeedMeta
 import app.hearthfit.android.ui.health.HealthV5Screen
 import app.hearthfit.android.ui.health.HealthV5UiState
@@ -101,6 +100,8 @@ import app.hearthfit.android.ui.health.LocalOpenSleep
 import app.hearthfit.android.ui.health.SleepDetail
 import app.hearthfit.android.ui.health.localSleepDays
 import app.hearthfit.android.ui.health.sleepNights
+import app.hearthfit.android.ui.health.forToday
+import app.hearthfit.android.ui.today.rememberTodayTime
 import app.hearthfit.android.ui.onboarding.OnboardingV2FlowView
 import app.hearthfit.android.ui.onboarding.OnboardingV2Path
 import app.hearthfit.android.ui.onboarding.OnboardingV2Store
@@ -521,7 +522,7 @@ internal fun RootView(
     var localSleepRevision by remember { mutableIntStateOf(0) }
     val sleepApp = (context.applicationContext as? HearthFitApplication)?.takeIf { initialHealthUi == null }
     val history = sleepApp?.history?.state?.collectAsState()?.value
-    LaunchedEffect(history?.paired, history?.days, history?.syncedAtMs, history?.paused, localSleepRevision,
+    LaunchedEffect(clock.zone, history?.paired, history?.days, history?.syncedAtMs, history?.paused, localSleepRevision,
         healthUi.scoreDate, healthUi.core.goalMinutes, healthState.diagnostics.grantedPermissions) {
         if (sleepApp == null || history == null) return@LaunchedEffect
         val goal = healthUi.core.goalMinutes
@@ -531,20 +532,28 @@ internal fun RootView(
         val (book, skin) = withContext(Dispatchers.IO) {
             val adapter = sleepApp.healthConnectAdapter
             val supportsSkin = adapter.available && adapter.detectFeatureSupport().skinTemperature
-            val days = when {
-                history.syncedAtMs != null || history.days.any { it.sleep != null } -> history.days.mapNotNull { it.sleep }
-                HealthConnectReadSet.READ_SLEEP in granted -> {
-                    val local = sleepApp.localHealthStore
-                    val permitted = HealthConnectReadSet.SHIP_LIST_TYPES.filter { it.permission in granted }.map { it.typeKey }.toSet()
-                    runCatching {
-                        local.sleepSessions().localSleepDays(now, goal) { start, end, consume ->
-                            local.sleepSignals(start, end, permitted, consume)
-                        }.takeIf { it.isNotEmpty() || localSleepRevision > 0 }
-                    }.getOrNull()
-                }
-                else -> null
-            }
-            days?.let { sleepNights(it, today, now.toEpochMilli(), goal, history.syncedAtMs, history.paused) } to supportsSkin
+            val synced = history.days.mapNotNull { it.sleep }
+            val localDays = if (HealthConnectReadSet.READ_SLEEP in granted) {
+                val local = sleepApp.localHealthStore
+                val permitted = HealthConnectReadSet.SHIP_LIST_TYPES.filter { it.permission in granted }.map { it.typeKey }.toSet()
+                runCatching {
+                    val sessions = local.sleepSessions()
+                    // Synced history owns prior days. A sync timestamp says nothing about today's coverage.
+                    val input = if (synced.isEmpty()) sessions else sessions.copy(sleep = sessions.sleep.filterValues {
+                        Instant.parse(it.endTimeIso).atZone(clock.zone).toLocalDate() == today
+                    })
+                    input.localSleepDays(now, goal, clock.zone) { start, end, consume ->
+                        local.sleepSignals(start, end, permitted, consume)
+                    }
+                }.getOrNull()
+            } else null
+            val days = synced + localDays.orEmpty()
+            val readiness = history.days.mapNotNull { day ->
+                day.summary?.readiness?.let { LocalDate.parse(day.date) to it }
+            }.toMap()
+            days.takeIf { it.isNotEmpty() || localDays != null && localSleepRevision > 0 }?.let {
+                sleepNights(it, today, now.toEpochMilli(), goal, history.syncedAtMs, history.paused, readiness)
+            } to supportsSkin
         }
         healthUi = healthUi.copy(sleepNights = book, skinTemperatureSupported = skin)
     }
@@ -933,6 +942,9 @@ internal fun RootView(
             else -> defaultDayPhase(clock)
         }
         healthUi = nextUi.copy(
+            overnight = null,
+            wakeMinuteOfDay = healthUi.wakeMinuteOfDay,
+            wakeTimeLabel = healthUi.wakeTimeLabel,
             dayPhase = effectiveDayPhase,
             core = healthUi.core,
             vaultConflicts = healthUi.vaultConflicts,
@@ -1443,21 +1455,13 @@ internal fun RootView(
                     // Shared v5 modal sheets accessible from Today Day Rail
                     if (selectedTab == AppTab.Today) {
                         if (healthUi.showBedtimeSheet) {
+                            val time = rememberTodayTime(clock)
                             BedtimeGoalSheet(
-                                state = healthUi,
+                                state = healthUi.forToday(time.instant, time.zone),
                                 onDismiss = { onUiChange(healthUi.dismissBedtimeSheet()) },
                                 onSetSleepGoalMinutes = { minutes ->
                                     onCoreChange { it.setGoal(minutes) }
-                                    val updatedBedtime = HealthV5Copy.computeBedtimeLabel(
-                                        wakeMinuteOfDay = healthUi.wakeMinuteOfDay,
-                                        sleepGoalMinutes = minutes,
-                                        tzShiftHours = healthUi.travelNotice?.offsetHours ?: 0,
-                                    )
-                                    onUiChange(
-                                        healthUi.dismissBedtimeSheet()
-                                            .copy(bedtimeTimeLabel = updatedBedtime)
-                                            .withToast("Sleep goal updated"),
-                                    )
+                                    onUiChange(healthUi.dismissBedtimeSheet().withToast("Sleep goal updated"))
                                 },
                             )
                         }
@@ -1494,8 +1498,9 @@ internal fun RootView(
             CardioHost(store, healthUi, mainContent)
             sleepEntry?.let { entry ->
                 FullScreenSheetContainer(onDismiss = { sleepEntry = null }) {
+                    val time = rememberTodayTime(clock)
                     SleepDetail(
-                        state = healthUi,
+                        state = healthUi.forToday(time.instant, time.zone),
                         entry = selectedTab.name,
                         initialDate = entry.takeUnless { it == "latest" },
                         onBack = { sleepEntry = null },

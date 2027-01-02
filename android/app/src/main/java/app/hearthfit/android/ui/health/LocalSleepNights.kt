@@ -17,6 +17,9 @@ private fun deviceClass(kind: String) = when (kind) {
 
 private fun String.millis() = Instant.parse(this).toEpochMilli()
 
+internal fun isLocalMainSleep(minutes: Int, wake: LocalTime): Boolean =
+    minutes >= 180 && wake in LocalTime.of(3, 0)..LocalTime.of(13, 0)
+
 // Reuse the app's existing overlap selection. The presentation never feeds readiness or upload.
 internal fun LocalHealthConnectStoreData.localSleepDays(
     now: Instant, goal: Int, zone: ZoneId = ZoneId.systemDefault(),
@@ -34,8 +37,7 @@ internal fun LocalHealthConnectStoreData.localSleepDays(
     val devices = mutableMapOf<LocalDate, String>()
     return sleepEntries(records).groupBy { it.primary.wake().toLocalDate() }.toSortedMap().map { (date, entries) ->
         val main = entries.filter {
-            it.primary.asleepMinutes >= 180 &&
-                it.primary.wake().toLocalTime() in LocalTime.of(3, 0)..LocalTime.of(13, 0)
+            isLocalMainSleep(it.primary.asleepMinutes, it.primary.wake().toLocalTime())
         }.maxByOrNull { it.primary.asleepMinutes }
         val winner = main?.let { sleep.getValue(it.primary.id) }
 

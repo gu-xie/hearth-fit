@@ -190,8 +190,10 @@ final class SleepReportUITests: XCTestCase {
     func testEntryPoints() {
         let today = launch("late", tab: "today", detail: false)
         tap(today.buttons["today.ring.sleep"], in: today)
-        XCTAssertTrue(today.staticTexts["Last night hasn't synced yet"].waitForExistence(timeout: 5))
-        XCTAssertTrue(today.staticTexts["sleep.date"].label.contains("14"))
+        let stamp = today.staticTexts["today.ringDetail.timestamp"]
+        XCTAssertTrue(stamp.waitForExistence(timeout: 5))
+        XCTAssertEqual(stamp.label, "No sleep recorded last night")
+        XCTAssertFalse(today.staticTexts["sleep.date"].exists)
         today.terminate()
         let health = launch(detail: false)
         tap(health.buttons["healthv5.open.sleep"], in: health)

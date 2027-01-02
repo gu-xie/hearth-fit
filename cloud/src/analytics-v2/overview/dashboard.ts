@@ -1,4 +1,7 @@
+import { TODAY_SLEEP_JS } from "../../routes/todaySleep";
+
 export const DASHBOARD_VIEWS_JS = String.raw`
+${TODAY_SLEEP_JS}
 function priorMedian(read) {
   const start=offset(today,-28);
   const values=days.filter(d=>d.date<today && d.date>=start)
@@ -12,7 +15,7 @@ function baseline(key) {
   if (Number.isFinite(projected?.median)) return projected.median;
   return priorMedian(day=>day[key]);
 }
-function dial(key,name,value,max) {
+function dial(key,name,value,max,missing=false) {
   const format=key==="sleep"?duration:num;
   const ring=svg("svg",{viewBox:"0 0 92 92",width:88,height:88,"aria-hidden":"true"});
   const circle={cx:46,cy:46,r:39,fill:"none","stroke-width":6.5,pathLength:100};
@@ -23,11 +26,12 @@ function dial(key,name,value,max) {
     transform:"rotate(-90 46 46)"}));
   const med=baseline(key);
   const diff=known && med!=null ? Math.round(value)-Math.round(med):0;
-  const caption=med==null?"Building baseline":(diff>0?"▲ ":diff<0?"▼ ":"◆ ")+format(med)+" · 28d";
+  const display=missing?"–":format(value);
+  const caption=missing?noLastNight:med==null?"Building baseline":(diff>0?"▲ ":diff<0?"▼ ":"◆ ")+format(med)+" · 28d";
   const button=btn("",()=>go({view:key==="sleep"?"sleep":"recovery"}),"ov-dial ov-"+key);
-  button.append(box("ov-circle",ring,box("",el("strong","",format(value)),el("small","",name))),
+  button.append(box("ov-circle",ring,box("",el("strong","",display),el("small","",name))),
     el("span",diff>0?"ov-up":diff<0?"ov-down":"",caption));
-  button.setAttribute("aria-label",name+" "+format(value)+", 28-day median "+format(med));
+  button.setAttribute("aria-label",name+" "+display+", "+(missing?noLastNight:"28-day median "+format(med)));
   return button;
 }
 function suggestion() {
@@ -53,11 +57,13 @@ function cell(date,compact=false) {
   return button;
 }
 function ribbon() {
-  const d=dayMap.get(today) || {};
-  const r=d.readiness;
+  const date=wakeDate();
+  const d=dayMap.get(date) || {};
+  const overnight=overnightDay(report);
+  const r=overnight?.readiness;
   const verdict=d.day_off?"Time to recover":r==null?"Follow your usual plan":
     r>=75?"Good day to train hard":r>=55?"Good day for steady training":"Lighter day suggested";
-  const head=box("ov-row",label("Today · "+weekday(today)+" "+full(today)));
+  const head=box("ov-row",label("Today · "+weekday(date)+" "+full(date)));
   const toggle=btn((collapsed?"Expand":"Collapse")+" Today "+(collapsed?"▾":"▴"),()=>{
     collapsed=!collapsed;
     section.replaceWith(ribbon());
@@ -67,7 +73,8 @@ function ribbon() {
   const section=box("ov-ribbon",head);
   if (collapsed) {
     head.append(el("span","ov-compact","Training estimate: "),el("strong","ov-compact",verdict),
-      el("span","ov-compact","Recovery "+num(r)+" · Strain "+num(d.strain)+" · Sleep "+duration(d.sleep)),toggle);
+      el("span","ov-compact",overnight ? "Recovery "+num(r)+" · Strain "+num(d.strain)+" · Sleep "+duration(overnight.sleep)
+        : "Recovery – · Sleep – · "+noLastNight+" · Strain "+num(d.strain)),toggle);
     return section;
   }
   head.append(toggle);
@@ -81,15 +88,15 @@ function ribbon() {
   const evidence=[hrv?"HRV "+num(hrv.value)+" ms"+difference(hrv.value,
     day=>day.hrv?.find(h=>h.series===hrv.series)?.value):"",
     d.resting!=null?"resting HR "+num(d.resting)+" bpm"+difference(d.resting,day=>day.resting):"",
-    d.sleep!=null?duration(d.sleep)+" asleep":""].filter(Boolean).join(", ");
+    overnight?duration(overnight.sleep)+" asleep":""].filter(Boolean).join(", ");
   const intro=box("ov-intro",label("Training estimate"),el("h2","",verdict),sub(evidence));
-  if (r==null) {
+  if (overnight && r==null) {
     const count=days.filter(day=>day.date<=today && day.date>=offset(today,-27) && day.sleep!=null).length;
     if (count<7) intro.append(sub("●".repeat(count)+"○".repeat(7-count)+"  "+count+"/7 nights for your baseline"));
   }
   const target=r==null?60:r>=80?85:r>=65?70:r>=40?50:30;
-  const rings=box("ov-rings",dial("readiness","Recovery",r,100),dial("strain","Strain",d.strain,target),
-    dial("sleep","Sleep",d.sleep,report.sleep_goal_minutes || 480));
+  const rings=box("ov-rings",dial("readiness","Recovery",r,100,!overnight),dial("strain","Strain",d.strain,target),
+    dial("sleep","Sleep",overnight?.sleep,report.sleep_goal_minutes || 480,!overnight));
   const week=box("ov-week");
   for(let n=0;n<7;n++) week.append(cell(offset(sunday(today),n),true));
   rove(week,[...week.querySelectorAll("button:enabled")]);

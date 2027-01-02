@@ -14,7 +14,7 @@ final class TodayTimelineUITests: XCTestCase {
         app.launchEnvironment["HEARTH_TEST_APPEARANCE"] = appearance
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launchArguments += ["-healthv5-skip-setup", "-healthv5-tab", "today"]
-        app.launchArguments += ["-healthv5-state", state]
+        app.launchArguments += ["-healthv5-state", state, "-sleep-fixture", state == "day1" ? "empty" : "normal"]
         if let clock {
             app.launchArguments += ["-healthv5-clock", clock]
         }
@@ -52,11 +52,8 @@ final class TodayTimelineUITests: XCTestCase {
                     let ring = app.buttons["today.ring." + kind]
                     XCTAssertTrue(ring.isHittable)
                     if state == "day1" {
-                        XCTAssertTrue(ring.label.contains("unavailable"), ring.label)
+                        XCTAssertTrue(ring.label.contains(kind == "strain" ? "unavailable" : "No sleep recorded last night"), ring.label)
                     }
-                }
-                if state == "day1" {
-                    XCTAssertTrue(app.buttons["today.ring.recovery"].label.contains("Day 1 of 7"))
                 }
                 capture("today-" + theme + "-" + state)
                 app.terminate()

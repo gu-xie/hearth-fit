@@ -243,6 +243,7 @@ function mountOverviewScreen(root, report, slots) {
   listen(dock,"change",inspector);
   sync(false);
   render();
+  watchWakeDate(render,life.signal);
   return destroy;
 }
 `;

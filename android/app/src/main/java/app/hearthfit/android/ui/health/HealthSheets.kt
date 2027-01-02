@@ -94,6 +94,7 @@ internal fun BedtimeGoalSheet(
         draftGoalMinutes,
     ) {
         when {
+            state.overnight != null -> HealthV5Copy.computeBedtimeLabel(state.overnight.wake, draftGoalMinutes)
             state.core.missingPermission -> null
             state.travelNotice != null -> state.travelNotice.bedtimeLabel(state.wakeMinuteOfDay, draftGoalMinutes)
             else -> HealthV5Copy.computeBedtimeLabel(state.wakeMinuteOfDay, draftGoalMinutes)
@@ -183,7 +184,7 @@ internal fun BedtimeGoalSheet(
                         modifier = Modifier.align(Alignment.CenterVertically),
                     )
                     BedtimeTokenPill(
-                        timeText = previewBedtime ?: "—",
+                        timeText = previewBedtime ?: "–",
                         testTag = "health.bedtimeSheet.time",
                     )
                 }

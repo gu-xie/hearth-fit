@@ -121,10 +121,12 @@ function sleepView() {
       }
       right.append(other);
     }
-    if (night && goal && date === newest?.date) {
+    if (goal && (view.night === "latest" || date === wakeDate())) {
+      const selected = lastNight([night],goal);
+      const localClock = minutes => clock(minutes * minute,0);
       const tonight = card("Tonight","Wake time − goal");
-      tonight.append(text(clock(night.end_ms-goal*minute,night.end_zone_offset_sec),"bedtime mono"),
-        text("Based on "+clock(night.end_ms,night.end_zone_offset_sec)+" wake and "+ms(goal*minute)+" sleep goal."));
+      tonight.append(text(selected ? localClock(selected.bedtime) : "–","bedtime mono"),
+        text(selected ? "Based on "+localClock(selected.wake)+" wake and "+ms(goal*minute)+" sleep goal." : noLastNight));
       right.append(tonight);
     }
     const note = card();

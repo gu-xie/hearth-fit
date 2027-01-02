@@ -1523,6 +1523,7 @@ final class HealthV5Store {
     private let usesLiveSystemClock: Bool
     private let fixedCalendar: Calendar?
     var snapshot: HealthV5Snapshot
+    private(set) var readinessDay: String?
     var sleepHistory = SleepHistory()
     var sleepDestination: SleepDestination?
     var trendsRepository: any HealthV5TrendsRepository
@@ -1761,6 +1762,7 @@ final class HealthV5Store {
             sleepGoalMinutes: sleepGoalMins,
             calendar: effectiveCalendar
         )
+        readinessDay = currentDayKey(at: targetDate)
         snapshot.readiness = readiness.readinessInput
         if let rhrBpm = readiness.rhrBpm {
             snapshot.rhr = HealthV5RHRReading(
@@ -1799,6 +1801,7 @@ final class HealthV5Store {
     }
 
     func clearVaultTrendsForUnpair() {
+        readinessDay = nil
         sleepHistory = SleepHistory()
         trendsRepository = EmptyHealthV5TrendsRepository()
         trendsLoadState = .unpaired
@@ -3048,6 +3051,7 @@ extension HealthV5Store {
 
         if let state = HealthV5DebugLaunch.debugState(in: arguments) {
             snapshot = HealthV5DebugFixtures.snapshot(for: state)
+            readinessDay = currentDayKey()
             trendsRepository = HealthV5DebugFixtures.trendsRepository(for: state)
             trendsLoadState = snapshot.connection == .notLinked ? .unpaired : .idle
             usesDebugFixture = true
