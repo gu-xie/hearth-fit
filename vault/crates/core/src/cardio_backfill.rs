@@ -926,7 +926,11 @@ pub fn run_cardio_workout_backfill_on_conn(conn: &Connection) -> Result<CardioBa
 }
 
 pub fn run_cardio_workout_backfill(db: &mut Database) -> Result<CardioBackfillReport> {
-    run_cardio_workout_backfill_on_conn(db.conn())
+    let tx = db.conn_mut().transaction()?;
+    let report = run_cardio_workout_backfill_on_conn(&tx)?;
+    crate::dedupe_bridge::sync_in_transaction(&tx)?;
+    tx.commit()?;
+    Ok(report)
 }
 
 #[cfg(test)]

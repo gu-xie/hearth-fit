@@ -784,13 +784,17 @@ async fn pair_complete(
     let token_hash = sha256_hex(raw_token.as_bytes());
     let now_iso = now.to_rfc3339();
 
-    if let Err(e) = db.conn().execute(
+    let tx = match db.conn().unchecked_transaction() {
+        Ok(tx) => tx,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()),
+    };
+    if let Err(e) = tx.execute(
         "UPDATE pairing_sessions SET consumed_at = ?1 WHERE code_hash = ?2",
         params![now_iso, code_hash],
     ) {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string());
     }
-    if let Err(e) = db.conn().execute(
+    if let Err(e) = tx.execute(
         "INSERT INTO devices (id, ecosystem, device_tier, display_name, watch_name, api_token_hash, e2ee_public_key_hex, revoked_at, last_ack_at, created_at)
          VALUES (?1, ?2, 'phone', ?3, ?4, ?5, ?6, NULL, ?7, ?7)
          ON CONFLICT(id) DO UPDATE SET
@@ -811,6 +815,9 @@ async fn pair_complete(
             now_iso
         ],
     ) {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string());
+    }
+    if let Err(e) = pulsebridge_core::canonical_v1::commit_devices(tx) {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string());
     }
     let _ = db.append_audit(

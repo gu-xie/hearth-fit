@@ -87,13 +87,6 @@ fn web_key(scope: &str, workout: &CanonicalWorkout) -> String {
     format!("wk_{}", hex::encode(&digest[..16]))
 }
 
-fn preference(db: &Database, name: &str) -> Result<Option<i64>> {
-    let value: Option<String> = db.conn().query_row(
-        "SELECT (SELECT value_json FROM training_preferences WHERE pref_key=?1 ORDER BY revision DESC, updated_at DESC LIMIT 1)",
-        [name], |row| row.get(0))?;
-    Ok(value.and_then(|s| s.parse().ok()))
-}
-
 // Resolve the selected gym inside the Vault. IDs, gym names and the rest of
 // HealthSettings never enter the report. Missing preferences stay unknown.
 fn display_units(db: &Database) -> Result<Value> {
@@ -122,25 +115,6 @@ fn display_units(db: &Database) -> Result<Value> {
         break;
     }
     Ok(json!({"weight":weight,"distance":distance}))
-}
-
-// Mirror ResolvedMaxHeartRate. Only the resulting zone ceiling is public.
-fn max_heart_rate(db: &Database) -> Result<u16> {
-    let custom = preference(db, "max_heart_rate_bpm")?;
-    let age = preference(db, "age_years")?.filter(|age| (10..=110).contains(age));
-    let profile: Option<String> = db.conn().query_row(
-        "SELECT (SELECT value_json FROM training_preferences WHERE scope='strength_profile' AND pref_key='default')",
-        [],|r|r.get(0))?;
-    let band = profile
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|p| match p["age"].as_str()? {
-            "Under 18" => Some(16),
-            "18–39" => Some(29),
-            "40–59" => Some(50),
-            "60+" => Some(65),
-            _ => None,
-        });
-    Ok(effort::max_hr(custom, age.or(band)))
 }
 
 struct Entry {
@@ -257,8 +231,8 @@ impl Projection {
         data_version: i64,
     ) -> Result<Self> {
         let today = date_from_timestamp_ms(now, offset);
-        let max_hr = max_heart_rate(db)?;
-        let goal = preference(db, "sleep_goal_minutes")?
+        let max_hr = crate::workout_effort::max_heart_rate(db.conn())?;
+        let goal = crate::workout_effort::preference(db.conn(), "sleep_goal_minutes")?
             .filter(|n| (360..=600).contains(n))
             .unwrap_or(480);
         let engine = load_dedupe_engine(db)?;
