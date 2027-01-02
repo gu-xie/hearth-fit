@@ -45,7 +45,7 @@ struct TodayPastTimelineSection: View {
         case .sleep: "moon.fill"
         case .cardioWorkout: "figure.run"
         case .strengthSession: "dumbbell.fill"
-        case .activityBlock, .steps: "figure.walk"
+        case .activityBlock, .lightActivity, .steps: "figure.walk"
         }
     }
 
@@ -54,12 +54,14 @@ struct TodayPastTimelineSection: View {
         case .sleep: HealthV5Colors.sleepRem
         case .cardioWorkout: HealthV5Colors.loadCardio
         case .strengthSession: HealthV5Colors.push
+        case .lightActivity: WeekActivity.rest.tint
         case .activityBlock, .steps: HealthV5Colors.loadSteps
         }
     }
 
     private func pastCardRow(_ card: TodayPastFeedCardModel) -> some View {
         let tint = nodeColor(for: card.kind)
+        let walk = card.kind == .lightActivity
         return HStack(alignment: .top, spacing: 10) {
             VStack(spacing: 0) {
                 ZStack {
@@ -82,7 +84,8 @@ struct TodayPastTimelineSection: View {
             .accessibilityHidden(true)
 
             Button {
-                if card.kind == .cardioWorkout, let id = card.workoutID.flatMap(UUID.init(uuidString:)),
+                if card.kind == .cardioWorkout || card.kind == .lightActivity,
+                   let id = card.workoutID.flatMap(UUID.init(uuidString:)),
                    let workout = store.health.workouts.first(where: { $0.id == id && $0.activity.isCardio }) {
                     navigation.open(workout, from: "today")
                 } else {
@@ -112,9 +115,9 @@ struct TodayPastTimelineSection: View {
                     }
 
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(card.title)
+                        Text(walk ? "◌ " + card.title : card.title)
                             .font(.subheadline.weight(.bold))
-                            .foregroundStyle(HealthV5Colors.text)
+                            .foregroundStyle(walk ? HealthV5Colors.secondary : HealthV5Colors.text)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 4)
                         if card.formattedStrainChip != nil {
@@ -166,8 +169,10 @@ struct TodayPastTimelineSection: View {
                 .padding(.horizontal, 13)
                 .padding(.vertical, 11)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(HealthV5Colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(HealthV5Colors.separator, lineWidth: 1))
+                .contentShape(Rectangle())
+                .background(walk ? Color.clear : HealthV5Colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(HealthV5Colors.separator, lineWidth: walk ? 0.5 : 1))
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("today.past.card.\(card.id)")

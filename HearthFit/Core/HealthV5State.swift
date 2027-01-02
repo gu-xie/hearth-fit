@@ -2927,6 +2927,11 @@ enum HealthV5DebugFixtures {
     private static func makeRestDaySnapshot() -> HealthV5Snapshot {
         var snap = makeNormalSnapshot()
         snap.isScheduledDayOff = true
+        snap.canonicalWorkouts = []
+        snap.activityLoad = HealthV5ActivityLoad(workouts: [
+            HealthV5WorkoutEffortItem(id: "rest-walk", title: "Walking", category: .cardio,
+                activeMinutes: 32, effortRating: 2, sourceName: "Health Connect", detailSummary: "2.6 km · 98 bpm")
+        ], steps: 3_900)
         snap.railWorkout = HealthV5RailWorkoutSummary(
             timeText: "Day Off",
             title: "Rest Day",

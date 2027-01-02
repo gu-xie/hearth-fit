@@ -55,7 +55,7 @@ struct CardioReportTests {
         let scenarios: [([Date: WeekDayReadings], WeekActivity?)] = [
             ([:], nil),
             ([today: .init(recovery: 39)], .rest),
-            ([earlier: .init(steps: 5000), previous: .init(steps: 5000)], .cardio),
+            ([earlier: .init(steps: 5000), previous: .init(steps: 5000)], .legs),
             ([earlier: .init(steps: 0), previous: .init(steps: 0)], .legs)
         ]
         for (readings, expected) in scenarios {

@@ -27,7 +27,7 @@ struct WeekActivityTests {
         let signals = [day(0): WeekDayReadings(steps: 0), day(-1): WeekDayReadings(steps: 8420)]
         let summary = WeekActivitySummary(at: day(0), now: day(0), sessions: [], imports: imports,
             readings: signals, nextSplit: .legs, calendar: calendar)
-        #expect(summary.days.map(\.kind) == [.strength, .cardio, .light, .mixed, .rest, .ahead, .ahead])
+        #expect(summary.days.map(\.kind) == [.strength, .cardio, .rest, .mixed, .rest, .ahead, .ahead])
         #expect(summary.days.map(\.minutes) == [50, 50, 28, 100, 0, 0, 0])
         #expect(summary.days[3].sessions.map(\.activity) == [.cardio, .fullBody])
         let mixed = summary.days[3]
@@ -55,8 +55,8 @@ struct WeekActivityTests {
             readings: [day(0): WeekDayReadings(steps: 0)], nextSplit: .legs, calendar: calendar)
         let rings = week.rings()
         #expect(week.suggestion == .legs)
-        #expect(rings.map(\.activity) == [nil, .cardio, .cardio, .fullBody, .rest, .legs, nil])
-        #expect(rings.map(\.glyph) == ["—", "♥", "◌", "✦", "☾", "▲", "—"])
+        #expect(rings.map(\.activity) == [nil, .cardio, .rest, .fullBody, .rest, .legs, nil])
+        #expect(rings.map(\.glyph) == ["—", "♥", "☾", "✦", "☾", "▲", "—"])
         #expect(rings[3].captions.map(\.activity) == rings[3].day.sessions.map(\.activity))
         #expect(rings[3].day.strengthActivity == .fullBody)
         #expect(rings[3].day.cardioActivity == .cardio)
@@ -71,19 +71,112 @@ struct WeekActivityTests {
         #expect(low.rings()[5].glyph == WeekActivity.rest.glyph)
     }
 
-    @Test func thresholdsAndGaps() {
-        let lift = WeekSession(activity: .push, name: "Push", minutes: 30, strain: 6)
-        func classify(_ strength: Double, _ cardio: Double) -> WeekDayKind {
-            WeekClassifier.classify(strength: strength, cardio: cardio, minutes: 30, sessions: [lift], readings: .init())
+    private func recordedDay(_ workouts: [HealthWorkout], steps: Int = 15_000) -> WeekActivityDay {
+        WeekActivitySummary(at: day(0), now: day(0), sessions: [], imports: workouts,
+            readings: [day(-1): .init(steps: steps, activeMinutes: 90)], nextSplit: .legs, calendar: calendar).days[3]
+    }
+
+    @Test func passiveStepsCannotDecideDayType() {
+        let steps = recordedDay([])
+        #expect(steps.kind == .rest)
+        #expect(steps.total == 15)
+        let ring = WeekRingModel(day: steps, suggestion: nil)
+        #expect(steps.cardioActivity == nil && steps.trainingStrain == 0)
+        #expect(ring.names == ["☾ Rest"] && ring.metric == "0 sets")
+        #expect(ring.walkNote == nil)
+        #expect(TodayTimelinePresentationBuilder.build(from: steps.timeline).hasRestActivity)
+        #expect(TodayTimelinePresentationBuilder.build(from: steps.timeline).dayKind == .rest)
+        #expect(recordedDay([workout(.strength, -1)]).kind == .strength)
+        #expect(recordedDay([workout(.other, -1)]).kind == .rest)
+        let empty = WeekActivitySummary(at: day(0), now: day(0), sessions: [], imports: [],
+            readings: [day(-1): .init(planned: true)], nextSplit: .legs, calendar: calendar)
+        #expect(empty.days[2].kind == .missing)
+        #expect(empty.days[3].kind == .planned)
+    }
+
+    @Test func walksStayInTimelineAndRetainLoad() {
+        var walk = workout(.walk, -1)
+        walk.title = "Walking"
+        walk.kilocalories = 125
+        let walks = recordedDay([walk, workout(.walk, -1, minute: 650)])
+        let feed = TodayTimelinePresentationBuilder.build(from: walks.timeline)
+        #expect(walks.kind == .rest)
+        #expect(feed.dayKind == .rest)
+        #expect(feed.pastFeedItems.map(\.kind) == [.lightActivity, .lightActivity, .steps])
+        #expect(feed.pastFeedItems.first?.title == "Walk · 28 min")
+        #expect(WeekRingModel(day: walks, suggestion: nil).walkNote == "◌ Walk 56 min")
+        #expect(feed.completedSessionCount == 2)
+        #expect(walks.workouts.first { $0.id == walk.id }?.kilocalories == 125)
+        #expect(walks.total > 15)
+        #expect(walks.timeline.scorecard.accumulatedStrain == walks.total)
+        let lift = recordedDay([walk, workout(.strength, -1, minute: 800)])
+        #expect(lift.kind == .strength)
+        let strengthRing = WeekRingModel(day: lift, suggestion: nil)
+        #expect(strengthRing.walkNote == "◌ Walk 28 min")
+        #expect(strengthRing.names.count == 1 && lift.cardioActivity == nil)
+        #expect(!strengthRing.metric.contains("sessions"))
+        #expect(TodayTimelinePresentationBuilder.build(from: lift.timeline).dayKind == .strength)
+        #expect(TodayPastFeedCardModel.Kind.synced(.init(id: "walk", title: "20-min Walk",
+            category: .cardio, activeMinutes: 20)) == .lightActivity)
+    }
+
+    @Test func restRingAndQuietWalkCardPreserveMetricsAndDetail() throws {
+        let start = day(-2).addingTimeInterval(8.5 * 3600)
+        let walk = HealthWorkout(id: UUID(), title: "Walking", activity: .walk, source: "Health Connect",
+            startedAt: start, endedAt: start.addingTimeInterval(1920), duration: 1920,
+            distanceMeters: 2600, kilocalories: 123, averageHeartRate: 98,
+            heartRateZones: [.init(zone: .zone1, minBpm: 80, maxBpm: 110, durationSeconds: 1920, fraction: 1)])
+        let week = WeekActivitySummary(at: day(0), now: day(0), sessions: [], imports: [walk],
+            readings: [day(-2): .init(steps: 3900)], nextSplit: .legs, unit: .kilometers, calendar: calendar)
+        let ring = week.rings()[2]
+        #expect(ring.title == "Rest" && ring.glyph == "☾")
+        #expect(ring.names == ["☾ Rest"] && ring.metric == "0 sets")
+        #expect(ring.walkNote == "◌ Walk 32 min")
+        #expect(ring.spoken.contains("Rest, Rest, 0 sets, with a 32 minute walk"))
+        #expect(!ring.spoken.contains("cardio"))
+        #expect(ring.day.cardioActivity == nil && ring.day.trainingStrain == 0)
+        let feed = TodayTimelinePresentationBuilder.build(from: ring.day.timeline, dayWorkouts: [walk])
+        let card = try #require(feed.pastFeedItems.first)
+        #expect(feed.hasRestActivity && feed.latestPastPeekTitle == "Walk · 32 min")
+        #expect(card.title == "Walk · 32 min")
+        #expect(card.metricSummary == "2.6 km · 98 bpm")
+        #expect(card.takeaway == "Light activity · counts toward strain")
+        #expect(card.segments.isEmpty && card.formattedStrainChip == nil)
+        #expect(card.workoutID == walk.id.uuidString && card.strainPoints > 0)
+        #expect(feed.pastFeedItems.last?.formattedStrainChip != nil)
+        #expect(feed.formattedStrainSum == TodayStrainFormatter.format(ring.day.total))
+        #expect(ring.day.workouts.first?.kilocalories == 123)
+    }
+
+    @Test(arguments: [HealthWorkout.Activity.run, .ride, .row, .swim, .mixed, .upper, .legs])
+    func nonWalkingCardioQualifiesEvenWithAWalk(activity: HealthWorkout.Activity) {
+        let day = recordedDay([workout(activity, -1), workout(.walk, -1, minute: 600)], steps: 0)
+        #expect(day.kind == .cardio)
+        #expect(TodayTimelinePresentationBuilder.build(from: day.timeline).dayKind == .cardio)
+    }
+
+    @Test func hikePaceDoesNotAffectOtherLegActivities() {
+        var hike = workout(.legs, -1)
+        hike.title = "Hiking"
+        for distance: Double? in [nil, 3_000, 6_000, 6_001] {
+            hike.distanceMeters = distance // 50 minutes, with 6 km exactly at 2 m/s.
+            let day = recordedDay([hike])
+            let expected: WeekDayKind = distance == 6_001 ? .cardio : .rest
+            #expect(day.kind == expected)
+            #expect(TodayTimelinePresentationBuilder.build(from: day.timeline).dayKind == expected)
         }
-        #expect(classify(6, 4) == .strength)
-        #expect(classify(5, 5) == .mixed)
-        #expect(classify(4, 6) == .cardio)
-        #expect(WeekClassifier.classify(strength: 0, cardio: 0, minutes: 0, sessions: [], readings: .init()) == .missing)
-        #expect(WeekClassifier.classify(strength: 0, cardio: 0, minutes: 0, sessions: [], readings: .init(planned: true)) == .planned)
-        #expect(WeekClassifier.classify(strength: 0, cardio: 1, minutes: 20, sessions: [], readings: .init()) == .light)
-        #expect(WeekClassifier.classify(strength: 0, cardio: 0, minutes: 19, sessions: [], readings: .init()) == .rest)
-        #expect([Split.push, .pull, .legs, .upper, .lower, .full].map(WeekActivity.init) + [.cardio, .rest] == WeekActivity.allCases)
+        hike.distanceMeters = nil
+        for title in ["Stair climbing", "Elliptical"] {
+            hike.title = title
+            #expect(recordedDay([hike]).kind == .cardio)
+        }
+    }
+
+    @Test func walkHistoryPredictsRest() {
+        let recent = (-6...0).map { workout(.walk, $0) }
+        let week = WeekActivitySummary(at: day(0), now: day(0).addingTimeInterval(43200),
+            sessions: [], imports: recent, nextSplit: .legs, calendar: calendar)
+        #expect(week.suggestion == .rest)
     }
 
     @Test func nativeSessionAndItsWatchCopyCountOnceAcrossEightWeeks() throws {

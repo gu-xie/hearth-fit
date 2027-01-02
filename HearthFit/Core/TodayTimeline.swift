@@ -149,6 +149,29 @@ struct TodayScorecard: Equatable, Sendable {
     let strainTarget: Double
 }
 
+struct TimelineWalk: Equatable, Sendable {
+    let minutes: Int?
+    let metrics: String
+
+    init(minutes: Int?, metrics: String) {
+        self.minutes = minutes
+        self.metrics = metrics
+    }
+
+    init?(_ workout: HealthWorkout, unit: DistanceUnit) {
+        guard workout.isDayWalk else { return nil }
+        minutes = max(1, Int((workout.duration / 60).rounded()))
+        var parts: [String] = []
+        if let meters = workout.distanceMeters, meters.isFinite, meters > 0 {
+            parts.append(String(format: "%.1f %@", meters / unit.metersPerUnit, unit.shortLabel))
+        }
+        if let hr = workout.averageHeartRate, hr.isFinite, hr > 0 {
+            parts.append("\(Int(hr.rounded())) bpm")
+        }
+        metrics = parts.joined(separator: " · ")
+    }
+}
+
 /// One chronological completed item above "now" in Today's timeline.
 struct TodayTimelineItem: Equatable, Identifiable, Sendable {
     enum Kind: String, Equatable, Sendable {
@@ -168,6 +191,8 @@ struct TodayTimelineItem: Equatable, Identifiable, Sendable {
     let strainContribution: Double
     let sessionId: UUID?
     let importedWorkoutId: UUID?
+    var importedActivity: WeekActivity? = nil
+    var walk: TimelineWalk? = nil
 }
 
 /// Complete Today data-layer snapshot: scorecard rings + time-ordered completed items.
@@ -273,7 +298,9 @@ enum TodayTimelineBuilder {
                 keyMetric: formatImportedKeyMetric(workout, unit: unit),
                 strainContribution: strain,
                 sessionId: nil,
-                importedWorkoutId: workout.id
+                importedWorkoutId: workout.id,
+                importedActivity: WeekActivity(workout: workout),
+                walk: TimelineWalk(workout, unit: unit)
             ))
         }
 

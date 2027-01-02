@@ -196,9 +196,22 @@ struct TodayPastFeedCardModel: Equatable, Identifiable, Sendable {
     enum Kind: String, Equatable, Sendable {
         case sleep
         case cardioWorkout
+        case lightActivity
         case strengthSession
         case activityBlock
         case steps
+
+        static func imported(_ activity: WeekActivity?) -> Self {
+            if activity == .cardio { return .cardioWorkout }
+            return activity?.isStrength == true ? .strengthSession : .activityBlock
+        }
+
+        static func synced(_ item: HealthV5WorkoutEffortItem) -> Self {
+            if item.category == .lifting { return .strengthSession }
+            // Synced summaries have a title but no pace or workout type.
+            let words = item.title.lowercased().split { !$0.isLetter }
+            return words.contains { ["walk", "walking", "hike", "hiking"].contains($0) } ? .lightActivity : .cardioWorkout
+        }
     }
 
     enum MergeStatus: Equatable, Sendable {
@@ -222,15 +235,23 @@ struct TodayPastFeedCardModel: Equatable, Identifiable, Sendable {
     let detailTarget: TodayRingKind
     let workoutID: String?
 
+    static func walk(_ walk: TimelineWalk, id: String, time: String, source: String, strain: Double,
+                     workoutID: String?, mergeStatus: MergeStatus = .none) -> Self {
+        Self(id: id, kind: .lightActivity, timestampLabel: time, sourceLabel: source,
+             title: walk.minutes.map { "Walk · \($0) min" } ?? "Walk",
+             metricSummary: walk.metrics, strainPoints: strain, takeaway: "Light activity · counts toward strain",
+             segments: [], hourlyBars: [], mergeStatus: mergeStatus, detailTarget: .strain, workoutID: workoutID)
+    }
+
     var formattedStrainChip: String? {
-        guard strainPoints > 0 else { return nil }
+        guard kind != .lightActivity, strainPoints > 0 else { return nil }
         return "+\(TodayStrainFormatter.format(strainPoints)) strain"
     }
 
     /// Completed sessions counted by the `↑ N completed today` pill (sleep + finished workouts, excluding live steps).
     var countsAsCompletedSession: Bool {
         switch kind {
-        case .sleep, .cardioWorkout, .strengthSession:
+        case .sleep, .cardioWorkout, .lightActivity, .strengthSession:
             return true
         case .activityBlock, .steps:
             return false
@@ -271,6 +292,15 @@ struct TodayTimelinePresentation: Equatable, Sendable {
     let recoveryDetail: TodayLatestReadingDetail
     let strainDetail: TodayLatestReadingDetail
     let sleepDetail: TodayLatestReadingDetail
+
+    var dayKind: WeekDayKind {
+        WeekClassifier.classify(lifting: pastFeedItems.contains { $0.kind == .strengthSession },
+                                aerobic: pastFeedItems.contains { $0.kind == .cardioWorkout })
+    }
+
+    var hasRestActivity: Bool {
+        dayKind == .rest && pastFeedItems.contains { $0.kind == .lightActivity || $0.kind == .steps }
+    }
 
     func detail(for ring: TodayRingKind) -> TodayLatestReadingDetail {
         switch ring {
@@ -345,6 +375,11 @@ enum TodayTimelinePresentationBuilder {
         for item in snapshot.pastItems {
             let workout = dayWorkouts.first { $0.id == item.importedWorkoutId }
             let roundedStrain = TodayStrainFormatter.roundTenth(item.strainContribution)
+            if let walk = item.walk {
+                cards.append(.walk(walk, id: item.id, time: timeFormatter(item.time), source: item.sourceName,
+                                   strain: roundedStrain, workoutID: item.importedWorkoutId?.uuidString))
+                continue
+            }
             let kind: TodayPastFeedCardModel.Kind
             let target: TodayRingKind
             let segments: [TodayPastFeedSegment]
@@ -357,7 +392,7 @@ enum TodayTimelinePresentationBuilder {
                 segments = sleepStages
                 mergeStatus = .none
             case .importedWorkout:
-                kind = workout.map { WeekActivity(workout: $0).isStrength } == true ? .strengthSession : .cardioWorkout
+                kind = .imported(item.importedActivity)
                 target = .strain
                 segments = TodayPastFeedSegment.zones(workout?.heartRateZones)
                 mergeStatus = .none
@@ -788,7 +823,7 @@ enum TodayTimelinePresentationBuilder {
 
         // 6. Completed count & Latest Past Peek.
         let completedSessionCount = cards.filter(\.countsAsCompletedSession).count
-        let latestPeekCard = cards.last(where: { $0.kind == .strengthSession || $0.kind == .cardioWorkout })
+        let latestPeekCard = cards.last(where: { $0.countsAsCompletedSession && $0.kind != .sleep })
             ?? cards.last(where: { $0.countsAsCompletedSession })
             ?? cards.last
         let latestPastPeekTitle: String? = latestPeekCard.map { card in
