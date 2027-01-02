@@ -78,6 +78,8 @@ struct MusclesView: View {
                 }
             }
         }
+        .workoutStartPane()
+        .blocksWorkoutStart(showMap || selected != nil || showMethod || showTrends)
         .sheet(isPresented: $showMap) { EnlargedRecoveryMap().presentationDetents([.large]) }
         .sheet(item: $selected) { muscle in
             MuscleHistory(muscle: muscle)

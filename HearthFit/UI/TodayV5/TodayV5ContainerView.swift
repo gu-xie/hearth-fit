@@ -158,6 +158,7 @@ struct TodayV5ContainerView: View {
                                             }
                                         )
                                     }
+                                    .workoutStartPane()
                                     .coordinateSpace(name: "today.timeline.scroll")
                                     .modifier(TodayScrollOffsetObserver { offset in
                                         handleScrollOffsetChange(offsetY: offset - Double(pastHeight))
@@ -183,8 +184,8 @@ struct TodayV5ContainerView: View {
                                                 .overlay(Capsule().stroke(HealthV5Colors.accentBorder, lineWidth: 1))
                                         }
                                         .buttonStyle(.plain)
-                                        .padding(.trailing, 14)
-                                        .padding(.bottom, 14)
+                                        .padding(.trailing, WorkoutStartLayout.clearance)
+                                        .padding(.bottom, WorkoutStartLayout.margin)
                                         .accessibilityLabel("Jump back to Now.")
                                         .accessibilityIdentifier("today.jumpNowFab")
                                     }
@@ -193,6 +194,8 @@ struct TodayV5ContainerView: View {
 
                             toastOverlay
                         }
+                        .blocksWorkoutStart(selectedRingDetail != nil || showingTomorrowSheet || localWhyMetric != nil
+                            || ratingWorkoutItem != nil || healthV5.showingBedtimeSheet)
                         .sheet(item: $selectedRingDetail) { ring in
                             NavigationStack {
                                 ScrollView {

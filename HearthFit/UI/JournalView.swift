@@ -166,6 +166,8 @@ struct JournalView: View {
                 handleLayoutChange(nowWide: wideWidth && nextType <= .xxLarge, activeSelection: activeSelection)
             }
         }
+        .workoutStartPane()
+        .blocksWorkoutStart(narrowSheetOpen || hasActiveEditor || focused)
         .sheet(item: narrowSheetBinding) { target in
             JournalDetail(
                 target: target,

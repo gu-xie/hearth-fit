@@ -400,3 +400,46 @@ struct TodayV5StoreTests {
         #endif
     }
 }
+
+extension TodayV5StoreTests {
+    @Test("Start sheet follows today's strength plan and excludes off days and external cardio")
+    func workoutStartRouting() {
+        let store = makeStore()
+        let health = HealthV5Store(snapshot: .empty)
+        #expect(store.plannedWorkoutTitle(for: health) == store.split.rawValue)
+        #expect(store.selectDayPlan(.rest))
+        #expect(store.plannedWorkoutTitle(for: health) == nil)
+        #expect(store.selectDayPlan(.cardio))
+        #expect(store.plannedWorkoutTitle(for: health) == nil)
+        #expect(store.clearDayPlanOverride())
+        health.snapshot.isScheduledDayOff = true
+        #expect(store.plannedWorkoutTitle(for: health) == nil)
+        #expect(store.log.active == nil)
+    }
+
+    @Test("An empty workout requires valid selections and never replaces an active session")
+    func workoutStartCustom() throws {
+        let store = makeStore()
+        let initial = store.exercises
+        store.startCustomWorkout([], weights: [:])
+        store.startCustomWorkout([.pushUp, .pushUp], weights: [:])
+        store.startCustomWorkout([.benchPress], weights: [:])
+        #expect(store.log.active == nil)
+        #expect(store.exercises == initial)
+        let tapped = store.coachDate.addingTimeInterval(-50)
+        store.startCustomWorkout([.pushUp, .squat], weights: [:], startedAt: tapped)
+        let session = try #require(store.log.active)
+        #expect(session.startedAt == tapped)
+        #expect(session.plan.lifts.map(\.exercise) == [.pushUp, .squat])
+        #expect(session.completed.isEmpty)
+        store.startCustomWorkout([.crunch], weights: [:])
+        store.start()
+        #expect(store.log.active == session)
+        #expect(store.exercises == initial)
+        #expect(session.plan.isCustom == true)
+        let first = try #require(session.next)
+        #expect(store.save { try $0.record(first, load: 0, reps: 10) })
+        store.end()
+        #expect(store.plannedWorkoutTitle(for: HealthV5Store(snapshot: .empty)) == nil)
+    }
+}

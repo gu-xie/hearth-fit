@@ -22,6 +22,8 @@ struct WeekView: View {
             let week = TrainingWeek(log: store.log, at: date, calendar: calendar)
             content(week: week, summary: summary(at: date, now: now), now: now)
         }
+        .workoutStartPane()
+        .blocksWorkoutStart(editing || choosingMethod || detail != nil || preview != nil)
         .sheet(isPresented: $editing) { TargetEditor(goals: store.log.weeklyGoal) }
         .sheet(isPresented: $choosingMethod) { MethodPickerView() }
         .sheet(isPresented: Binding(get: { detail != nil }, set: { if !$0 { detail = nil } })) {

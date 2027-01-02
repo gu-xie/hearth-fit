@@ -234,6 +234,7 @@ struct TodayDayRailView: View {
         } message: {
             Text(HealthV5Copy.cardioRecordNotice)
         }
+        .blocksWorkoutStart(accountSheetMode != nil || showingCardioRecordNotice)
         .sheet(item: $accountSheetMode) { mode in
             AccountVaultSheet(initialMode: mode)
         }
@@ -1155,7 +1156,7 @@ struct TodayDayRailView: View {
                             WrapLayout(spacing: 10, lineSpacing: 8) {
                                 HealthV5CompactActionButton(
                                     title: isCardio ? "Start cardio" : (store.needsWeights ? "Review weights" : "+ Log a set"),
-                                    emphasis: .primary,
+                                    emphasis: .secondary,
                                     minHeight: 44
                                 ) {
                                     if isCardio {
@@ -1520,7 +1521,7 @@ struct TodayDayRailView: View {
                     }
 
                     WrapLayout(spacing: 12, lineSpacing: 8) {
-                        HealthV5CompactActionButton(title: "Enable reminder", emphasis: .primary) {
+                        HealthV5CompactActionButton(title: "Enable reminder", emphasis: .secondary) {
                             Task {
                                 _ = await healthV5.enableMorningReminder(using: notificationScheduler)
                             }
@@ -1718,7 +1719,7 @@ struct TodayDayRailView: View {
             WrapLayout(spacing: 8, lineSpacing: 8) {
                 switch alert {
                 case .duplicateWorkout(_, let workoutID, _, _):
-                    HealthV5CompactActionButton(title: "Merge duplicate", emphasis: .primary) {
+                    HealthV5CompactActionButton(title: "Merge duplicate", emphasis: .secondary) {
                         healthV5.mergeCanonicalWorkout(id: workoutID)
                     }
                     .accessibilityIdentifier("today.alert.merge.\(alert.id)")
@@ -1729,7 +1730,7 @@ struct TodayDayRailView: View {
                     .accessibilityIdentifier("today.alert.separate.\(alert.id)")
 
                 case .offlineConflict(_, let workoutID, _, _, _):
-                    HealthV5CompactActionButton(title: "Use iPhone", emphasis: .primary) {
+                    HealthV5CompactActionButton(title: "Use iPhone", emphasis: .secondary) {
                         healthV5.resolveOfflineConflict(workoutID: workoutID, keepLocal: true)
                     }
                     .accessibilityIdentifier("today.alert.useIphone.\(alert.id)")
@@ -1740,7 +1741,7 @@ struct TodayDayRailView: View {
                     .accessibilityIdentifier("today.alert.usePixel.\(alert.id)")
 
                 case .replicaConflict(let id, _, _, _, _):
-                    HealthV5CompactActionButton(title: "Review in Health", emphasis: .primary) {
+                    HealthV5CompactActionButton(title: "Review in Health", emphasis: .secondary) {
                         if wide, let onSelectInspector {
                             onSelectInspector(.triage)
                         } else {
@@ -1750,7 +1751,7 @@ struct TodayDayRailView: View {
                     .accessibilityIdentifier("today.alert.reviewReplica.\(id)")
 
                 case .vaultSyncConflict(_, let conflictId, _, _, _):
-                    HealthV5CompactActionButton(title: "Review conflict", emphasis: .primary) {
+                    HealthV5CompactActionButton(title: "Review conflict", emphasis: .secondary) {
                         if wide, let onSelectInspector {
                             onSelectInspector(.triage)
                         } else {
@@ -1760,7 +1761,7 @@ struct TodayDayRailView: View {
                     .accessibilityIdentifier("today.alert.reviewVaultConflict.\(conflictId)")
 
                 case .staleSync(let id, let sourceName, _):
-                    HealthV5CompactActionButton(title: "Sync \(sourceName) now", emphasis: .primary) {
+                    HealthV5CompactActionButton(title: "Sync \(sourceName) now", emphasis: .secondary) {
                         healthV5.dismissStaleAlert(id: id)
                     }
                     .accessibilityIdentifier("today.alert.sync.\(id)")

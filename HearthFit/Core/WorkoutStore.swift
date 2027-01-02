@@ -2523,8 +2523,46 @@ final class WorkoutStore {
         activeDayPlanOverride == .cardio ? HealthV5Copy.cardioRecordNotice : nil
     }
 
+    /// Only a startable strength draft belongs on the confirmation screen.
+    /// Rest, external cardio and completed days can still offer a new workout.
+    func plannedWorkoutTitle(for health: HealthV5Store) -> String? {
+        let snapshot = health.snapshot
+        let rail = snapshot.railWorkout
+        guard log.active == nil, !exercises.isEmpty, activeDayPlanOverride == nil,
+              !snapshot.isEffectiveRestDay(dayPlanOverride: activeDayPlanOverride),
+              rail?.modeLabel.lowercased() != "cardio", rail?.movedToTomorrow != true,
+              rail?.secondWorkout == nil,
+              !snapshot.hasCompletedWorkoutForTodaySummary(
+                dayMode: health.effectiveDayMode(),
+                showingPostWorkoutSummary: health.showingPostWorkoutSummary,
+                hasLocalCompletedWorkout: lastCompletedWorkout != nil
+              ) else { return nil }
+        return rail?.title ?? realPlanTitle
+    }
+
+    var fullBodyPlanner: Planner? {
+        guard let gym = log.gym else { return nil }
+        return log.planner(for: gym, split: .full, minutes: log.minutes, at: now(), including: recoveryActivities)
+    }
+
+    /// Build from the picker's selections only after confirmation. Invalid
+    /// selections and failed writes leave the existing Today draft intact.
+    func startCustomWorkout(_ selection: [Exercise], weights: [Exercise: Double], startedAt: Date? = nil) {
+        guard log.active == nil, activeDayPlanOverride != .cardio, let fullBodyPlanner else { return }
+        do {
+            var plan = try fullBodyPlanner.makePlan(
+                exercises: selection, loads: weights, schemes: log.loadingSchemes ?? [:],
+                history: log.history, goal: log.effectiveGoal
+            )
+            plan.isCustom = true
+            beginWorkout(plan, startedAt: startedAt)
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
     func start() {
-        guard activeDayPlanOverride != .cardio else { return }
+        guard log.active == nil, activeDayPlanOverride != .cardio else { return }
         if let lighterSwap, !Calendar.current.isDate(lighterSwap.day, inSameDayAs: now()), canReplanForHealth {
             expireLighterPlan()
             return
@@ -2574,14 +2612,18 @@ final class WorkoutStore {
                     isCustom: isCustom ? true : nil
                 )
             }
-            if save({ try $0.begin(plan, at: now()) }) {
-                // Starting from a guide can remove Today and its sheet together.
-                completedSummarySessionID = nil
-                draftSheetCount = 0
-                pendingHealthReplan = false
-            }
+            beginWorkout(plan)
         } catch {
             message = error.localizedDescription
+        }
+    }
+
+    private func beginWorkout(_ plan: WorkoutPlan, startedAt: Date? = nil) {
+        if save({ try $0.begin(plan, at: startedAt ?? now()) }) {
+            // Starting from a guide can remove Today and its sheet together.
+            completedSummarySessionID = nil
+            draftSheetCount = 0
+            pendingHealthReplan = false
         }
     }
 

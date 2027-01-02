@@ -220,15 +220,25 @@ struct ActiveLiftPickerSheet: View {
     let gym: Gym
     let light: Bool
     var replacing: Exercise? = nil
+    var emptyWorkoutStart: Date? = nil
     @State private var search = ""
     @State private var selectedWeighted: Exercise?
     @State private var addError: String?
 
     private var eligible: [Exercise] {
+        if emptyWorkoutStart != nil { return store.fullBodyPlanner?.candidates ?? [] }
         if let replacing {
             return store.eligibleActiveReplacements(for: replacing)
         }
         return store.eligibleActiveAdditions
+    }
+
+    private func add(_ lift: Exercise, topLoad: Double? = nil) -> Bool {
+        guard let emptyWorkoutStart else { return store.addActiveLift(lift, topLoad: topLoad) }
+        guard store.log.active == nil, store.log.gym == gym else { return false }
+        if store.activeDayPlanOverride != nil, !store.clearDayPlanOverride() { return false }
+        store.startCustomWorkout([lift], weights: topLoad.map { [lift: $0] } ?? [:], startedAt: emptyWorkoutStart)
+        return store.log.active != nil
     }
 
     private var matches: [Exercise] {
@@ -258,7 +268,7 @@ struct ActiveLiftPickerSheet: View {
                             let ok = if let replacing {
                                 store.swapActiveLift(replacing, with: exercise)
                             } else {
-                                store.addActiveLift(exercise)
+                                add(exercise)
                             }
                             if ok {
                                 dismiss()
@@ -327,7 +337,7 @@ struct ActiveLiftPickerSheet: View {
                         let ok = if let replacing {
                             store.swapActiveLift(replacing, with: exercise, topLoad: load)
                         } else {
-                            store.addActiveLift(exercise, topLoad: load)
+                            add(exercise, topLoad: load)
                         }
                         if ok {
                             dismiss()
@@ -420,6 +430,35 @@ private struct ConfirmActiveLiftLoadSheet: View {
             } message: {
                 Text(confirmError ?? "")
             }
+        }
+    }
+}
+
+// The timer starts on the quick-start row. Persist only after a valid first
+// lift exists, preserving the original start time and TrainingLog invariants.
+struct EmptyWorkoutView: View {
+    let gym: Gym
+    let startedAt: Date
+    let end: () -> Void
+    @State private var adding = false
+
+    var body: some View {
+        TrainingPage {
+            PageHeader("Empty workout") {
+                Button("End", action: end).frame(minHeight: 44)
+            }
+            Text(startedAt, style: .timer)
+                .font(.largeTitle.bold().monospacedDigit())
+                .accessibilityIdentifier("emptyWorkout.timer")
+            Button { adding = true } label: {
+                Label("Add exercise", systemImage: "plus")
+                    .frame(maxWidth: .infinity, minHeight: 52)
+            }
+            .buttonStyle(MainActionStyle())
+            .accessibilityIdentifier("emptyWorkout.add")
+        }
+        .sheet(isPresented: $adding) {
+            ActiveLiftPickerSheet(gym: gym, light: false, emptyWorkoutStart: startedAt)
         }
     }
 }
