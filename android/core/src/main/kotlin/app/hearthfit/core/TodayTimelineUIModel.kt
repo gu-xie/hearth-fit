@@ -178,22 +178,38 @@ data class TodayPastFeedCardModel(
     val mergeStatus: TodayMergeStatus = TodayMergeStatus.None,
     val detailTarget: TodayRingKind = TodayRingKind.Strain,
     val workoutId: String? = null,
+    val walk: TodayWalkSummary? = null,
 ) {
     enum class Kind {
         Sleep,
         CardioWorkout,
+        LightActivity,
         StrengthSession,
         ActivityBlock,
-        Steps,
+        Steps;
+
+        companion object {
+            fun forWorkout(activity: WeekActivity?): Kind = when {
+                activity == WeekActivity.Cardio -> CardioWorkout
+                activity?.isStrength == true -> StrengthSession
+                else -> LightActivity
+            }
+        }
+    }
+
+    val displayTitle get() = when {
+        walk != null -> "◌ ${walk.title}"
+        kind == Kind.LightActivity -> "$title · Light activity"
+        else -> title
     }
 
     val formattedStrainChip: String?
-        get() = if (strainPoints > 0.0) "+${TodayStrainFormatter.format(strainPoints)} strain" else null
+        get() = if (walk == null && strainPoints > 0.0) "+${TodayStrainFormatter.format(strainPoints)} strain" else null
 
     /** Completed sessions counted by the "↑ N completed today" pill (sleep + finished workouts, excluding steps). */
     val countsAsCompletedSession: Boolean
         get() = when (kind) {
-            Kind.Sleep, Kind.CardioWorkout, Kind.StrengthSession -> true
+            Kind.Sleep, Kind.CardioWorkout, Kind.LightActivity, Kind.StrengthSession -> true
             Kind.ActivityBlock, Kind.Steps -> false
         }
 }
@@ -240,6 +256,15 @@ data class TodayTimelinePresentation(
     val strainDetail: TodayLatestReadingDetail,
     val sleepDetail: TodayLatestReadingDetail,
 ) {
+    val dayKind = WeekClassifier.classify(
+        lifting = pastFeedItems.any { it.kind == TodayPastFeedCardModel.Kind.StrengthSession },
+        aerobic = pastFeedItems.any { it.kind == TodayPastFeedCardModel.Kind.CardioWorkout },
+    )
+
+    val isRecordedRest = dayKind == WeekDayKind.Rest && pastFeedItems.any {
+        it.kind == TodayPastFeedCardModel.Kind.Steps || it.kind == TodayPastFeedCardModel.Kind.LightActivity
+    }
+
     fun detail(ring: TodayRingKind): TodayLatestReadingDetail = when (ring) {
         TodayRingKind.Recovery -> recoveryDetail
         TodayRingKind.Strain -> strainDetail
@@ -321,9 +346,7 @@ object TodayTimelinePresentationBuilder {
                     mergeStatus = TodayMergeStatus.None
                 }
                 TodayTimelineItem.Kind.importedWorkout -> {
-                    kind = if (workout != null && WeekActivity.from(workout).isStrength) {
-                        TodayPastFeedCardModel.Kind.StrengthSession
-                    } else TodayPastFeedCardModel.Kind.CardioWorkout
+                    kind = TodayPastFeedCardModel.Kind.forWorkout(item.activity)
                     target = TodayRingKind.Strain
                     segments = workout?.heartRateZones.orEmpty().filter { it.fraction > 0 }.map {
                         TodayPastFeedSegment(it.zone.shortLabel, it.zone.shortLabel, it.fraction,
@@ -359,6 +382,7 @@ object TodayTimelinePresentationBuilder {
                     kind = kind,
                     timestampLabel = timeStr,
                     sourceLabel = sourceStr,
+                    walk = item.walk,
                     title = if (item.kind == TodayTimelineItem.Kind.sleep) "Sleep · ${item.keyMetric}" else item.title,
                     metricSummary = item.keyMetric,
                     strainPoints = roundedStrain,
@@ -762,11 +786,10 @@ object TodayTimelinePresentationBuilder {
 
         val completedSessionCount = cards.count { it.countsAsCompletedSession }
         val latestPeekCard = cards.lastOrNull {
-            it.kind == TodayPastFeedCardModel.Kind.StrengthSession ||
-                it.kind == TodayPastFeedCardModel.Kind.CardioWorkout
+            it.countsAsCompletedSession && it.kind != TodayPastFeedCardModel.Kind.Sleep
         } ?: cards.lastOrNull { it.countsAsCompletedSession } ?: cards.lastOrNull()
         val latestPastPeekTitle = latestPeekCard?.let { card ->
-            card.formattedStrainChip?.let { chip -> "${card.title} · $chip" } ?: card.title
+            card.walk?.title ?: card.formattedStrainChip?.let { chip -> "${card.title} · $chip" } ?: card.title
         }
 
         return TodayTimelinePresentation(

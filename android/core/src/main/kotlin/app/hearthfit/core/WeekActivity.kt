@@ -14,9 +14,30 @@ enum class WeekActivity(val title: String, val glyph: String) {
     val isStrength get() = this != Cardio && this != Rest
 
     companion object {
-        fun from(workout: HealthWorkout) = when (workout.activity) {
+        private val walkTitle = Regex("""\bwalk(?:ing)?\b""", RegexOption.IGNORE_CASE)
+        private val hikeTitle = Regex("""\bhik(?:e|ing)\b""", RegexOption.IGNORE_CASE)
+        private const val walkingMetersPerSecond = 2.0
+
+        // Use the original exercise type when available. Older imports and unified
+        // recordings may only have a title to distinguish hikes from other workouts.
+        fun from(workout: HealthWorkout): WeekActivity = when (workout.activity) {
             HealthWorkout.Activity.strength, HealthWorkout.Activity.core -> FullBody
+            HealthWorkout.Activity.walk, HealthWorkout.Activity.other -> Rest
+            HealthWorkout.Activity.legs -> if (workout.hiking ?: hikeTitle.containsMatchIn(workout.title)) {
+                hikeActivity(workout.distanceMeters, workout.duration)
+            } else Cardio
             else -> Cardio
+        }
+
+        fun fromRecording(title: String, distanceMeters: Double?, seconds: Double?): WeekActivity = when {
+            walkTitle.containsMatchIn(title) -> Rest
+            hikeTitle.containsMatchIn(title) -> hikeActivity(distanceMeters, seconds)
+            else -> Cardio
+        }
+
+        private fun hikeActivity(meters: Double?, seconds: Double?): WeekActivity {
+            if (meters == null || !meters.isFinite() || seconds == null || !seconds.isFinite() || seconds <= 0) return Rest
+            return if (meters / seconds > walkingMetersPerSecond) Cardio else Rest
         }
 
         fun from(group: TrainingGroup) = when (group) {
@@ -38,7 +59,7 @@ enum class WeekActivity(val title: String, val glyph: String) {
 }
 
 enum class WeekDayKind(val title: String) {
-    Strength("Strength"), Cardio("Cardio"), Mixed("Mixed"), Light("Light"), Rest("Rest"),
+    Strength("Strength"), Cardio("Cardio"), Mixed("Mixed"), Rest("Rest"),
     Missing("No data"), Planned("Not logged"), Ahead("Ahead");
 
     val isRecorded get() = this != Missing && this != Planned && this != Ahead
@@ -57,7 +78,6 @@ data class WeekSession(
     val name: String,
     val minutes: Int,
     val strain: Double,
-    val walk: Boolean = false,
 )
 
 data class WeekActivityDay(
@@ -71,51 +91,43 @@ data class WeekActivityDay(
     val workouts: List<HealthWorkout> = emptyList(),
 ) {
     val strength = sessions.filter { it.activity.isStrength }.sumOf { it.strain }
-    val cardio = sessions.filter { it.activity == WeekActivity.Cardio }.sumOf { it.strain } +
+    val nonStrength = sessions.filterNot { it.activity.isStrength }.sumOf { it.strain } +
         (readings.steps ?: 0).coerceAtLeast(0) / 1000.0
-    val total = strength + cardio
+    val total = strength + nonStrength
     val target = TodayScorecardConfig.strainTarget(readings.recovery)
     val minutes = maxOf(readings.activeMinutes ?: 0, sessions.sumOf { it.minutes })
     val active = minutes > 0 || sets > 0 || total > 0
-    val kind = WeekClassifier.classify(strength, cardio, minutes, sessions, readings, future)
+    val kind = WeekClassifier.classify(sessions.map { it.activity }, readings, future)
     val strengthActivity = sessions.firstOrNull { it.activity.isStrength }?.activity
-    val cardioActivity = WeekActivity.Cardio.takeIf { cardio > 0 }
+    val cardioActivity = WeekActivity.Cardio.takeIf { sessions.any { it.activity == WeekActivity.Cardio } }
     val activity = when (kind) {
         WeekDayKind.Rest -> WeekActivity.Rest
-        WeekDayKind.Light, WeekDayKind.Cardio -> WeekActivity.Cardio
+        WeekDayKind.Cardio -> WeekActivity.Cardio
         else -> strengthActivity
     }
 }
 
 object WeekClassifier {
-    const val dominantShare = 0.60
-    const val lightMinutes = 20
-    const val cardioLoad = 3.0
     const val recoveryFloor = 40
     const val historyDays = 14
 
+    // Strain measures all movement. Only actual workouts determine the training day.
     fun classify(
-        strength: Double, cardio: Double, minutes: Int, sessions: List<WeekSession>,
-        readings: WeekDayReadings, future: Boolean = false,
+        activities: List<WeekActivity>, readings: WeekDayReadings = WeekDayReadings(), future: Boolean = false,
     ): WeekDayKind {
-        val lifting = sessions.any { it.activity.isStrength }
-        val aerobic = sessions.any { it.activity == WeekActivity.Cardio }
-        val total = strength + cardio
-        return when {
-            future -> WeekDayKind.Ahead
-            lifting && aerobic -> WeekDayKind.Mixed
-            aerobic && sessions.all { it.walk } -> WeekDayKind.Light
-            sessions.isEmpty() && total == 0.0 && minutes == 0 && readings.steps == null &&
-                readings.activeMinutes == null && readings.sleepMinutes == null && readings.recovery == null ->
-                if (readings.planned) WeekDayKind.Planned else WeekDayKind.Missing
-            total > 0 && strength >= dominantShare * total -> WeekDayKind.Strength
-            total > 0 && cardio >= dominantShare * total && (aerobic || cardio >= cardioLoad) -> WeekDayKind.Cardio
-            strength > 0 && cardio > 0 && maxOf(strength, cardio) < dominantShare * total -> WeekDayKind.Mixed
-            lifting -> WeekDayKind.Strength
-            aerobic -> WeekDayKind.Cardio
-            minutes >= lightMinutes -> WeekDayKind.Light
-            else -> WeekDayKind.Rest
+        if (future) return WeekDayKind.Ahead
+        if (activities.isEmpty() && readings.steps == null && readings.activeMinutes == null &&
+            readings.sleepMinutes == null && readings.recovery == null) {
+            return if (readings.planned) WeekDayKind.Planned else WeekDayKind.Missing
         }
+        return classify(lifting = activities.any { it.isStrength }, aerobic = WeekActivity.Cardio in activities)
+    }
+
+    fun classify(lifting: Boolean, aerobic: Boolean): WeekDayKind = when {
+        lifting && aerobic -> WeekDayKind.Mixed
+        lifting -> WeekDayKind.Strength
+        aerobic -> WeekDayKind.Cardio
+        else -> WeekDayKind.Rest
     }
 
     fun suggest(history: List<WeekDayKind>, recovery: Int?, nextSplit: Split): WeekActivity? {
@@ -129,7 +141,7 @@ object WeekClassifier {
         val counts = matches.groupingBy { it }.eachCount()
         return when (matches.asReversed().maxByOrNull { counts.getValue(it) }) {
             WeekDayKind.Rest -> WeekActivity.Rest
-            WeekDayKind.Cardio, WeekDayKind.Light -> WeekActivity.Cardio
+            WeekDayKind.Cardio -> WeekActivity.Cardio
             else -> WeekActivity.from(nextSplit)
         }
     }
@@ -145,6 +157,7 @@ class WeekActivitySummary(
     nextSplit: Split,
     zone: ZoneId = ZoneId.systemDefault(),
     weekFields: WeekFields = WeekFields.of(Locale.getDefault()),
+    distanceUnit: DistanceUnit = DistanceUnit.miles,
 ) {
     val days: List<WeekActivityDay>
     val suggestion: WeekActivity?
@@ -171,22 +184,22 @@ class WeekActivitySummary(
             val signals = readings[day]?.takeUnless { future } ?: WeekDayReadings()
             val timeline = TodayTimelineBuilder.build(
                 now = if (day == today) now else day.atStartOfDay(zone).toInstant(),
-                sessions = local, importedWorkouts = workouts, stepsToday = signals.steps, zone = zone,
+                sessions = local, importedWorkouts = workouts, stepsToday = signals.steps, zone = zone, unit = distanceUnit,
             )
             val entries = timeline.pastItems.mapNotNull { item ->
+                val type = item.activity ?: return@mapNotNull null
                 val session = local.firstOrNull { it.id == item.sessionId }
                 if (session != null) {
-                    val type = WeekActivity.from(session.plan.split)
                     WeekSession(type, type.title, (session.elapsed / 60).roundToInt(), item.strainContribution)
                 } else {
                     val workout = workouts.firstOrNull { it.id == item.importedWorkoutId } ?: return@mapNotNull null
-                    val type = WeekActivity.from(workout)
-                    val walk = workout.activity == HealthWorkout.Activity.walk
-                    WeekSession(
-                        type,
-                        if (type.isStrength) "Strength" else workout.activity.name.replaceFirstChar { it.uppercaseChar() },
-                        (workout.duration / 60).roundToInt(), item.strainContribution, walk,
-                    )
+                    val name = when {
+                        type.isStrength -> "Strength"
+                        workout.activity == HealthWorkout.Activity.legs || workout.activity == HealthWorkout.Activity.other ->
+                            workout.title.replaceFirstChar { it.uppercaseChar() }
+                        else -> workout.activity.name.replaceFirstChar { it.uppercaseChar() }
+                    }
+                    WeekSession(type, name, (workout.duration / 60).roundToInt(), item.strainContribution)
                 }
             }.toMutableList()
             val running = day == today && active != null

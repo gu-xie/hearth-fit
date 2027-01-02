@@ -6,6 +6,7 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** Single tunable configuration for Today's three-ring scorecard and notable activity blocks (#91). */
 object TodayScorecardConfig {
@@ -107,6 +108,22 @@ data class TodayScorecard(
     val strainTarget: Double,
 )
 
+/** Display-only walk details. The original workout still owns strain and calories. */
+data class TodayWalkSummary(
+    val minutes: Int?,
+    val distanceMeters: Double?,
+    val averageHeartRate: Double?,
+    val unit: DistanceUnit,
+) {
+    val title = minutes?.let { "Walk · $it min" } ?: "Walk"
+    val metrics = listOfNotNull(
+        distanceMeters?.takeIf { it.isFinite() && it > 0 }?.let {
+            String.format(Locale.US, "%.2f %s", it / unit.metersPerUnit, unit.shortLabel)
+        },
+        averageHeartRate?.takeIf { it.isFinite() && it > 0 }?.let { "${it.roundToInt()} bpm" },
+    ).joinToString(" · ")
+}
+
 /** One chronological completed item above "now" in Today's timeline. */
 data class TodayTimelineItem(
     val id: String,
@@ -119,6 +136,8 @@ data class TodayTimelineItem(
     val strainContribution: Double,
     val sessionId: UUID? = null,
     val importedWorkoutId: UUID? = null,
+    val activity: WeekActivity? = null,
+    val walk: TodayWalkSummary? = null,
 ) {
     enum class Kind {
         sleep,
@@ -205,6 +224,7 @@ object TodayTimelineBuilder {
                     sourceName = "Hearth Fit",
                     keyMetric = formatSessionKeyMetric(session),
                     strainContribution = strain,
+                    activity = WeekActivity.from(session.plan.split),
                     sessionId = session.id,
                     importedWorkoutId = matches.linked[session.id]?.id,
                 ),
@@ -212,6 +232,7 @@ object TodayTimelineBuilder {
         }
 
         for (workout in todaysImports) {
+            val activity = WeekActivity.from(workout)
             val rating = workout.autoRating ?: WorkoutAutoRater.rate(workout, maxHeartRate = maxHeartRate)
             val strain = rating.strainContribution
             totalStrain += strain
@@ -231,6 +252,10 @@ object TodayTimelineBuilder {
                     sourceName = sourceName,
                     keyMetric = formatImportedKeyMetric(workout, unit),
                     strainContribution = strain,
+                    activity = activity,
+                    walk = if (activity == WeekActivity.Rest && workout.activity != HealthWorkout.Activity.other) {
+                        TodayWalkSummary((workout.duration / 60).roundToInt(), workout.distanceMeters, workout.averageHeartRate, unit)
+                    } else null,
                     importedWorkoutId = workout.id,
                 ),
             )

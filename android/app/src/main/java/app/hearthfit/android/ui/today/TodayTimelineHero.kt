@@ -66,6 +66,8 @@ import app.hearthfit.android.ui.health.rememberHealthColors
 import app.hearthfit.android.ui.theme.Brand
 import app.hearthfit.android.ui.theme.TabularFontFeatureSettings
 import app.hearthfit.android.ui.theme.isReduceMotionEnabled
+import app.hearthfit.android.ui.theme.tint
+import app.hearthfit.core.DistanceUnit
 import app.hearthfit.core.TodayHeaderCollapseState
 import app.hearthfit.core.TodayHeroLayoutMode
 import app.hearthfit.core.TodayHistoricalRecovery
@@ -84,6 +86,8 @@ import app.hearthfit.core.TodayTimelineBuilder
 import app.hearthfit.core.TodayTimelineItem
 import app.hearthfit.core.TodayTimelinePresentation
 import app.hearthfit.core.TodayTimelinePresentationBuilder
+import app.hearthfit.core.TodayWalkSummary
+import app.hearthfit.core.WeekActivity
 import app.hearthfit.core.WorkoutSourceName
 import app.hearthfit.core.WorkoutStore
 import java.text.NumberFormat
@@ -172,6 +176,7 @@ internal object AndroidTodayTimelineAdapter {
         val current = today == healthUi.scoreDate
 
         // The import feed below owns cardio visibility, local decisions and raw strain.
+        val unit = DistanceUnit.resolve(healthSettings = store.log.health)
         val imports = store.health.state.value
         val cardioIds = (imports.workouts + imports.suppressed).filter { it.activity.isCardio }
             .mapTo(mutableSetOf()) { it.id.toString() }
@@ -187,6 +192,10 @@ internal object AndroidTodayTimelineAdapter {
             if (workout.conflict != null) continue
             val isStrength = healthUi.isStrengthWorkout(workout)
             val meta = healthUi.workoutMetaFor(workout)
+            val minutes = workout.minutesSource?.activeMinutes
+            val meters = meta?.distanceKm?.times(1000)
+            val activity = if (isStrength) WeekActivity.FullBody
+                else WeekActivity.fromRecording(workout.title, meters, minutes?.times(60.0))
             val roundedStrain = TodayStrainFormatter.roundTenth(workout.load ?: 0.0)
             val sourceDisplay = WorkoutSourceName.resolve(
                 identifier = workout.primary.source.ifBlank { if (isStrength) "Hearth Fit" else "Health Connect" },
@@ -207,11 +216,11 @@ internal object AndroidTodayTimelineAdapter {
             cards.add(
                 TodayPastFeedCardModel(
                     id = id,
-                    kind = when {
-                        workout.needsReview -> TodayPastFeedCardModel.Kind.ActivityBlock
-                        isStrength -> TodayPastFeedCardModel.Kind.StrengthSession
-                        else -> TodayPastFeedCardModel.Kind.CardioWorkout
-                    },
+                    kind = if (workout.needsReview) TodayPastFeedCardModel.Kind.ActivityBlock
+                        else TodayPastFeedCardModel.Kind.forWorkout(activity),
+                    walk = if (!workout.needsReview && activity == WeekActivity.Rest) {
+                        TodayWalkSummary(minutes, meters, meta?.avgHrBpm?.toDouble(), unit)
+                    } else null,
                     timestampLabel = start?.let(time::label) ?: "Today",
                     sourceLabel = sourceDisplay,
                     title = workout.title,
@@ -232,6 +241,7 @@ internal object AndroidTodayTimelineAdapter {
             importedWorkouts = store.health.workouts,
             sleepSessions = emptyList(),
             stepsToday = null,
+            unit = unit,
             sleepGoalMinutes = goalMinutes,
             zone = zone,
         )
@@ -241,19 +251,15 @@ internal object AndroidTodayTimelineAdapter {
             if (listOfNotNull(item.sessionId, item.importedWorkoutId).any { it.toString().lowercase(Locale.US) in seenIds }) continue
             starts[item.id] = item.time
             val imported = item.importedWorkoutId?.let { id -> store.health.workouts.firstOrNull { it.id == id } }
-            val isStrength = item.kind == TodayTimelineItem.Kind.hearthFitSession ||
-                imported?.activity in listOf(app.hearthfit.core.HealthWorkout.Activity.strength, app.hearthfit.core.HealthWorkout.Activity.core)
             cards.add(
                 TodayPastFeedCardModel(
                     id = item.id,
-                    kind = when (item.kind) {
-                        TodayTimelineItem.Kind.hearthFitSession -> TodayPastFeedCardModel.Kind.StrengthSession
-                        TodayTimelineItem.Kind.importedWorkout -> TodayPastFeedCardModel.Kind.CardioWorkout
-                        else -> TodayPastFeedCardModel.Kind.ActivityBlock
-                    },
+                    kind = item.activity?.let { TodayPastFeedCardModel.Kind.forWorkout(it) }
+                        ?: TodayPastFeedCardModel.Kind.ActivityBlock,
                     timestampLabel = time.label(item.time),
                     sourceLabel = item.sourceName,
                     title = item.title,
+                    walk = item.walk,
                     metricSummary = item.keyMetric,
                     takeaway = imported?.averageHeartRate?.let { "Average heart rate · ${it.roundToInt()} bpm" },
                     segments = imported?.heartRateZones.orEmpty().filter { it.fraction > 0 }.map {
@@ -261,7 +267,7 @@ internal object AndroidTodayTimelineAdapter {
                             TodayPastFeedSegment.Tone.entries[TodayPastFeedSegment.Tone.Zone1.ordinal + it.zone.ordinal])
                     },
                     strainPoints = TodayStrainFormatter.roundTenth(item.strainContribution),
-                    mergeStatus = if (isStrength && item.importedWorkoutId != null) {
+                    mergeStatus = if (item.sessionId != null && item.importedWorkoutId != null) {
                         TodayMergeStatus.Merged("Combined recordings")
                     } else {
                         TodayMergeStatus.None
@@ -518,6 +524,7 @@ internal fun TodayCircularRingDial(
 @Composable
 internal fun TodayScorecardHero(
     verdictHeadline: String,
+    showRest: Boolean,
     verdictTone: TodayRingVisualTone,
     reasonText: String?,
     baselineNights: Int?,
@@ -558,6 +565,7 @@ internal fun TodayScorecardHero(
             if (collapsed) {
                 CompactStickyHeroBar(
                     verdictHeadline = verdictHeadline,
+                    showRest = showRest,
                     presentation = presentation,
                     onSelectRing = onSelectRing,
                     onJumpToNow = onJumpToNow,
@@ -565,6 +573,7 @@ internal fun TodayScorecardHero(
             } else {
                 ExpandedHeroCard(
                     verdictHeadline = verdictHeadline,
+                    showRest = showRest,
                     verdictTone = verdictTone,
                     reasonText = reasonText,
                     baselineNights = baselineNights,
@@ -586,6 +595,7 @@ internal fun TodayScorecardHero(
 @Composable
 private fun ExpandedHeroCard(
     verdictHeadline: String,
+    showRest: Boolean,
     verdictTone: TodayRingVisualTone,
     reasonText: String?,
     baselineNights: Int?,
@@ -618,6 +628,7 @@ private fun ExpandedHeroCard(
             HorizontalDivider(color = Brand.separator)
             HeroVerdictColumn(
                 verdictHeadline = verdictHeadline,
+                showRest = showRest,
                 verdictTone = verdictTone,
                 reasonText = reasonText,
                 baselineNights = baselineNights,
@@ -640,6 +651,7 @@ private fun ExpandedHeroCard(
         ) {
             HeroVerdictColumn(
                 verdictHeadline = verdictHeadline,
+                showRest = showRest,
                 verdictTone = verdictTone,
                 reasonText = reasonText,
                 baselineNights = baselineNights,
@@ -666,6 +678,7 @@ private fun ExpandedHeroCard(
 @Composable
 private fun HeroVerdictColumn(
     verdictHeadline: String,
+    showRest: Boolean,
     verdictTone: TodayRingVisualTone,
     reasonText: String?,
     baselineNights: Int?,
@@ -707,6 +720,7 @@ private fun HeroVerdictColumn(
                 .semantics { heading() },
         )
 
+        if (showRest) RestChip()
         if (!reasonText.isNullOrBlank()) {
             Text(
                 text = reasonText,
@@ -867,8 +881,18 @@ private fun StackedRingButton(
 }
 
 @Composable
+private fun RestChip() {
+    val tint = WeekActivity.Rest.tint
+    Text("☾ Rest", color = tint, style = HealthType.caption.copy(fontWeight = FontWeight.SemiBold),
+        modifier = Modifier.testTag("today.restChip")
+            .background(tint.copy(alpha = 0.10f), CircleShape)
+            .padding(horizontal = 8.dp, vertical = 2.dp))
+}
+
+@Composable
 private fun CompactStickyHeroBar(
     verdictHeadline: String,
+    showRest: Boolean,
     presentation: TodayTimelinePresentation,
     onSelectRing: (TodayRingKind) -> Unit,
     onJumpToNow: () -> Unit,
@@ -896,6 +920,7 @@ private fun CompactStickyHeroBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (showRest) RestChip()
             Text(
                 text = "${presentation.recoveryRing.subtitle} · Strain ${presentation.strainRing.centerValue}",
                 style = HealthType.captionTabular,

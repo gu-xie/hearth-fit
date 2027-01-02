@@ -15,12 +15,14 @@ import androidx.compose.ui.unit.Density
 import app.hearthfit.android.ui.theme.HearthFitTheme
 import app.hearthfit.core.rings
 import app.hearthfit.android.ui.week.WeekRings
+import app.hearthfit.core.HealthWorkout
 import app.hearthfit.core.Split
 import app.hearthfit.core.WeekActivitySummary
 import app.hearthfit.core.WeekDayReadings
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.temporal.WeekFields
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -39,8 +41,11 @@ class WeekRingsLayoutTest {
     @Test fun sevenAccessibleTargetsOnCompactAndLargeTextLayouts() {
         val today = LocalDate.of(2026, 10, 15)
         val zone = ZoneOffset.UTC
+        val start = today.minusDays(1).atTime(8, 30).toInstant(zone)
+        val walk = HealthWorkout(UUID.randomUUID(), "Walking", HealthWorkout.Activity.walk, "Health Connect",
+            start, start.plusSeconds(1920), 1920.0)
         val summary = WeekActivitySummary(today, today.atTime(12, 0).toInstant(zone), emptyList(),
-            imports = emptyList(), readings = mapOf(today to WeekDayReadings(steps = 3500, activeMinutes = 37)),
+            imports = listOf(walk), readings = mapOf(today to WeekDayReadings(steps = 3500, activeMinutes = 37)),
             nextSplit = Split.legs, zone = zone, weekFields = WeekFields.SUNDAY_START)
         val models = summary.rings()
         for (dark in listOf(true, false)) for (stacked in listOf(false, true)) {
@@ -68,7 +73,11 @@ class WeekRingsLayoutTest {
                 assertEquals(7, cells.size)
                 assertTrue(cells.all { it.size.width >= 44 && it.size.height >= 44 })
                 assertEquals(stacked, cells[1].positionInRoot.y > cells[0].positionInRoot.y)
-                assertTrue(cells[4].config[SemanticsProperties.ContentDescription].joinToString().contains("37 active minutes"))
+                val walkLabel = cells[3].config[SemanticsProperties.ContentDescription].single()
+                assertTrue(walkLabel.contains("Rest, Rest, 0 sets, with a 32 minute walk"))
+                val stepsLabel = cells[4].config[SemanticsProperties.ContentDescription].single()
+                assertTrue(stepsLabel.contains("Rest, Rest, 0 sets"))
+                assertTrue(!stepsLabel.contains("walk", ignoreCase = true))
                 cells[3].config[SemanticsActions.OnClick].action!!.invoke()
                 assertEquals(today.minusDays(1), picked)
             }

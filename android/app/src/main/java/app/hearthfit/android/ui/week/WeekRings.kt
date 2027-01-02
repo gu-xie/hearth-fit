@@ -21,7 +21,10 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextGeometricTransform
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -45,7 +48,7 @@ import kotlin.math.sin
 private fun WeekRing(model: WeekRingModel, diameter: Dp) {
     val day = model.day
     val tint = model.activity?.tint ?: Brand.secondary
-    val track = model.suggestion?.tint ?: Brand.separator
+    val track = if (day.kind == WeekDayKind.Rest) WeekActivity.Rest.tint else model.suggestion?.tint ?: Brand.separator
     val strength = day.strengthActivity?.tint ?: Brand.separator
     val cardio = day.cardioActivity?.tint ?: Brand.separator
     val accent = Brand.accent
@@ -68,7 +71,7 @@ private fun WeekRing(model: WeekRingModel, diameter: Dp) {
                 else -> dash(3.5f, 4f)
             }))
             if (split > 0) drawArc(strength, -90f, split, false, origin, bounds, style = Stroke(stroke))
-            if (end > split) drawArc(cardio, split - 90f, end - split, false, origin, bounds,
+            if (day.cardioActivity != null && end > split) drawArc(cardio, split - 90f, end - split, false, origin, bounds,
                 style = Stroke(stroke, pathEffect = dash(3.8f, 2.4f)))
             if (day.inProgress) {
                 val angle = Math.toRadians((end - 90).toDouble())
@@ -120,7 +123,8 @@ internal fun WeekRings(
                         color = caption.activity.tint)
                 }
                 Text(if (day.inProgress) "Now" else model.metric, fontSize = font, lineHeight = font,
-                    color = if (day.inProgress || day.sessions.size > 1) Brand.accent else Brand.secondary)
+                    color = if (day.inProgress || model.captions.size > 1) Brand.accent else Brand.secondary)
+                model.walkNote?.let { WalkNote(it, stacked) }
             }
             if (stacked) {
                 Row(cell, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -148,8 +152,21 @@ internal fun WeekRings(
 }
 
 @Composable
+private fun WalkNote(note: String, stacked: Boolean) {
+    val style = TextStyle(fontSize = if (stacked) 14.sp else 8.5.sp, fontWeight = FontWeight.SemiBold)
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints {
+        // Seven phone columns can be narrower than the one-line note.
+        val width = measurer.measure(note, style, softWrap = false).size.width
+        val scale = (constraints.maxWidth.toFloat() / width.coerceAtLeast(1)).coerceAtMost(1f)
+        Text(note, color = Brand.secondary, maxLines = 1, softWrap = false,
+            style = style.copy(textGeometricTransform = TextGeometricTransform(scaleX = scale)))
+    }
+}
+
+@Composable
 private fun Shares(model: WeekRingModel) {
-    if (model.day.total > 0) {
+    if (model.day.total > 0 && model.day.kind != WeekDayKind.Rest) {
         Text(model.shares, color = Brand.text, style = MaterialTheme.typography.bodySmall)
         Meter(model.percent / 100f, model.day.strengthActivity?.tint ?: Brand.separator,
             model.day.cardioActivity?.tint ?: Brand.separator)

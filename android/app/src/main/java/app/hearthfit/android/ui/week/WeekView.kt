@@ -85,6 +85,7 @@ import app.hearthfit.android.ui.theme.platePath
 import app.hearthfit.android.ui.theme.tabular
 import app.hearthfit.android.ui.theme.tint
 import app.hearthfit.core.DayPlanKind
+import app.hearthfit.core.DistanceUnit
 import app.hearthfit.core.Exercise
 import app.hearthfit.core.Split
 import app.hearthfit.core.TrainingDay
@@ -162,6 +163,7 @@ internal fun WeekView(healthUi: HealthV5UiState, time: java.time.Clock, retry: (
         WeekActivitySummary(
             anchorDate.atZone(zone).toLocalDate(), clock, store.log.history, store.log.active, store.health.workouts,
             readings, store.upcomingDays.getOrNull(1) ?: store.upcomingDays.firstOrNull() ?: Split.full, zone, weekFields,
+            distanceUnit = DistanceUnit.resolve(healthSettings = store.log.health),
         )
     }
     val models = summary.rings(showSuggestion = !hidden)

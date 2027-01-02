@@ -29,7 +29,7 @@ class WeekActivityTests {
         val readings = mapOf(today to WeekDayReadings(steps = 0), today.minusDays(1) to WeekDayReadings(steps = 8420))
         val week = WeekActivitySummary(today, now, emptyList(), imports = imports, readings = readings,
             nextSplit = Split.legs, zone = zone, weekFields = WeekFields.SUNDAY_START)
-        assertEquals(listOf(WeekDayKind.Strength, WeekDayKind.Cardio, WeekDayKind.Light, WeekDayKind.Mixed,
+        assertEquals(listOf(WeekDayKind.Strength, WeekDayKind.Cardio, WeekDayKind.Rest, WeekDayKind.Mixed,
             WeekDayKind.Rest, WeekDayKind.Ahead, WeekDayKind.Ahead), week.days.map { it.kind })
         assertEquals(listOf(50, 50, 28, 100, 0, 0, 0), week.days.map { it.minutes })
         assertEquals(listOf(WeekActivity.Cardio, WeekActivity.FullBody), week.days[3].sessions.map { it.activity })
@@ -52,9 +52,9 @@ class WeekActivityTests {
         val summary = week(null)
         val rings = summary.rings()
         assertEquals(WeekActivity.Legs, summary.suggestion)
-        assertEquals(listOf(null, WeekActivity.Cardio, WeekActivity.Cardio, WeekActivity.FullBody,
+        assertEquals(listOf(null, WeekActivity.Cardio, WeekActivity.Rest, WeekActivity.FullBody,
             WeekActivity.Rest, WeekActivity.Legs, null), rings.map { it.activity })
-        assertEquals(listOf("—", "♥", "◌", "✦", "☾", "▲", "—"), rings.map { it.glyph })
+        assertEquals(listOf("—", "♥", "☾", "✦", "☾", "▲", "—"), rings.map { it.glyph })
         assertEquals(rings[3].day.sessions.map { it.activity }, rings[3].captions.map { it.activity })
         assertEquals(WeekActivity.FullBody, rings[3].day.strengthActivity)
         assertEquals(WeekActivity.Cardio, rings[3].day.cardioActivity)
@@ -67,17 +67,111 @@ class WeekActivityTests {
         assertEquals(WeekActivity.Rest.glyph, low.rings()[5].glyph)
     }
 
-    @Test fun thresholdsAndGaps() {
-        val lift = WeekSession(WeekActivity.Push, "Push", 30, 6.0)
-        fun classify(strength: Double, cardio: Double) =
-            WeekClassifier.classify(strength, cardio, 30, listOf(lift), WeekDayReadings())
-        assertEquals(WeekDayKind.Strength, classify(6.0, 4.0))
-        assertEquals(WeekDayKind.Mixed, classify(5.0, 5.0))
-        assertEquals(WeekDayKind.Cardio, classify(4.0, 6.0))
-        assertEquals(WeekDayKind.Missing, WeekClassifier.classify(0.0, 0.0, 0, emptyList(), WeekDayReadings()))
-        assertEquals(WeekDayKind.Planned, WeekClassifier.classify(0.0, 0.0, 0, emptyList(), WeekDayReadings(planned = true)))
-        assertEquals(WeekDayKind.Light, WeekClassifier.classify(0.0, 1.0, 20, emptyList(), WeekDayReadings()))
-        assertEquals(WeekDayKind.Rest, WeekClassifier.classify(0.0, 0.0, 19, emptyList(), WeekDayReadings()))
+    private fun todayRing(vararg imports: HealthWorkout, steps: Int? = null) =
+        WeekActivitySummary(today, now, emptyList(), imports = imports.toList(),
+            readings = mapOf(today to WeekDayReadings(steps = steps)), nextSplit = Split.legs, zone = zone)
+            .rings().single { it.day.date == today }
+
+    @Test fun stepsAloneAreRestEvenAboveTheOldCardioThreshold() {
+        val ring = todayRing(steps = 18_000)
+        assertEquals(WeekDayKind.Rest, ring.day.kind)
+        assertEquals(WeekActivity.Rest.glyph, ring.glyph)
+        assertNull(ring.day.cardioActivity)
+        assertNull(ring.walkNote)
+        assertEquals("0 sets", ring.metric)
+        assertEquals(18.0, ring.day.total)
+        assertEquals("0% strength · 100% light activity", ring.shares)
+        val feed = TodayTimelinePresentationBuilder.build(ring.day.timeline, zone = zone)
+        assertEquals(WeekDayKind.Rest, feed.dayKind)
+        assertEquals(TodayPastFeedCardModel.Kind.Steps, feed.pastFeedItems.single().kind)
+    }
+
+    @Test fun walksStayOnTheRestDayTimelineWithTheirStrainAndCalories() {
+        val walk = workout(HealthWorkout.Activity.walk, 0).copy(title = "Morning walk", kilocalories = 120.0)
+        val ring = todayRing(walk, steps = 8_000)
+        assertEquals(WeekDayKind.Rest, ring.day.kind)
+        assertEquals("0 sets", ring.metric)
+        assertEquals("☾ Rest", ring.names.single())
+        assertEquals("◌ Walk 28 min", ring.walkNote)
+        assertNull(ring.day.cardioActivity)
+        assertEquals(120.0, ring.day.workouts.single().kilocalories)
+        assertEquals(8.0 + WorkoutAutoRater.rate(walk).strainContribution, ring.day.total)
+        assertEquals(ring.day.total, ring.day.timeline.scorecard.accumulatedStrain)
+        val feed = TodayTimelinePresentationBuilder.build(ring.day.timeline, zone = zone)
+        assertEquals(WeekDayKind.Rest, feed.dayKind)
+        val card = feed.pastFeedItems.first()
+        assertEquals(TodayPastFeedCardModel.Kind.LightActivity, card.kind)
+        assertEquals("◌ Walk · 28 min", card.displayTitle)
+        assertEquals("Walk · 28 min", feed.latestPastPeekTitle)
+        assertNull(card.formattedStrainChip)
+        assertTrue(feed.isRecordedRest)
+        assertEquals(walk.id.toString(), card.workoutId)
+        assertTrue(card.strainPoints > 0)
+    }
+
+    @Test fun multipleWalksShareOneNoteButRetainSeparateDetails() {
+        val ring = todayRing(workout(HealthWorkout.Activity.walk, 0), workout(HealthWorkout.Activity.walk, 0, 10))
+        assertEquals(WeekDayKind.Rest, ring.day.kind)
+        assertEquals("0 sets", ring.metric)
+        assertEquals("◌ Walk 56 min", ring.walkNote)
+        assertEquals(2, ring.day.timeline.pastItems.size)
+    }
+
+    @Test fun walkingAndStepLoadCannotTurnStrengthIntoMixedOrCardio() {
+        val lift = workout(HealthWorkout.Activity.strength, 0)
+        val walk = workout(HealthWorkout.Activity.walk, 0, 10)
+        val ring = todayRing(lift, walk, steps = 50_000)
+        assertEquals(WeekDayKind.Strength, ring.day.kind)
+        assertEquals(WeekActivity.FullBody, ring.activity)
+        assertEquals("◌ Walk 28 min", ring.walkNote)
+        assertEquals(listOf("✦ Strength"), ring.names)
+        assertEquals(WeekDayKind.Strength, TodayTimelinePresentationBuilder.build(ring.day.timeline, zone = zone).dayKind)
+        assertEquals(WeekDayKind.Mixed, todayRing(lift, walk.copy(activity = HealthWorkout.Activity.run)).day.kind)
+    }
+
+    @Test fun cardioRequiresANonWalkingCardioWorkout() {
+        val walk = workout(HealthWorkout.Activity.walk, 0)
+        for ((activity, title) in listOf(
+            HealthWorkout.Activity.run to "Run", HealthWorkout.Activity.ride to "Peloton",
+            HealthWorkout.Activity.row to "Row", HealthWorkout.Activity.swim to "Swim",
+            HealthWorkout.Activity.legs to "Elliptical", HealthWorkout.Activity.legs to "Stair climbing",
+            HealthWorkout.Activity.mixed to "HIIT",
+        )) {
+            val cardio = workout(activity, 0, 10).copy(title = title)
+            val ring = todayRing(walk, cardio)
+            assertEquals(WeekDayKind.Cardio, ring.day.kind, title)
+            assertEquals(WeekDayKind.Cardio, TodayTimelinePresentationBuilder.build(ring.day.timeline, zone = zone).dayKind, title)
+        }
+        assertEquals(WeekDayKind.Rest, todayRing(workout(HealthWorkout.Activity.other, 0).copy(title = "Yoga")).day.kind)
+    }
+
+    @Test fun hikingUsesWalkingPaceIncludingTheBoundaryAndMissingPace() {
+        val hike = workout(HealthWorkout.Activity.legs, 0).copy(title = "Hiking") // 50 minutes
+        for (meters in listOf(null, 3000.0, 6000.0, 6001.0)) {
+            val ring = todayRing(hike.copy(distanceMeters = meters))
+            val expected = if (meters == 6001.0) WeekDayKind.Cardio else WeekDayKind.Rest
+            assertEquals(expected, ring.day.kind)
+            assertEquals(expected, TodayTimelinePresentationBuilder.build(ring.day.timeline, zone = zone).dayKind)
+        }
+        assertEquals(WeekDayKind.Rest, todayRing(hike.copy(title = "Trail loop", hiking = true)).day.kind)
+        assertEquals(WeekDayKind.Cardio, todayRing(hike.copy(title = "Stairs", hiking = false)).day.kind)
+    }
+
+    @Test fun recentWalkDaysSuggestRestEvenWhenTheyCrossAWeekBoundary() {
+        val walks = (0L..7L).map { workout(HealthWorkout.Activity.walk, -it) }
+        val week = WeekActivitySummary(today, now, emptyList(), imports = walks, nextSplit = Split.legs,
+            zone = zone, weekFields = WeekFields.SUNDAY_START)
+        assertEquals(WeekActivity.Rest, week.suggestion)
+        assertEquals(WeekActivity.Rest, week.rings().single { it.day.date == week.tomorrow }.suggestion)
+        val past = WeekActivitySummary(today.minusWeeks(1), now, emptyList(), imports = walks,
+            nextSplit = Split.legs, zone = zone, weekFields = WeekFields.SUNDAY_START)
+        assertEquals(WeekDayKind.Rest, past.days.last().kind)
+    }
+
+    @Test fun gapsAndPlansStayDistinctFromRest() {
+        assertEquals(WeekDayKind.Missing, WeekClassifier.classify(emptyList()))
+        assertEquals(WeekDayKind.Planned, WeekClassifier.classify(emptyList(), WeekDayReadings(planned = true)))
+        assertEquals(WeekDayKind.Rest, WeekClassifier.classify(emptyList(), WeekDayReadings(activeMinutes = 30)))
         assertEquals(WeekActivity.entries.toList(), listOf(Split.push, Split.pull, Split.legs, Split.upper, Split.lower, Split.full)
             .map(WeekActivity::from) + listOf(WeekActivity.Cardio, WeekActivity.Rest))
     }

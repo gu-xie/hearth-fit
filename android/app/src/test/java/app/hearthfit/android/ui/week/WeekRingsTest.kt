@@ -10,6 +10,7 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class WeekRingsTest {
@@ -43,7 +44,11 @@ class WeekRingsTest {
         val models = summary.rings()
         assertTrue(models[0].spoken(Locale.US).contains("Sunday"))
         assertTrue(models[1].spoken(Locale.US).contains("37 active minutes"))
-        assertEquals("28 min", models[2].metric)
+        assertEquals("0 sets", models[2].metric)
+        assertEquals("◌ Walk 28 min", models[2].walkNote)
+        val walkLabel = models[2].spoken(Locale.US)
+        assertTrue(walkLabel.contains("Rest, Rest, 0 sets, with a 28 minute walk"))
+        assertFalse(walkLabel.contains("cardio", ignoreCase = true))
         val mixed = models[3]
         assertEquals("2 sessions", mixed.metric)
         assertEquals(listOf("♥ Run", "✦ Strength"), mixed.names)
