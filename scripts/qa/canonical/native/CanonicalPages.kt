@@ -1,5 +1,12 @@
 package app.hearthfit.android.ui.health
 
+import app.hearthfit.android.HearthFitApplication
+import app.hearthfit.core.Gym
+import app.hearthfit.core.TrainingGoal
+import app.hearthfit.core.TrainingSetup
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import android.content.ContextWrapper
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
@@ -14,7 +21,20 @@ class CanonicalPages {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         check(context.packageName == "app.hearthfit.android.replicatest")
         val port = InstrumentationRegistry.getArguments().getString("port")!!.toInt()
-        val files = ReplicaFiles(object : ContextWrapper(context) {
+        val seed = InstrumentationRegistry.getArguments().getString("seedJournal") == "true"
+        val app = context.applicationContext as HearthFitApplication
+        if (seed) {
+            check(InstrumentationRegistry.getArguments().getString("full") == "true")
+            runBlocking { app.trainingSyncControllerFlow.filterNotNull().first() }
+            check(app.vaultCredentialsStore.loadOrNull(includePaused = true) == null)
+            app.phoneE2eeKeyStore.getOrCreateKeypair()
+            app.onboardingStore.chooseOffline()
+            app.onboardingStore.completeOnboarding()
+            if (app.store.log.gym == null) {
+                app.store.finishSetup(TrainingSetup(TrainingGoal.balanced, 3, 45, Gym.starters.first()))
+            }
+        }
+        val files = if (seed) ReplicaFiles(app) else ReplicaFiles(object : ContextWrapper(context) {
             override fun getNoBackupFilesDir() = File(context.noBackupFilesDir, "canonical-pages")
         })
         Socket("127.0.0.1", port).use { socket ->
@@ -24,7 +44,8 @@ class CanonicalPages {
             output.write(phone.publicHex().encodeToByteArray())
             val public = ByteArray(64).also(input::readFully).decodeToString()
             val codec = PulseBridgeE2eeV2Codec(phone, public, "synthetic")
-            val credentials = VaultSyncCredentials(deviceId = "pages", deviceToken = "fixture",
+            val credentials = VaultSyncCredentials(debugBaseUrl = "https://127.0.0.1:1",
+                deviceId = "pages", accountVaultId = "synthetic", deviceToken = "fixture",
                 vaultPublicKeyHex = public)
             val samples = mutableListOf<Long>()
             try {
@@ -106,8 +127,10 @@ class CanonicalPages {
                 File(context.cacheDir, "phases.json").writeText(profiles.toString())
                 File(context.cacheDir, "durable.json").writeText(samples.toString())
             } finally {
-                files.unlink()
+                files.close()
+                if (!seed) files.unlink()
             }
+            if (seed) app.vaultCredentialsStore.save(credentials)
         }
     }
 }

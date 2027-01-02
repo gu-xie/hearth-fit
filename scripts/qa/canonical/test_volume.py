@@ -1,9 +1,12 @@
 import copy
 import unittest
+import gzip
+import tempfile
+from pathlib import Path
 
 from parity import GateError, ROLES, contract, model_hashes
 from test_parity import captures_for
-from volume import stream
+from volume import check_volume, stream
 
 
 def lines(role, capture):
@@ -29,6 +32,21 @@ class Volume(unittest.TestCase):
         for role in ROLES:
             actual = stream(lines(role, self.captures[role]), role, self.reference)
             self.assertEqual(actual, self.hashes)
+
+    def test_all_compressed_streams_are_required(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for role in ROLES:
+                with self.assertRaises(GateError):
+                    check_volume(root, self.reference)
+                with gzip.open(root / (role + ".jsonl.gz"), "wb") as out:
+                    for row in lines(role, self.captures[role]):
+                        out.write(row + b"\n")
+            self.assertEqual(check_volume(root, self.reference), self.hashes)
+            with gzip.open(root / "web.jsonl.gz", "ab") as out:
+                out.write(list(lines("web", self.captures["web"]))[-1] + b"\n")
+            with self.assertRaises(GateError):
+                check_volume(root, self.reference)
 
     def test_volume_rejects_incomplete_or_divergent_models(self):
         for fault in ("count", "order", "duplicate", "totals", "details", "membership", "revision"):

@@ -2,6 +2,7 @@
 
 import gzip
 import hashlib
+from concurrent.futures import ProcessPoolExecutor
 from datetime import date
 
 from measurements import require
@@ -36,10 +37,10 @@ class Digest:
 
 
 def stream(lines, role, reference):
-    header = load(next(lines))
+    header = load(next(lines, "{}"))
     for k in ("revision", "reporting_date", "reporting_time_zone"):
         require(header[k] == reference[k], role + " wrong volume context")
-    require(header["version"] == 1 and header["role"] == role, "invalid volume header")
+    require(type(header["version"]) is int and header["version"] == 1 and header["role"] == role, "invalid volume header")
     today = date.fromisoformat(header["reporting_date"])
     anniversary = contract.anniversary_of(today)
     previous = None
@@ -60,9 +61,12 @@ def stream(lines, role, reference):
             # Extra rows, missing rows and detail-only changes must all fail.
             require(set(item["screens"]) == selected - {"snapshot"}, role + " wrong volume selection")
             for name, actual in item["screens"].items():
-                require((actual["kind"], actual["id"]) == key and
-                        contract.encode(contract.semantic_row(*key, actual)) == encoded,
-                        role + " volume drift on " + name)
+                require((actual["kind"], actual["id"]) == key, role + " mismatched screen identity")
+                # The common case already has contract byte order. Comparing
+                # bytes also distinguishes JSON false/true from integers.
+                if contract.encode(actual) != encoded:
+                    require(contract.encode(contract.semantic_row(*key, actual)) == encoded,
+                            role + " volume drift on " + name)
         for name in selected:
             hashes[name].add(encoded, normalized["data"])
     require(hashes["snapshot"].count == reference["records"], role + " incomplete volume")
@@ -74,14 +78,20 @@ def stream(lines, role, reference):
     return result
 
 
+def read_stream(path, role, reference):
+    with gzip.open(path, "rt", encoding="utf-8") as source:
+        return stream(source, role, reference)
+
+
 def check_volume(directory, reference):
-    expected = None
-    for role in ROLES:
-        path = directory / (role + ".jsonl.gz")
+    # Each process owns one gzip stream. Only the final nine digests cross
+    # process boundaries. All six inputs must pass independent validation.
+    paths = {role: directory / (role + ".jsonl.gz") for role in ROLES}
+    for role, path in paths.items():
         require(path.is_file(), "missing scale capture for " + role)
-        with gzip.open(path, "rt", encoding="utf-8") as source:
-            actual = stream(source, role, reference)
-        if expected is None:
-            expected = actual
-        require(actual == expected, role + " volume screen mismatch")
+    with ProcessPoolExecutor(max_workers=len(paths)) as pool:
+        checks = {role: pool.submit(read_stream, path, role, reference) for role, path in paths.items()}
+        expected = checks["vault"].result()
+        for role, check in checks.items():
+            require(check.result() == expected, role + " volume screen mismatch")
     return expected

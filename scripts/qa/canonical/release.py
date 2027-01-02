@@ -92,7 +92,7 @@ def verify_cases(cases):
     return {op: compare(value, expected.get(op)) for op, value in cases.items()}
 
 
-def volume(evidence=None, device=None, full=False):
+def volume(evidence=None, device=None, full=False, seed=False):
     env = os.environ.copy()
     if evidence and not device:
         evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -111,7 +111,9 @@ def volume(evidence=None, device=None, full=False):
         try:
             if device:
                 port = int(host.stdout.readline())
-                if full and evidence and device.startswith("emulator-"):
+                if seed:
+                    samples = measure_pages(device, port, full=True, extra=["-e", "seedJournal", "true"])
+                elif full and evidence and device.startswith("emulator-"):
                     samples = android_volume(device, port, evidence)
                 else:
                     samples = measure_pages(device, port, full, evidence=evidence)
@@ -129,6 +131,8 @@ def volume(evidence=None, device=None, full=False):
     result["storage"] = storage(result["storage"])
     if device:
         result.update(samples)
+    if device:
+        require(result["concurrent_imports"] == (1 if full else 20), "missing concurrent import")
     if full:
         pull = result["full"]
         pull["writes"] = result["concurrent_imports"]
@@ -160,8 +164,8 @@ def verify(candidate, evidence):
     cold = {name: verify_series(evidence / "cold" / name) for name in ("pro", "duo")}
     require(cold["pro"]["video_sha256"] != cold["duo"]["video_sha256"], "reused simulator video")
     reference = volume()
-    check_volume(evidence, reference)
-    result = {"ios_launches": cold}
+    hashes = check_volume(evidence, reference)
+    result = {"ios_launches": cold, "storage": reference["storage"], "volume_hashes": hashes}
     for phone in DEVICES:
         run_data = read(evidence / (phone + ".json"))
         require(run_data["full"]["records"] == SCALE, "fixture-sized performance run")
@@ -176,13 +180,25 @@ def verify(candidate, evidence):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["fast", "capture", "volume", "pull", "web", "verify"])
+    parser.add_argument("command", choices=["fast", "capture", "volume", "pull", "web", "compare", "verify"])
     parser.add_argument("--vault", type=Path)
+    parser.add_argument("--seed-journal", action="store_true",
+                        help="retain the full pull for offline launch on an isolated Android test package")
     parser.add_argument("--evidence", type=Path, default=os.getenv("HEARTH_CANONICAL_EVIDENCE"))
     for device in DEVICES:
         parser.add_argument("--" + device)
     args = parser.parse_args()
     os.environ["PULSEBRIDGE_NO_KEYCHAIN"] = "1"
+    if args.seed_journal and (args.command != "pull" or not args.android or args.evidence):
+        parser.error("--seed-journal requires pull --android without an evidence directory")
+    if args.command == "compare":
+        if not args.evidence:
+            parser.error("compare needs --evidence or HEARTH_CANONICAL_EVIDENCE")
+        from volume import check_volume
+        reference = volume()
+        hashes = check_volume(args.evidence, reference)
+        print(json.dumps(dict(storage=reference["storage"], volume_hashes=hashes), sort_keys=True))
+        return
     if args.command == "web":
         if not args.evidence:
             parser.error("web needs --evidence or HEARTH_CANONICAL_EVIDENCE")
@@ -200,7 +216,7 @@ def main():
             parser.error("measure one phone at a time")
         if args.command == "pull" and not devices:
             parser.error("pull needs one device")
-        volume(args.evidence, devices[0] if devices else None, args.command == "pull")
+        volume(args.evidence, devices[0] if devices else None, args.command == "pull", args.seed_journal)
         return
     if args.command == "verify":
         if not args.vault or not args.evidence:

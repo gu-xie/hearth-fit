@@ -143,6 +143,8 @@ simulator test package, run one client per invocation.
 python3 scripts/qa/canonical/release.py pull --android "$ANDROID_SERIAL" --evidence "$evidence"
 python3 scripts/qa/canonical/release.py pull --pro "$PRO_UDID" --evidence "$evidence"
 python3 scripts/qa/canonical/release.py pull --duo "$DUO_UDID"
+# After all six streams exist, recompute the Rust reference and all six hashes.
+python3 scripts/qa/canonical/release.py compare --evidence "$evidence"
 ```
 
 Passing --evidence also captures the store and model before consuming
@@ -158,6 +160,26 @@ and include the probe request for the unchanged measurement. For window runs
 the phase arrays contain receive (including server wait), envelope open, and
 apply through commit. Swift breaks out page decoding before apply. Android
 also reports ART bytes allocated after the three timing columns.
+
+### Full Android Journal draw
+
+On an unpaired, disposable emulator, use the two instrumented test APKs
+from capture. Keep HEARTH_CANONICAL_EVIDENCE unset for this step.
+
+```sh
+python3 scripts/qa/canonical/release.py pull --android "$ANDROID_SERIAL" --seed-journal
+```
+
+This run retains the reopened SQLCipher replica in the synthetic app's
+normal pairing directory. It requires the isolated package suffix and no
+existing pairing. Only the unavailable loopback service is configured.
+Install the optimized build from [the Android guide](../android-replica.md)
+over the same package with the same signing key and draw hook. Record
+a fresh process launch with the string extra extra_tab set to journal.
+Use CanonicalJournal drawn_ms from the new process, emitted after drawing
+the first canonical row. An Activity start or empty shell is insufficient.
+Keep the video and remove the synthetic pairing with the guide's unlink
+phase after reinstalling the debug test package.
 
 ### Storage at initial population
 
