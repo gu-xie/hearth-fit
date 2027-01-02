@@ -50,7 +50,23 @@ def collect(driver, serial, directory):
     result = dict(screens=timings(lines), video=movie.name,
                   video_sha256=hashlib.sha256(movie.read_bytes()).hexdigest())
     (directory / "tabs.json").write_text(json.dumps(result, indent=2) + "\n")
-    require(all(row["p95_ms"] < 500 for row in result["screens"].values()), "paired screen exceeded budget")
+    verify_tabs(directory)
+
+
+def verify_tabs(directory):
+    report = json.loads((directory / "tabs.json").read_text())
+    samples = timings((directory / "tabs.log").read_text())
+    require(report["screens"] == samples, "Android draw counters do not match captured log")
+    require(all(row["p95_ms"] < 500 for row in samples.values()), "paired screen reached 500 ms")
+    movie = directory / "tabs.mp4"
+    require(report["video"] == movie.name and
+            report["video_sha256"] == hashlib.sha256(movie.read_bytes()).hexdigest(),
+            "wrong Android tab recording")
+    duration = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=duration", "-of", "csv=p=0", str(movie)])
+    require(float(duration) * 1e9 >= sum(sum(row["samples_ns"]) for row in samples.values()),
+            "incomplete Android tab video")
+    return report
 
 
 if __name__ == "__main__":

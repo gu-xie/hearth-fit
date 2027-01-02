@@ -160,12 +160,14 @@ def verify(candidate, evidence):
     report = read(evidence / "captures.json")
     require(set(report) == {"pro", "duo"} and verify_cases(report["pro"]) == verify_cases(report["duo"]),
             "incomplete device matrix or simulator disagreement")
+    from android_tabs import verify_tabs
     from cold import verify_series
+    tabs = verify_tabs(evidence / "tabs")
     cold = {name: verify_series(evidence / "cold" / name) for name in ("pro", "duo")}
     require(cold["pro"]["video_sha256"] != cold["duo"]["video_sha256"], "reused simulator video")
     reference = volume()
     hashes = check_volume(evidence, reference)
-    result = {"ios_launches": cold, "storage": reference["storage"], "volume_hashes": hashes}
+    result = {"android_tabs": tabs, "ios_launches": cold, "storage": reference["storage"], "volume_hashes": hashes}
     for phone in DEVICES:
         run_data = read(evidence / (phone + ".json"))
         require(run_data["full"]["records"] == SCALE, "fixture-sized performance run")
