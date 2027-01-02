@@ -64,13 +64,6 @@ internal class HistoryController(private val app: HearthFitApplication) {
     private var current: VaultSyncCredentials? = null
     private var job: Job? = null
     private var reporter: HistoryReporter? = null
-
-    private fun releaseReporter(code: Int) {
-        val stream = reporter ?: return
-        stream.end(code)
-        mutableState.value = state.value.copy(lastImportEnd = stream.outcome)
-        reporter = null
-    }
     @Volatile private var generation = 0L
     private var trainingQueue: TrainingSyncQueueStore? = null
     private var retry: Job? = null
@@ -78,6 +71,13 @@ internal class HistoryController(private val app: HearthFitApplication) {
     private var awaitingPull = false
     private val refreshChanges = AtomicBoolean()
     private val foreground = MutableStateFlow(true)
+
+    private fun releaseReporter(code: Int) {
+        val stream = reporter ?: return
+        stream.end(code)
+        mutableState.value = state.value.copy(lastImportEnd = stream.outcome)
+        reporter = null
+    }
 
     @Synchronized
     fun setForeground(value: Boolean) {
