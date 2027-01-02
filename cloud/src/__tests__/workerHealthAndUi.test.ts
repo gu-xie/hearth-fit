@@ -121,6 +121,7 @@ describe("Worker Health, Meta, Session TTL, Built-in Account UI & Schema Isolati
       expect(res.status).toBe(200);
       expect(res.headers.get("content-security-policy")).toBe(STRICT_CSP);
       const html = await res.text();
+      expect(/static\.cloudflareinsights\.com|data-cf-beacon\b/i.test(html)).toBe(false);
       expect(html).not.toMatch(/<script(?![^>]*\bsrc=)/i);
       expect(html).not.toMatch(/<style\b/i);
       expect(html).toContain("https://hearthfit.app/privacy");

@@ -42,7 +42,7 @@ export function App({ showDevices = false }: { showDevices?: boolean }) {
   const [triage, setTriage] = useState<TriageResponse | null>(null);
   const [comparisons, setComparisons] = useState<ComparisonSummary[]>([]);
   const [compDetail, setCompDetail] = useState<ComparisonDetail | null>(null);
-  const [audit, setAudit] = useState<AuditResponse | null>(null);
+  const [audit, setAudit] = useState<{ reportingDate: string; data: AuditResponse } | null>(null);
   const [policy, setPolicy] = useState<PolicyResponse | null>(null);
   const [devices, setDevices] = useState<DevicesResponse | null>(null);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsResponse | null>(null);
@@ -56,13 +56,14 @@ export function App({ showDevices = false }: { showDevices?: boolean }) {
 
   const refreshAll = useCallback(async () => {
     try {
+      // Overview and audit share the same 06:00–06:00 UTC reporting day.
+      const reportingDate = new Date(Date.now() - 6 * 3600_000).toISOString().slice(0, 10);
       const [h, ov, tr, cmps, aud, pol, devs, diag, acct, keysResp] = await Promise.all([
         api.getHealth(),
-        // The local overview endpoint defines each day as 06:00–06:00 UTC.
-        api.getOverview(new Date(Date.now() - 6 * 3600_000).toISOString().slice(0, 10)),
+        api.getOverview(reportingDate),
         api.getTriage(),
         api.getComparisons(),
-        api.getAudit(),
+        api.getAudit(reportingDate),
         api.getPolicy(),
         api.getDevices(),
         api.getDiagnostics(),
@@ -73,7 +74,7 @@ export function App({ showDevices = false }: { showDevices?: boolean }) {
       setOverview(ov);
       setTriage(tr);
       setComparisons(cmps.comparisons);
-      setAudit(aud);
+      setAudit({ reportingDate, data: aud });
       setPolicy(pol);
       setDevices(devs);
       setDiagnostics(diag);
@@ -368,7 +369,9 @@ export function App({ showDevices = false }: { showDevices?: boolean }) {
             <TriageView triage={triage} onDecision={handleTriageDecision} />
           ) : tab === "audit" && audit && policy ? (
             <IntervalAuditView
-              audit={audit}
+              key={audit.reportingDate}
+              reportingDate={audit.reportingDate}
+              audit={audit.data}
               policy={policy}
               sprintUnpaired={sprintUnpaired}
               onSwitchPolicy={handleSwitchPolicy}

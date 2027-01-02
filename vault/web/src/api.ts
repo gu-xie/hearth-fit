@@ -116,7 +116,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ ios_workout_id, android_workout_id }),
     }),
-  getAudit: () => req<AuditResponse>("/api/v1/audit"),
+  getAudit: (date: string) => req<AuditResponse>(`/api/v1/audit?date=${encodeURIComponent(date)}`),
   getPolicy: () => req<PolicyResponse>("/api/v1/policy"),
   appendPolicy: (primary_watch_id: string, note: string) =>
     req<{ version: number; primary_watch_id: string; effective_from: string }>("/api/v1/policy", {
