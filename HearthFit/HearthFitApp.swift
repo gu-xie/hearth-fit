@@ -23,6 +23,11 @@ struct HearthFitApp: App {
                 setenv("HEARTH_TEST_APPEARANCE", "light", 1)
             }
         }
+        if let fixture = SyncFixture.current {
+            setenv("HEARTH_UI_TEST_STORE", UUID().uuidString, 1)
+            setenv("HEARTH_TEST_HEALTH", "fixture", 1)
+            setenv("HEARTH_TEST_APPEARANCE", fixture.theme, 1)
+        }
         #endif
         Self.configureOpaqueTabBar()
         let defaults = Self.healthV5Defaults
@@ -36,7 +41,7 @@ struct HearthFitApp: App {
             restAlertClient: Self.restAlertClient
         )
         #if DEBUG
-        if HealthV5DebugLaunch.shouldSkipSetup(), store.log.gym == nil {
+        if (HealthV5DebugLaunch.shouldSkipSetup() || SyncFixture.current != nil), store.log.gym == nil {
             store.save { log in
                 var setup = TrainingSetup(log: log)
                 setup.days = 3
@@ -112,6 +117,11 @@ struct HearthFitApp: App {
         store.health.onWorkoutImportChange = { [weak healthImport] importing in
             healthImport?.workoutImportChanged(importing)
         }
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixture = SyncFixture.current {
+            healthImport.configureFixture(fixture.state, health: healthV5)
+        }
+        #endif
         healthImport.registerBackgroundImport()
         healthImport.history.onRevoked = { [weak accountVault] in
             accountVault?.handleLocalDeviceRevoked()
@@ -328,7 +338,9 @@ struct HearthFitApp: App {
         WindowGroup {
             Group {
                 #if DEBUG
-                if let id = ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"].flatMap(UUID.init(uuidString:)),
+                if let fixture = SyncFixture.current {
+                    SyncFixtureView(fixture: fixture).modifier(CardioHost()).modifier(SleepHost())
+                } else if let id = ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"].flatMap(UUID.init(uuidString:)),
                    ProcessInfo.processInfo.arguments.contains("-relay-recovery-fixture") {
                     #if targetEnvironment(simulator)
                     HistorySyncStatus().padding().task { await healthImport.exerciseRelayRecovery(id) }
@@ -475,13 +487,6 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scene
     @Environment(\.isSceneCaptured) private var isSceneCaptured
 
-    private func tabBadge(for destination: Tab) -> DuoTabBadge {
-        guard destination == .health else { return .none }
-        if healthV5.snapshot.hasConflictAlert { return .conflict }
-        if healthV5.snapshot.openAlertCount > 0 { return .count(healthV5.snapshot.openAlertCount) }
-        return .none
-    }
-
     private var shouldConcealDetails: Bool {
         (appearanceStore.shieldScreenCapture && isSceneCaptured)
             || scene != .active && (healthImport.enabled || trainingSync.isConfigured || accountVault.isSignedIn || liveAccess.configured || store.log.health?.importWorkouts == true || !store.health.workouts.isEmpty)
@@ -503,7 +508,7 @@ struct RootView: View {
                 DuoAdaptiveTabShell(
                     selection: $tab,
                     destinations: Tab.allCases,
-                    badge: tabBadge(for:),
+                    badge: { _ in .none },
                     title: \.title,
                     symbol: \.symbol
                 ) { destination in

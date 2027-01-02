@@ -1,76 +1,6 @@
 import SwiftUI
 
-struct HistorySyncStatus: View {
-    @Environment(AppleHealthImport.self) private var importer
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            if let message = importer.relayMessage {
-                Label(message, systemImage: "wifi.exclamationmark")
-                    .fixedSize(horizontal: false, vertical: true)
-                if let progress = importer.progress {
-                    Text("\(progress.completed) records · \(progress.percent ?? 0)% of windows")
-                        .font(.caption).monospacedDigit()
-                }
-            } else if let progress = importer.progress {
-                if progress.finished {
-                    Label("History synced", systemImage: "checkmark.circle")
-                        .foregroundStyle(HealthV5Colors.success)
-                } else {
-                    let percent = progress.percent ?? 0
-                    let title = progress.phase?.title ?? "Preparing history"
-                    Text("\(title) · \(percent)% of windows")
-                        .monospacedDigit()
-                    ProgressView(value: Double(percent), total: 100)
-                    let eta = progress.etaSeconds.map { "About \(max(1, ($0 + 59) / 60)) min left" } ?? "Estimating time"
-                    Text("\(progress.completed) records · \(eta)")
-                        .font(.caption)
-                        .monospacedDigit()
-                }
-            } else if importer.enabled {
-                Text("Preparing history…")
-            }
-            if !importer.failed.isEmpty && importer.relayMessage == nil {
-                Text("Some records are waiting to sync.")
-            }
-        }
-        .font(.subheadline)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("health.history.progress")
-    }
-}
-
-struct VaultHistoryLink: View {
-    @State private var presented = false
-    @Environment(AppleHealthImport.self) private var importer
-
-    var body: some View {
-        Button { presented = true } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "calendar")
-                    .foregroundStyle(HealthV5Colors.accent)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Health history").font(.headline)
-                    if importer.enabled {
-                        HistorySyncStatus()
-                    } else {
-                        Text("All synced devices").font(.subheadline)
-                    }
-                }
-                Spacer()
-                Image(systemName: "chevron.right").foregroundStyle(HealthV5Colors.secondary)
-            }
-            .padding(16)
-            .foregroundStyle(HealthV5Colors.text)
-            .background(HealthV5Colors.surface, in: RoundedRectangle(cornerRadius: 16))
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("health.history.open")
-        .sheet(isPresented: $presented) { VaultHistoryView() }
-    }
-}
-
-private struct VaultHistoryView: View {
+struct VaultHistoryView: View {
     @Environment(AppleHealthImport.self) private var importer
     @Environment(\.dismiss) private var dismiss
 
@@ -78,11 +8,6 @@ private struct VaultHistoryView: View {
         let history = importer.history
         NavigationStack {
             List {
-                if importer.enabled { HistorySyncStatus() }
-                if history.unavailable {
-                    Text(history.snapshot == nil ? "Couldn’t load history." : "Showing saved history.")
-                        .foregroundStyle(.secondary)
-                }
                 if let snapshot = history.snapshot, !snapshot.days.isEmpty {
                     ForEach(snapshot.days) { day in
                         Section(day.date.formatted(date: .complete, time: .omitted)) {
@@ -101,7 +26,7 @@ private struct VaultHistoryView: View {
                     Button("Done") { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Refresh", systemImage: "arrow.clockwise") { importer.startRefresh() }
+                    Button("Refresh", systemImage: "arrow.clockwise") { importer.refreshHistory() }
                         .disabled(history.refreshing)
                 }
             }

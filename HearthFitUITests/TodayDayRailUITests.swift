@@ -44,7 +44,7 @@ final class TodayDayRailUITests: XCTestCase {
         let date = app.staticTexts["today.dateSubtitle"]
         XCTAssertTrue(date.waitForExistence(timeout: 8))
         XCTAssertEqual(date.label, "Monday, Jun 15")
-        XCTAssertEqual(app.staticTexts["today.headerChip"].label, time)
+        XCTAssertFalse(app.buttons["sync.chip"].exists)
         XCTAssertEqual(app.buttons["today.nowPill"].label, "Now, \(time).")
         XCTAssertEqual(app.buttons["today.hero.primaryLink"].label, primaryAction)
     }
@@ -315,20 +315,14 @@ final class TodayDayRailUITests: XCTestCase {
         XCTAssertEqual(travelApp.staticTexts.matching(nanPred).count, 0)
         travelApp.terminate()
 
-        // 5. 3+ alerts collapsed + Polish #4 padded Review button + live decrement
+        // The stale notice is not a choice. Only two workout matches count.
         let alertsApp = launchV5(state: "edge-alerts3")
-        let reviewToggle = alertsApp.buttons["today.alerts.reviewToggle"]
-        scrollTo(reviewToggle, in: alertsApp, maxSwipes: 4)
-        XCTAssertTrue(reviewToggle.waitForExistence(timeout: 6))
-        XCTAssertEqual(alertsApp.staticTexts["today.alerts.countTitle"].label, "3 things to review")
-        XCTAssertGreaterThanOrEqual(reviewToggle.frame.width, 72.0)
-        reviewToggle.tap()
-
-        let syncBtn = alertsApp.buttons["today.alert.sync.stale-fitbit"]
-        scrollTo(syncBtn, in: alertsApp, maxSwipes: 4)
-        XCTAssertTrue(syncBtn.waitForExistence(timeout: 5))
-        syncBtn.tap()
-        XCTAssertEqual(alertsApp.staticTexts["today.alerts.countTitle"].label, "2 things to review")
+        let chip = alertsApp.buttons["sync.chip"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 6))
+        XCTAssertEqual(chip.label, "2 to review")
+        XCTAssertGreaterThanOrEqual(chip.frame.height, 44)
+        chip.tap()
+        XCTAssertTrue(alertsApp.staticTexts["Only choices that need you"].waitForExistence(timeout: 5))
     }
 
     func testEveningModeZeroTapTomorrowAndBedtimeGoalSheet() {

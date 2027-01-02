@@ -201,6 +201,10 @@ struct AppleHealthBatch {
             }
             guard response["read_only_health"] as? Bool == true, accounted >= count else { throw AppleImportError.rejected }
         }
+        let accepted = response.reduce(0) { sum, entry in
+            entry.key.hasPrefix("accepted_") ? sum + (entry.value as? Int ?? 0) : sum
+        }
+        await transport.onReceipt?(count, min(count, max(0, accepted)))
     }
 }
 

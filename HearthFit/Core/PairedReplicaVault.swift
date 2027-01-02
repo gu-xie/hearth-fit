@@ -298,6 +298,7 @@ struct PairedReplicaVault: TrainingSyncVault {
             if status == 410 { throw AccountRouteError.unlinked }
         }
         if status == 401 || status == 403 { throw SyncClientError.deviceRevoked }
+        if status == 503 && credentials.baseURL.path == "/phone" { throw SyncClientError.vaultOffline }
         if status == 0 || status >= 500 { throw ReplicaError.unavailable }
         guard status == 200 else { throw SyncClientError.httpError(status) }
     }

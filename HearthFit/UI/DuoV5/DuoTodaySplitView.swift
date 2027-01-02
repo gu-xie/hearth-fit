@@ -58,7 +58,7 @@ struct DuoTodaySplitView: View {
         if healthV5.effectiveDayMode(at: liveDate) == .evening {
             return .tomorrowPreview
         }
-        if healthV5.snapshot.hasConflictAlert || (!healthV5.snapshot.alerts.isEmpty && healthV5.snapshot.alerts.count < 3) {
+        if healthV5.snapshot.reviewCount > 0 {
             return .triage
         }
         return .workoutControls
@@ -131,13 +131,7 @@ struct DuoTodaySplitView: View {
                                     .foregroundStyle(HealthV5Colors.secondary)
                                     .lineLimit(1)
                                 Spacer(minLength: 4)
-                                Text(healthV5.snapshot.connection == .offline ? "Cached" : nowTime)
-                                    .font(.caption2.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(HealthV5Colors.secondary)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4)
-                                    .background(HealthV5Colors.surface, in: Capsule())
-                                    .overlay(Capsule().stroke(HealthV5Colors.separator, lineWidth: 1))
+                                SyncChip { selectedInspector = .triage }
                             }
                             .padding(.horizontal, 14)
                             .padding(.top, 6)

@@ -2,107 +2,275 @@ import SwiftUI
 
 struct HealthSettingsView: View {
     @Environment(AppleHealthImport.self) private var importer
+    @Environment(AccountVaultController.self) private var account
+    @Environment(HealthV5Store.self) private var health
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     private var connection: HealthSync { store.health }
     private var settings: HealthSettings { store.log.health ?? HealthSettings() }
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var confirm = false
+    @State private var history = false
+    @State private var access = false
+    @State private var details = false
+
     var body: some View {
         NavigationStack {
-            Form {
-                if connection.available {
-                    Section {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label("Track with Apple Fitness", systemImage: "figure.strengthtraining.traditional")
-                                .font(.headline)
-                            Text("Record your workout in Fitness or in Workout on Apple Watch. Log your sets here. Hearth Fit never writes to Apple Health.")
-                                .font(.subheadline)
-                                .foregroundStyle(Brand.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Toggle("Remind me to track", isOn: Binding(
-                            get: { settings.remindToTrack != false },
-                            set: { connection.setReminder($0, in: store) }
-                        ))
-                        .accessibilityHint("Show a reminder when starting a strength workout.")
-                        .accessibilityIdentifier("healthReminder")
-                    }
-
-                    Section("Mac vault · Read only") {
-                        Text("Choose which types of Apple Health data to sync for recovery and trends. Hearth Fit sends the full available history of each type you allow to your Mac vault with end-to-end encryption. GPS workout routes require a separate one-time action. Hearth Fit never writes to Apple Health.")
-                        Button(importer.enabled ? "Review Apple Health access" : "Connect Apple Health to vault") {
-                            Task { await importer.connect() }
-                        }
-                        if importer.enabled {
-                            HistorySyncStatus()
-                            Button("Refresh vault data") { Task { await importer.refresh() } }
-                            Button("Read and send GPS routes once") { Task { await importer.importRoutes() } }
-                            Text("Keep Hearth Fit open while sending routes. They never sync in the background.")
-                            NavigationLink("Data by type") {
-                                List {
-                                    Text("Apple Health may return no data when access is off. Check access in Health. Switch off any stream here to stop syncing it.")
-                                    ForEach(AppleReadType.allCases, id: \.self) { kind in
-                                        let off = importer.access.disabled.contains(kind) || importer.denied.contains(kind)
-                                        VStack(alignment: .leading) {
-                                            if kind == .route || kind.sampleType == nil {
-                                                Text(kind.rawValue)
-                                            } else {
-                                                Toggle(kind.rawValue, isOn: Binding(
-                                                    get: { !importer.access.disabled.contains(kind) },
-                                                    set: { importer.setAllowed(kind, allowed: $0) }))
-                                            }
-                                            Text(kind.sampleType == nil ? "Unavailable on this version" :
-                                                 off ? "Permission off" : importer.inventory[kind]?.summary ?? "No data")
-                                                .font(.footnote)
-                                            if importer.failed.contains(kind) { Text(importer.pendingMessage).font(.footnote) }
-                                        }
-                                    }
-                                }
-                                .navigationTitle("Data by type")
+            GeometryReader { bounds in
+                let wide = bounds.size.width >= 640 && typeSize <= .xxLarge
+                HStack(spacing: 0) {
+                    Form {
+                        if connection.available {
+                            if importer.enabled || account.isPaired {
+                                Section { HistorySyncStatus() }.listRowBackground(HealthV5Colors.surface)
                             }
-                            Button("Stop Apple Health sync") { importer.disconnect() }
+                            if importer.enabled {
+                                actions.listRowBackground(HealthV5Colors.surface)
+                            } else {
+                                connect
+                            }
+                            if !wide && importer.hasSource { inventory }
+                            preferences
+                            diagnostics
+                        } else {
+                            Label(SyncCopy.unavailable, systemImage: "info.circle")
                         }
-                        if let message = importer.message { Text(message) }
-                        ForEach(AppleReadType.allCases.filter { importer.denied.contains($0) || importer.failed.contains($0) }, id: \.self) { kind in
-                            Text(kind.rawValue + (importer.denied.contains(kind) ? " · Permission off" : " · " + importer.pendingMessage))
-                        }
                     }
-
-                    importSettings
-
-                    if settings.importWorkouts, let date = connection.lastRead {
-                        historyStatus(lastRead: date)
+                    .formSurface()
+                    .listSectionSpacing(14)
+                    .frame(maxWidth: .infinity)
+                    if wide && importer.hasSource {
+                        Divider()
+                        Form { inventory }.formSurface()
                     }
-
-                    Section("Privacy & access") {
-                        Text("Journal import alone keeps workouts in memory. Vault sync stores permitted records on your paired Mac. Stopping sync leaves previously sent records there.")
-                        Text("To change access, open Health, tap your profile, then Apps and Services → Hearth Fit.")
-                    }
-                    .font(.footnote).foregroundStyle(Brand.secondary)
-                } else {
-                    Label("Apple Health is unavailable on this device. You can still log every set in Hearth Fit.", systemImage: "info.circle")
+                }
+                .font(.subheadline)
+                .foregroundStyle(HealthV5Colors.text)
+                .background(HealthV5Colors.canvas)
+                .accessibilityHidden(confirm)
+                .overlay {
+                    if confirm { confirmation.transition(.opacity) }
                 }
             }
-            .formSurface()
-            .navigationTitle("Apple Health")
-            .navigationBarTitleDisplayMode(.inline)
+            #if DEBUG
+            .onAppear {
+                confirm = SyncFixture.current?.state == "refresh-confirm"
+                details = SyncFixture.current?.state == "details"
+            }
+            #endif
+            .navigationTitle(SyncCopy.source)
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    if connection.available && settings.importWorkouts {
-                        Button {
-                            Task { await connection.refresh(in: store) }
-                        } label: {
-                            if connection.busy { ProgressView() }
-                            else { Label("Refresh", systemImage: "arrow.clockwise") }
-                        }
-                        .disabled(connection.busy)
-                        .accessibilityLabel("Refresh workouts")
-                        .accessibilityIdentifier("syncHealth")
-                    }
-                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }.accessibilityIdentifier("closeHealth")
+                        .disabled(confirm)
                 }
+            }
+            .navigationDestination(isPresented: $access) {
+                let available = AppleReadType.standard
+                Form {
+                    Section {
+                        Text("These are the types enabled in Hearth Fit. Apple Health may return no data when access is off. Check read permissions in Health.")
+                        Button("Review Apple Health access") { Task { await importer.connect() } }
+                    }
+                    ForEach(available, id: \.self) { kind in
+                        Toggle(kind.onboardingDisplayTitle, isOn: Binding(
+                            get: { !importer.access.disabled.contains(kind) },
+                            set: { importer.setAllowed(kind, allowed: $0) }))
+                    }
+                }.formSurface().navigationTitle(SyncCopy.access)
+            }
+            .sheet(isPresented: $history) { VaultHistoryView() }
+        }
+    }
+
+    private func showConfirmation(_ visible: Bool) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { confirm = visible }
+    }
+
+    private var confirmation: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.opacity(0.48).ignoresSafeArea().onTapGesture { showConfirmation(false) }
+            VStack(alignment: .leading, spacing: 12) {
+                Text(SyncCopy.refreshConfirm).font(.headline)
+                Text(SyncCopy.refreshBody).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    Button { showConfirmation(false) } label: {
+                        Text(SyncCopy.cancel).frame(maxWidth: .infinity, minHeight: 44)
+                            .background(HealthV5Colors.raised, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    Button {
+                        showConfirmation(false)
+                        Task { await importer.refreshVault() }
+                    } label: {
+                        Text(SyncCopy.refresh).frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundStyle(HealthV5Colors.onAccent)
+                            .background(HealthV5Colors.accent, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .accessibilityIdentifier("sync.confirm")
+                }
+                .buttonStyle(.plain).font(.subheadline.weight(.semibold))
+            }
+            .padding(20)
+            .frame(maxWidth: 520)
+            .foregroundStyle(HealthV5Colors.text)
+            .background(HealthV5Colors.surface, in: RoundedRectangle(cornerRadius: 16))
+            .padding(12)
+            .accessibilityAddTraits(.isModal)
+        }
+    }
+
+    private var actions: some View {
+        Section {
+            Button { showConfirmation(true) } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(SyncCopy.refreshAction).fontWeight(.semibold)
+                        Text(SyncCopy.refreshHint).font(.footnote).foregroundStyle(Brand.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(Brand.secondary)
+                }
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(importer.refreshing)
+            .accessibilityIdentifier("sync.refresh")
+            let available = AppleReadType.standard
+            let allowed = available.filter { !importer.access.disabled.contains($0) && !importer.denied.contains($0) }
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(SyncCopy.access).fontWeight(.semibold)
+                    Text(SyncCopy.allowed(count: String(allowed.count), total: String(available.count)))
+                        .font(.footnote).foregroundStyle(Brand.secondary)
+                }
+                Spacer()
+                Button { access = true } label: { Text(SyncCopy.review).frame(minWidth: 44, minHeight: 44) }
+                    .foregroundStyle(Brand.accent)
+            }
+        }
+    }
+
+    private var connect: some View {
+        Section {
+            Text(SyncCopy.firstRunTitle).font(.headline)
+            Text(SyncCopy.firstRunBody)
+            Text("If paired, Hearth Fit sends the full available history of each type you allow to your Mac vault with end-to-end encryption. GPS workout routes require separate foreground consent.")
+                .font(.footnote).foregroundStyle(Brand.secondary)
+            Button(SyncCopy.continueAction) { Task { await importer.connect() } }
+            Button(SyncCopy.notNow) { dismiss() }
+            if let message = importer.message { Text(message) }
+        }
+    }
+
+    private var types: [AppleReadType] {
+        let first: [AppleReadType] = [.workout, .sleepAnalysis, .heartRate, .heartRateVariabilitySDNN,
+                                      .restingHeartRate, .stepCount, .activeEnergyBurned, .distanceWalkingRunning]
+        return first + AppleReadType.allCases.filter { !first.contains($0) }
+    }
+
+    private var inventory: some View {
+        Section {
+            ForEach(types, id: \.self) { kind in
+                let status = importer.typeStatus(kind, at: .now)
+                let synced = status == SyncCopy.upToDate
+                let off = status == SyncCopy.permissionOff
+                let icon = synced ? "checkmark" : off ? "lock" : status == SyncCopy.syncing
+                    ? "arrow.triangle.2.circlepath" : status == SyncCopy.waiting ? "clock" : "minus"
+                HealthV5AdaptiveRow(spacing: 4) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(kind.onboardingDisplayTitle).fontWeight(.medium)
+                        if !off, let value = importer.inventory[kind], let last = value.last {
+                            let date = Calendar.current.isDateInToday(last) ? SyncCopy.today
+                                : last.formatted(date: .abbreviated, time: .omitted)
+                            Text(SyncCopy.recordsThrough(count: SyncStatus.count(value.count), date: date))
+                                .font(.caption).foregroundStyle(Brand.secondary).monospacedDigit()
+                        } else {
+                            Text(SyncCopy.missing).font(.caption).foregroundStyle(Brand.secondary)
+                        }
+                    }
+                } trailing: {
+                    HStack(spacing: 4) {
+                        Image(systemName: icon)
+                        Text(status)
+                    }.font(.caption.weight(.medium))
+                        .foregroundStyle(synced ? HealthV5Colors.success : off ? HealthV5Colors.caution : Brand.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 44)
+                .accessibilityElement(children: .combine)
+                .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
+                .listRowBackground(HealthV5Colors.surface)
+            }
+        } header: {
+            Text(SyncCopy.dataByType).font(.headline).textCase(nil)
+        } footer: {
+            Color.clear.frame(height: HealthV5Layout.bottomClearanceTarget)
+        }
+    }
+
+    @ViewBuilder private var preferences: some View {
+        if importer.enabled {
+            Section {
+                Button("Health history") { history = true }
+                Button("Read and send GPS routes once") { Task { await importer.importRoutes() } }
+                Text("Keep Hearth Fit open while sending routes. They never sync in the background.")
+                    .font(.footnote).foregroundStyle(Brand.secondary)
+                Button(SyncCopy.stop) { importer.disconnect() }
+                if let message = importer.message { Text(message) }
+            }
+        }
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Track with Apple Fitness", systemImage: "figure.strengthtraining.traditional")
+                    .font(.headline)
+                Text("Record your workout in Fitness or in Workout on Apple Watch. Log your sets here. Hearth Fit never writes to Apple Health.")
+                    .font(.subheadline)
+                    .foregroundStyle(Brand.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Toggle("Remind me to track", isOn: Binding(
+                get: { settings.remindToTrack != false },
+                set: { connection.setReminder($0, in: store) }
+            ))
+            .accessibilityHint("Show a reminder when starting a strength workout.")
+            .accessibilityIdentifier("healthReminder")
+        }
+
+        importSettings
+
+        if settings.importWorkouts, let date = connection.lastRead {
+            historyStatus(lastRead: date)
+        }
+
+        Section("Privacy & access") {
+            Text("Journal import alone keeps workouts in memory. Vault sync stores permitted records on your paired Mac. Stopping sync leaves previously sent records there.")
+            Text("To change access, open Health, tap your profile, then Apps and Services → Hearth Fit.")
+        }
+        .font(.footnote).foregroundStyle(Brand.secondary)
+    }
+
+    @ViewBuilder private var diagnostics: some View {
+        if importer.run != nil || importer.failure?.visible(at: .now) == true || importer.keptLatestEdit
+            || !health.snapshot.openReplicaTriageItems.isEmpty {
+            Section {
+                DisclosureGroup(SyncCopy.details, isExpanded: $details) {
+                    if let failure = importer.failure, failure.visible(at: .now) {
+                        Text(failure.cause == .vault ? SyncCopy.vault : SyncCopy.relay)
+                        Text("Retries: \(failure.retries)")
+                    }
+                    if importer.run != nil { Text("Phase: \(importer.phase.title)") }
+                    if importer.keptLatestEdit { Text(SyncCopy.latestEdit) }
+                    ForEach(health.snapshot.openReplicaTriageItems) { item in
+                        Text("The private iCloud copy differs from your Mac vault.")
+                        Button("Recheck vault") { Task { await health.recheckReplicaTriageItem(itemID: item.id) } }
+                            .disabled(health.replicaActionBusy)
+                        Button("Use Mac vault copy") { Task { await health.confirmAuthoritativeVaultForReplica(itemID: item.id) } }
+                            .disabled(health.replicaActionBusy)
+                    }
+                }.font(.footnote.monospaced())
             }
         }
     }
@@ -116,6 +284,9 @@ struct HealthSettingsView: View {
             .disabled(connection.busy && !settings.importWorkouts)
             .accessibilityIdentifier("healthImport")
             if settings.importWorkouts {
+                Button("Refresh workouts") { Task { await connection.refresh(in: store) } }
+                    .disabled(connection.busy)
+                    .accessibilityIdentifier("syncHealth")
                 if connection.readPrompt == .needed {
                     Button("Review workout access") {
                         Task { await connection.set(.read, enabled: true, in: store) }
@@ -327,7 +498,7 @@ struct HealthButton: View {
         }
         .accessibilityIdentifier("appleHealth")
         .blocksWorkoutStart(showing)
-        .sheet(isPresented: $showing) { HealthSettingsView() }
+        .fullScreenCover(isPresented: $showing) { HealthSettingsView() }
     }
 
     private var subtitle: String {

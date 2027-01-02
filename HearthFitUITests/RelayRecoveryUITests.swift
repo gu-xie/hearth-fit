@@ -11,7 +11,7 @@ final class RelayRecoveryUITests: XCTestCase {
         for attempt in 1...2 {
             app.launch()
             XCTAssertTrue(status.waitForExistence(timeout: 10))
-            let pending = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Relay unavailable, will retry", "7 records")
+            let pending = NSPredicate(format: "label CONTAINS %@ AND NOT label CONTAINS %@", "7 records", "Relay unavailable")
             let wait = XCTNSPredicateExpectation(predicate: pending, object: status)
             XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 6), .completed)
             XCTAssertFalse(status.label.contains("Sync pending"))
