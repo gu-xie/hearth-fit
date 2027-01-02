@@ -70,67 +70,13 @@ pub(crate) fn install(tx: &Transaction<'_>) -> Result<()> {
         ("canonical_triage_conflicts", "workouts", "''", "''"),
         ("policy_versions", "all", "''", "''"),
         ("training_preferences", "preferences", "''", "''"),
-        // A training commit can change only a gym unit, routine or tombstone.
-        // Mark the transaction once even if no projected row depends on it.
-        // The training counter is a signal, never the v1 high water.
-        ("vault_revision_state", "revision", "''", "''"),
         ("training_day_plan_overrides", "revision", "''", "''"),
         ("health_sample_tombstones", "revision", "''", "''"),
         ("tombstones", "revision", "''", "''"),
         ("raw_body_samples", "revision", "''", "''"),
         ("raw_vital_samples", "revision", "''", "''"),
     ] {
-        let raw = table.starts_with("raw_");
-        let mut columns = Vec::new();
-        if raw {
-            // Only the schema's own column names are used to construct SQL.
-            let mut stmt = tx.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
-            for col in stmt.query_map([table], |r| r.get::<_, String>(0))? {
-                let col = col?;
-                ensure!(col.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-                columns.push(col);
-            }
-        }
-        for op in ["INSERT", "DELETE", "UPDATE"] {
-            let mut sql = format!("CREATE TRIGGER v1_{table}_{op} AFTER {op} ON {table} ");
-            if raw && op == "UPDATE" {
-                // Ingest timestamps and internal sync counters change on replay.
-                let changes = columns
-                    .iter()
-                    .filter(|c| {
-                        !matches!(c.as_str(), "ingested_at" | "updated_at" | "sync_version")
-                    })
-                    .map(|c| format!("old.{c} IS NOT new.{c}"))
-                    .collect::<Vec<_>>()
-                    .join(" OR ");
-                sql.push_str(&format!("WHEN {changes} "));
-            }
-            sql.push_str("BEGIN ");
-            if raw && op != "INSERT" {
-                let pairs = columns
-                    .iter()
-                    .map(|c| format!("'{c}',old.{c}"))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                sql.push_str(&format!("INSERT INTO canonical_v1_source_history(family,source_id,source_revision,superseded_at,old_json)
-                    SELECT '{table}',old.id,old.source_revision,revision+1,json_object({pairs}) FROM canonical_v1_meta;"));
-            }
-            for side in ["old", "new"] {
-                if (op == "INSERT" && side == "old") || (op == "DELETE" && side == "new") {
-                    continue;
-                }
-                // Explicit conflict target also works inside an outer UPSERT.
-                let group = if family == "preferences" {
-                    format!("CASE WHEN {side}.pref_key IN ('reporting_time_zone','sleep_goal_minutes','age_years','max_heart_rate_bpm')
-                        OR {side}.scope='strength_profile' THEN 'all' ELSE 'revision' END")
-                } else {
-                    format!("'{family}'")
-                };
-                sql.push_str(&format!("INSERT INTO canonical_v1_dirty VALUES({group},coalesce({},''),coalesce({},'')) ON CONFLICT DO NOTHING;",
-                    first.replace('@',side),last.replace('@',side)));
-            }
-            tx.execute_batch(&(sql + " END;"))?;
-        }
+        install_triggers(tx, table, family, first, last)?;
     }
     tx.execute_batch(
         "CREATE TRIGGER v1_device_added AFTER INSERT ON devices BEGIN
@@ -142,6 +88,81 @@ pub(crate) fn install(tx: &Transaction<'_>) -> Result<()> {
     )?;
     dedupe_bridge::reconcile_sources(tx)?;
     publish(tx, Utc::now().timestamp_millis())?;
+    Ok(())
+}
+
+pub(crate) fn install_source_metrics(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(include_str!("../../migrations/0014_source_metrics.sql"))?;
+    install_triggers(tx, "raw_workouts", "workouts", "''", "''")?;
+    // Training-only edits signal publication without becoming the v1 high water.
+    install_triggers(tx, "vault_revision_state", "revision", "''", "''")
+}
+
+fn install_triggers(
+    tx: &Transaction<'_>,
+    table: &str,
+    family: &str,
+    first: &str,
+    last: &str,
+) -> Result<()> {
+    let raw = table.starts_with("raw_");
+    let mut columns = Vec::new();
+    if raw {
+        // Only the schema's own column names are used to construct SQL.
+        let mut stmt = tx.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
+        for col in stmt.query_map([table], |r| r.get::<_, String>(0))? {
+            let col = col?;
+            ensure!(col.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+            columns.push(col);
+        }
+    }
+    for op in ["INSERT", "DELETE", "UPDATE"] {
+        let mut sql = format!("CREATE TRIGGER v1_{table}_{op} AFTER {op} ON {table} ");
+        if raw && op == "UPDATE" {
+            // Ingest timestamps and internal sync counters change on replay.
+            let changes = columns
+                .iter()
+                .filter(|c| {
+                    !matches!(c.as_str(), "ingested_at" | "updated_at" | "sync_version")
+                })
+                .map(|c| format!("old.{c} IS NOT new.{c}"))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            sql.push_str(&format!("WHEN {changes} "));
+        }
+        sql.push_str("BEGIN ");
+        if raw && op != "INSERT" {
+            let pairs = columns
+                .iter()
+                .map(|c| format!("'{c}',old.{c}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            // Finishing cardio enrichment is part of the same source write.
+            // Reproject it, but never archive the intermediate display row.
+            let source_change = if table == "raw_workouts" && op == "UPDATE" {
+                " WHERE new.cardio_backfill_version <= old.cardio_backfill_version"
+            } else {
+                ""
+            };
+            sql.push_str(&format!("INSERT INTO canonical_v1_source_history(family,source_id,source_revision,superseded_at,old_json)
+                SELECT '{table}',old.id,old.source_revision,revision+1,json_object({pairs}) FROM canonical_v1_meta{source_change};"));
+        }
+        for side in ["old", "new"] {
+            if (op == "INSERT" && side == "old") || (op == "DELETE" && side == "new") {
+                continue;
+            }
+            // Explicit conflict target also works inside an outer UPSERT.
+            let group = if family == "preferences" {
+                format!("CASE WHEN {side}.pref_key IN ('reporting_time_zone','sleep_goal_minutes','age_years','max_heart_rate_bpm')
+                    OR {side}.scope='strength_profile' THEN 'all' ELSE 'revision' END")
+            } else {
+                format!("'{family}'")
+            };
+            sql.push_str(&format!("INSERT INTO canonical_v1_dirty VALUES({group},coalesce({},''),coalesce({},'')) ON CONFLICT DO NOTHING;",
+                first.replace('@',side),last.replace('@',side)));
+        }
+        tx.execute_batch(&(sql + " END;"))?;
+    }
     Ok(())
 }
 

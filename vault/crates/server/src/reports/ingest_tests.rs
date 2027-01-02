@@ -273,6 +273,14 @@ async fn uploads_during_dashboard_refresh_and_phone_unlock() {
     while let Some(result) = refreshes.join_next().await {
         result.unwrap();
     }
+    // A fresh encrypted request for committed content still gets a receipt,
+    // without even an audit row or a new revision on the writer.
+    let before = state.db.lock().unwrap().conn().total_changes();
+    let mut replay = page(0, size);
+    replay.batch_id = Some("bulk-v1/replay".into());
+    let receipt = phone.request(HEALTH, Some(replay)).await;
+    assert_eq!(receipt["accepted_heart_rate"], size);
+    assert_eq!(state.db.lock().unwrap().conn().total_changes(), before);
     let stored: usize = state
         .db
         .lock()

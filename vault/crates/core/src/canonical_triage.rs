@@ -1261,7 +1261,8 @@ pub(crate) fn record_health_sample_tombstone(
          ) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(ecosystem, entity_type, origin_record_id) DO UPDATE SET
             revision = MAX(health_sample_tombstones.revision, excluded.revision),
-            deleted_at = excluded.deleted_at",
+            deleted_at = excluded.deleted_at
+         WHERE excluded.revision > health_sample_tombstones.revision",
         params![
             ecosystem,
             entity_type,
@@ -1296,7 +1297,6 @@ pub fn ingest_canonical_health_batch(
     let now = now_dt.to_rfc3339();
     let now_ms = now_dt.timestamp_millis();
     let mut accepted_sleep = 0usize;
-    let mut sleep_row_changed = false;
     let mut accepted_hrv = 0usize;
     let mut accepted_rhr = 0usize;
     let mut ignored_stale = 0usize;
@@ -1327,17 +1327,15 @@ pub fn ingest_canonical_health_batch(
                 bail!("vault changed before ingest");
             }
         }
+        let before = tx.total_changes();
         let bulk = req
             .batch_id
             .as_deref()
             .is_some_and(|id| id.starts_with("bulk-v1/"));
-        if !req.heart_rate_samples.is_empty() || req.batch_id.as_deref() == Some("finish-bulk-v1") {
-            crate::bulk_index::prepare(
-                &tx,
-                bulk,
-                req.heart_rate_samples.len(),
-                req.heart_rate_samples.iter().any(|item| item.is_deleted),
-            )?;
+        let deleting_hr = req.heart_rate_samples.iter().any(|item| item.is_deleted);
+        let finishing = req.batch_id.as_deref() == Some("finish-bulk-v1");
+        if finishing || deleting_hr || (!bulk && !req.heart_rate_samples.is_empty()) {
+            crate::bulk_index::prepare(&tx, bulk, req.heart_rate_samples.len(), deleting_hr)?;
         }
 
         for item in &req.sleep_sessions {
@@ -1386,7 +1384,8 @@ pub fn ingest_canonical_health_batch(
                          SET is_deleted = 1,
                              source_revision = MAX(source_revision, ?1),
                              updated_at = ?2
-                         WHERE ecosystem = ?3 AND origin_record_id = ?4",
+                         WHERE ecosystem = ?3 AND origin_record_id = ?4
+                       AND (is_deleted = 0 OR source_revision < ?1)",
                         params![effective_rev, now, ecosystem, origin],
                     )?;
                 }
@@ -1426,7 +1425,7 @@ pub fn ingest_canonical_health_batch(
             let stages_json = serde_json::to_string(&item.stages)?;
             let row_id = format!("sleep:{ecosystem}:{origin}");
 
-            let changed = tx.execute(
+            tx.execute(
                 "INSERT INTO raw_sleep_sessions (
                     id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
                     start_ms, end_ms, start_zone_offset_sec, end_zone_offset_sec, tz_name,
@@ -1475,7 +1474,6 @@ pub fn ingest_canonical_health_batch(
                     item.end_zone_offset_sec.is_some(),
                 ],
             )?;
-            sleep_row_changed |= changed > 0;
             accepted_sleep += 1;
         }
 
@@ -1523,7 +1521,8 @@ pub fn ingest_canonical_health_batch(
                          SET is_deleted = 1,
                              source_revision = MAX(source_revision, ?1),
                              updated_at = ?2
-                         WHERE ecosystem = ?3 AND origin_record_id = ?4",
+                         WHERE ecosystem = ?3 AND origin_record_id = ?4
+                       AND (is_deleted = 0 OR source_revision < ?1)",
                         params![effective_rev, now, ecosystem, origin],
                     )?;
                 }
@@ -1581,7 +1580,12 @@ pub fn ingest_canonical_health_batch(
                     value_ms = excluded.value_ms,
                     source_revision = excluded.source_revision,
                     is_deleted = 0,
-                    updated_at = excluded.updated_at",
+                    updated_at = excluded.updated_at
+             WHERE (device_id, device_kind, originating_app, method, recorded_date, recorded_at_ms,
+                    value_ms, source_revision)
+                IS NOT (excluded.device_id, excluded.device_kind, excluded.originating_app,
+                        excluded.method, excluded.recorded_date, excluded.recorded_at_ms,
+                        excluded.value_ms, excluded.source_revision)",
                 params![
                     row_id,
                     ecosystem,
@@ -1633,7 +1637,8 @@ pub fn ingest_canonical_health_batch(
                          SET is_deleted = 1,
                              source_revision = MAX(source_revision, ?1),
                              updated_at = ?2
-                         WHERE ecosystem = ?3 AND origin_record_id = ?4",
+                         WHERE ecosystem = ?3 AND origin_record_id = ?4
+                       AND (is_deleted = 0 OR source_revision < ?1)",
                         params![effective_rev, now, ecosystem, origin],
                     )?;
                 }
@@ -1686,7 +1691,12 @@ pub fn ingest_canonical_health_batch(
                     bpm = excluded.bpm,
                     source_revision = excluded.source_revision,
                     is_deleted = 0,
-                    updated_at = excluded.updated_at",
+                    updated_at = excluded.updated_at
+             WHERE (device_id, device_kind, originating_app, recorded_date, recorded_at_ms, bpm,
+                    source_revision)
+                IS NOT (excluded.device_id, excluded.device_kind, excluded.originating_app,
+                        excluded.recorded_date, excluded.recorded_at_ms, excluded.bpm,
+                        excluded.source_revision)",
                 params![
                     row_id,
                     ecosystem,
@@ -1717,62 +1727,42 @@ pub fn ingest_canonical_health_batch(
         ignored_stale += ext_counts.ignored_stale;
         blocked_tombstoned += ext_counts.blocked_tombstoned;
 
-        // Recompute cardio calories, source display name, and HR zones for any
-        // unmigrated workouts when fresh activity/HR samples arrive.
-        let cardio = crate::cardio_backfill::run_cardio_workout_backfill_on_conn(&tx)?;
-        // Sleep and changed workouts still need engine reconciliation. Raw
-        // samples are read from SQL. Commit their revision with the page.
-        if req.sleep_sessions.is_empty() && cardio.updated_workouts == 0 {
-            let accepted = accepted_hrv
-                + accepted_rhr
-                + ext_counts.accepted_heart_rate
-                + ext_counts.accepted_vitals
-                + ext_counts.accepted_body
-                + ext_counts.accepted_activity;
-            let vault_revision = if accepted > 0 {
-                bump_revision_without_snapshot_change(&tx, &now)?
+        // Accepted counts acknowledge valid inputs, including replays. Only
+        // physical mutations on this writer may advance either revision.
+        if tx.total_changes() == before {
+            vault_revision = tx.query_row(
+                "SELECT COALESCE((SELECT canonical_revision FROM dedupe_engine_state WHERE id=1),0)",
+                [],
+                |row| row.get(0),
+            )?;
+            // Do not persist a bulk index swap for an unchanged data page.
+            if finishing {
+                tx.commit()?;
+            }
+        } else {
+            // A replay after finish must not rebuild the bulk index, even
+            // transiently. Both index orders support the same UPSERT target.
+            if bulk && !deleting_hr && !req.heart_rate_samples.is_empty() {
+                crate::bulk_index::prepare(&tx, true, req.heart_rate_samples.len(), false)?;
+            }
+            let cardio = crate::cardio_backfill::run_cardio_workout_backfill_on_conn(&tx)?;
+            let sync = if req.sleep_sessions.is_empty() && cardio.updated_workouts == 0 {
+                None
             } else {
-                tx.query_row(
-                    "SELECT canonical_revision FROM dedupe_engine_state WHERE id=1",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .unwrap_or(0)
+                Some(crate::dedupe_bridge::reconcile_sources(&tx)?)
+            };
+            vault_revision = match sync {
+                Some(summary)
+                    if summary.state_changed
+                        || (sleep_engine.is_some() && summary.canonical_revision > current_engine_rev) =>
+                {
+                    summary.canonical_revision
+                }
+                _ => bump_revision_without_snapshot_change(&tx, &now)?,
             };
             crate::canonical_v1::publish(&tx, now_ms)?;
             tx.commit()?;
-            return Ok(CanonicalHealthIngestResponse {
-                vault_revision,
-                read_only_health: true,
-                accepted_sleep,
-                accepted_hrv,
-                accepted_rhr,
-                accepted_heart_rate: ext_counts.accepted_heart_rate,
-                accepted_vitals: ext_counts.accepted_vitals,
-                accepted_body: ext_counts.accepted_body,
-                accepted_activity: ext_counts.accepted_activity,
-                ignored_stale,
-                blocked_tombstoned,
-            });
         }
-
-        let sync_summary = crate::dedupe_bridge::reconcile_sources(&tx)?;
-        // An offset-only correction changes the report without changing the engine snapshot.
-        let any_non_dedupe_accepted = sleep_row_changed
-            || accepted_hrv > 0
-            || accepted_rhr > 0
-            || ext_counts.accepted_heart_rate > 0
-            || ext_counts.accepted_vitals > 0
-            || ext_counts.accepted_body > 0
-            || ext_counts.accepted_activity > 0;
-        vault_revision = if !sync_summary.state_changed && any_non_dedupe_accepted {
-            bump_revision_without_snapshot_change(&tx, &now)?
-        } else {
-            sync_summary.canonical_revision
-        };
-        crate::canonical_v1::publish(&tx, now_ms)?;
-        tx.commit()?;
     }
 
     Ok(CanonicalHealthIngestResponse {

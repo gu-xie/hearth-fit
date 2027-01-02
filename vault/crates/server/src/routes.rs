@@ -943,17 +943,20 @@ async fn sync_push(
     let Ok(mut db) = state.db.lock() else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
     };
+    let before = db.conn().total_changes();
     match SyncEngine::push_batch(&mut db, &dev.device_id, dev.ecosystem, &req) {
         Ok(resp) => {
-            let _ = db.append_audit(
-                "ok",
-                "sync",
-                &format!(
-                    "{} pushed {} samples, {} workouts, {} deletions",
-                    dev.device_id, resp.accepted_samples, resp.accepted_workouts, resp.processed_deletions
-                ),
-            );
-            state.emit_event("sync_completed", serde_json::json!({ "device_id": dev.device_id }));
+            if db.conn().total_changes() != before {
+                let _ = db.append_audit(
+                    "ok",
+                    "sync",
+                    &format!(
+                        "{} pushed {} samples, {} workouts, {} deletions",
+                        dev.device_id, resp.accepted_samples, resp.accepted_workouts, resp.processed_deletions
+                    ),
+                );
+                state.emit_event("sync_completed", serde_json::json!({ "device_id": dev.device_id }));
+            }
             encode_maybe_e2ee(
                 &state,
                 &dev,
